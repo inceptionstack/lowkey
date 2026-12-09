@@ -941,17 +941,14 @@ Resources:
                   # Name: match only the 6-character suffix that Secrets
                   # Manager adds ("-??????"), not a "*", so that a sibling
                   # secret such as <name>-backup does not match (Codex P2 on
-                  # 66811c6). ARN: the exact ARN, and also "-??????" for a
-                  # partial ARN (an ARN without the suffix).
-                  Resource:
-                    - !If
-                      - KiroFromSecretIsArn
-                      - !Ref KiroFromSecret
-                      - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}-??????'
-                    - !If
-                      - KiroFromSecretIsArn
-                      - !Sub '${KiroFromSecret}-??????'
-                      - !Ref 'AWS::NoValue'
+                  # 66811c6). ARN: the exact ARN only (Codex P2 on e7bc01d).
+                  # shortcut: a partial ARN (with no suffix) does not match;
+                  # give the name or the full ARN. Add a partial-ARN case if
+                  # the installer starts to send partial ARNs.
+                  Resource: !If
+                    - KiroFromSecretIsArn
+                    - !Ref KiroFromSecret
+                    - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}-??????'
                 - !Ref 'AWS::NoValue'
         # Revalidate the VPC-wide prerequisite immediately before bootstrap.
         # Inline attachment avoids an IAM propagation race at instance launch.
@@ -1050,10 +1047,6 @@ Resources:
                   - KiroFromSecretIsArn
                   - !Ref KiroFromSecret
                   - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}-??????'
-                - !Ref 'AWS::NoValue'
-              - !If
-                - KiroFromSecretIsArn
-                - !Sub '${KiroFromSecret}-??????'
                 - !Ref 'AWS::NoValue'
           - Sid: DenyS3ObjectAccess
             Effect: Deny
