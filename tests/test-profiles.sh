@@ -600,12 +600,19 @@ yaml.add_multi_constructor("!", construct, Loader=yaml.SafeLoader)
 t = yaml.safe_load(open(sys.argv[1]))
 errors = []
 
+no_value = Tag("Ref", "AWS::NoValue")
+# No trailing "*": a name matches only the Secrets Manager suffix "-??????",
+# so a sibling secret such as <name>-backup does not match.
 expected_arn = Tag("If", [
     "KiroFromSecretIsArn",
-    Tag("Sub", "${KiroFromSecret}*"),
-    Tag("Sub", "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}*"),
+    Tag("Ref", "KiroFromSecret"),
+    Tag("Sub", "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}-??????"),
 ])
-no_value = Tag("Ref", "AWS::NoValue")
+expected_partial_arn = Tag("If", [
+    "KiroFromSecretIsArn",
+    Tag("Sub", "${KiroFromSecret}-??????"),
+    no_value,
+])
 
 if "HasKiroFromSecret" not in t["Conditions"] or "KiroFromSecretIsArn" not in t["Conditions"]:
     errors.append("missing HasKiroFromSecret or KiroFromSecretIsArn condition")
@@ -626,7 +633,7 @@ else:
         errors.append("ReadKiroApiKey is not guarded by HasKiroFromSecret / AWS::NoValue")
     if sorted(body["Action"]) != ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"]:
         errors.append("ReadKiroApiKey actions: %r" % body["Action"])
-    if body["Resource"] != expected_arn:
+    if body["Resource"] != [expected_arn, expected_partial_arn]:
         errors.append("ReadKiroApiKey resource is not the KiroFromSecret ARN only")
     # The policy must keep a statement that is not conditional, so that an
     # empty KiroFromSecret does not give a policy with no statements.
@@ -639,7 +646,8 @@ if "/lowkey/${EnvironmentName}/*" in open(sys.argv[1]).read():
 
 deny = [s for s in t["Resources"]["AccountAssistantDenyPolicy"]["Properties"]["PolicyDocument"]["Statement"]
         if s.get("Sid") == "DenySecretValues"][0]
-if Tag("If", ["HasKiroFromSecret", expected_arn, no_value]) not in deny["NotResource"]:
+if Tag("If", ["HasKiroFromSecret", expected_arn, no_value]) not in deny["NotResource"] \
+        or expected_partial_arn not in deny["NotResource"]:
     errors.append("DenySecretValues NotResource does not exempt the KiroFromSecret ARN")
 if not any(isinstance(r, Tag) and r.tag == "Sub" for r in deny["NotResource"]):
     errors.append("DenySecretValues NotResource can become empty")

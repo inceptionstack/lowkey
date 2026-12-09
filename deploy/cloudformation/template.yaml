@@ -938,10 +938,20 @@ Resources:
                   Action:
                     - secretsmanager:GetSecretValue
                     - secretsmanager:DescribeSecret
-                  Resource: !If
-                    - KiroFromSecretIsArn
-                    - !Sub '${KiroFromSecret}*'
-                    - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}*'
+                  # Name: match only the 6-character suffix that Secrets
+                  # Manager adds ("-??????"), not a "*", so that a sibling
+                  # secret such as <name>-backup does not match (Codex P2 on
+                  # 66811c6). ARN: the exact ARN, and also "-??????" for a
+                  # partial ARN (an ARN without the suffix).
+                  Resource:
+                    - !If
+                      - KiroFromSecretIsArn
+                      - !Ref KiroFromSecret
+                      - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}-??????'
+                    - !If
+                      - KiroFromSecretIsArn
+                      - !Sub '${KiroFromSecret}-??????'
+                      - !Ref 'AWS::NoValue'
                 - !Ref 'AWS::NoValue'
         # Revalidate the VPC-wide prerequisite immediately before bootstrap.
         # Inline attachment avoids an IAM propagation race at instance launch.
@@ -1031,15 +1041,19 @@ Resources:
               # via NotResource (Codex P1 on 818c0f8).
               - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}*'
               # Bootstrap also reads the Kiro API key secret (KiroFromSecret),
-              # so exempt the same ARN as the ReadKiroApiKey Allow statement.
+              # so exempt the same ARNs as the ReadKiroApiKey Allow statement.
               # Empty parameter: no entry. The Telegram entry stays, so the
               # list is never empty.
               - !If
                 - HasKiroFromSecret
                 - !If
                   - KiroFromSecretIsArn
-                  - !Sub '${KiroFromSecret}*'
-                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}*'
+                  - !Ref KiroFromSecret
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}-??????'
+                - !Ref 'AWS::NoValue'
+              - !If
+                - KiroFromSecretIsArn
+                - !Sub '${KiroFromSecret}-??????'
                 - !Ref 'AWS::NoValue'
           - Sid: DenyS3ObjectAccess
             Effect: Deny
