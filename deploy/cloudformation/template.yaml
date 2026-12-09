@@ -496,6 +496,10 @@ Conditions:
   # install (-y) leaves it empty. An empty value must not give an IAM grant,
   # because "secret:*" matches all secrets in the account.
   HasKirocrewTgBotTokenSecret: !Not [!Equals [!Ref KirocrewTgBotTokenSecret, '']]
+  # The value can be a plain name or a full ARN (same rule as KiroFromSecret).
+  KirocrewTgBotTokenSecretIsArn: !Equals
+    - !Select [0, !Split [':', !Ref KirocrewTgBotTokenSecret]]
+    - 'arn'
   # True when bootstrap reads at least one secret. When it is false, the role
   # gets no secrets policy and the account_assistant deny has no exemption.
   HasInstanceSecret: !Or
@@ -926,14 +930,13 @@ Resources:
             PolicyDocument:
               Version: '2012-10-17'
               Statement:
-                # Installer always passes a plain secret name in the form
-                # /lowkey/<env>/kirocrew-telegram-bot-token, so the Resource
-                # is a single well-formed ARN built via !Sub — never mix a
-                # plain name with a pre-built ARN (Codex P1 on 818c0f8: doing
-                # both produced arn:...:secret:arn:aws:... which is malformed).
-                # "-??????" matches only the 6-character suffix that Secrets
-                # Manager adds, so a sibling secret such as <name>-backup
-                # does not match.
+                # The installer passes a plain secret name in the form
+                # /lowkey/<env>/kirocrew-telegram-bot-token. A caller can also
+                # give a full ARN. Name: "-??????" matches only the 6-character
+                # suffix that Secrets Manager adds, so a sibling secret such as
+                # <name>-backup does not match. ARN: the exact ARN only. Never
+                # put an ARN after "secret:" (Codex P1 on 818c0f8: that gave
+                # arn:...:secret:arn:aws:..., which is malformed).
                 - !If
                   - HasKirocrewTgBotTokenSecret
                   - Sid: ReadKirocrewTelegramBotToken
@@ -941,7 +944,10 @@ Resources:
                     Action:
                       - secretsmanager:GetSecretValue
                       - secretsmanager:DescribeSecret
-                    Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}-??????'
+                    Resource: !If
+                      - KirocrewTgBotTokenSecretIsArn
+                      - !Ref KirocrewTgBotTokenSecret
+                      - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}-??????'
                   - !Ref 'AWS::NoValue'
                 # Kiro API key secret (KiroFromSecret). Bootstrap reads it for
                 # all profiles. Only builder has AdministratorAccess, so without
@@ -1065,7 +1071,10 @@ Resources:
               NotResource:
                 - !If
                   - HasKirocrewTgBotTokenSecret
-                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}-??????'
+                  - !If
+                    - KirocrewTgBotTokenSecretIsArn
+                    - !Ref KirocrewTgBotTokenSecret
+                    - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}-??????'
                   - !Ref 'AWS::NoValue'
                 - !If
                   - HasKiroFromSecret
