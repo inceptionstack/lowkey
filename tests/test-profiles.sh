@@ -571,7 +571,7 @@ else
 fi
 
 # The instance role must read the Kiro API key secret (KiroFromSecret) and the
-# KiroCrew Telegram secret (KirocrewTgBotTokenSecret) for all profiles, each on
+# Telegram secrets (KirocrewTgBotTokenSecret, TelegramBotTokenSecret) for all profiles, each on
 # that one secret only, and with no grant when the parameter is empty.
 # account_assistant must exempt the same ARNs from DenySecretValues.
 kiro_secret_out=$(python3 - "$CFN_TEMPLATE" <<'PY' 2>&1
@@ -615,15 +615,22 @@ tg_arn = Tag("If", [
     Tag("Ref", "KirocrewTgBotTokenSecret"),
     Tag("Sub", "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}-??????"),
 ])
+rh_arn = Tag("If", [
+    "TelegramBotTokenSecretIsArn",
+    Tag("Ref", "TelegramBotTokenSecret"),
+    Tag("Sub", "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${TelegramBotTokenSecret}-??????"),
+])
 actions = ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"]
 
 for c in ("HasKiroFromSecret", "KiroFromSecretIsArn", "HasKirocrewTgBotTokenSecret",
-          "KirocrewTgBotTokenSecretIsArn", "HasInstanceSecret"):
+          "KirocrewTgBotTokenSecretIsArn", "HasTelegramBotTokenSecret",
+          "TelegramBotTokenSecretIsArn", "HasInstanceSecret"):
     if c not in t["Conditions"]:
         errors.append("missing condition %s" % c)
 if t["Conditions"].get("HasInstanceSecret") != Tag("Or", [
-        Tag("Condition", "HasKiroFromSecret"), Tag("Condition", "HasKirocrewTgBotTokenSecret")]):
-    errors.append("HasInstanceSecret is not HasKiroFromSecret OR HasKirocrewTgBotTokenSecret")
+        Tag("Condition", "HasKiroFromSecret"), Tag("Condition", "HasKirocrewTgBotTokenSecret"),
+        Tag("Condition", "HasTelegramBotTokenSecret")]):
+    errors.append("HasInstanceSecret is not the OR of the three secret conditions")
 
 # The secrets policy: inline on InstanceRole (exists at role creation), and
 # only when bootstrap reads a secret, so that it never has zero statements.
@@ -657,6 +664,7 @@ def guarded(sid, cond, resource):
 
 guarded("ReadKiroApiKey", "HasKiroFromSecret", expected_arn)
 guarded("ReadKirocrewTelegramBotToken", "HasKirocrewTgBotTokenSecret", tg_arn)
+guarded("ReadRoundhouseTelegramBotToken", "HasTelegramBotTokenSecret", rh_arn)
 # Each statement in the secrets policy must have a guard. A statement with no
 # guard and an empty parameter gives "secret:*" (all secrets in the account).
 if any(isinstance(s, dict) for s in stmts):
@@ -683,6 +691,8 @@ else:
         errors.append("DenySecretValues NotResource does not exempt the KiroFromSecret ARN")
     if Tag("If", ["HasKirocrewTgBotTokenSecret", tg_arn, no_value]) not in nr:
         errors.append("DenySecretValues NotResource does not exempt the Telegram secret ARN")
+    if Tag("If", ["HasTelegramBotTokenSecret", rh_arn, no_value]) not in nr:
+        errors.append("DenySecretValues NotResource does not exempt the roundhouse Telegram secret ARN")
     if any(not (isinstance(r, Tag) and r.tag == "If") for r in nr):
         errors.append("DenySecretValues NotResource has an entry with no guard")
     if no_secret.get("Resource") != "*" or "NotResource" in no_secret:
