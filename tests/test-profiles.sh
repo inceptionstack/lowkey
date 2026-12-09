@@ -610,10 +610,15 @@ expected_arn = Tag("If", [
     Tag("Sub", "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}-??????"),
 ])
 
-tg_arn = Tag("Sub", "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}-??????")
+tg_arn = Tag("If", [
+    "KirocrewTgBotTokenSecretIsArn",
+    Tag("Ref", "KirocrewTgBotTokenSecret"),
+    Tag("Sub", "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}-??????"),
+])
 actions = ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"]
 
-for c in ("HasKiroFromSecret", "KiroFromSecretIsArn", "HasKirocrewTgBotTokenSecret", "HasInstanceSecret"):
+for c in ("HasKiroFromSecret", "KiroFromSecretIsArn", "HasKirocrewTgBotTokenSecret",
+          "KirocrewTgBotTokenSecretIsArn", "HasInstanceSecret"):
     if c not in t["Conditions"]:
         errors.append("missing condition %s" % c)
 if t["Conditions"].get("HasInstanceSecret") != Tag("Or", [
