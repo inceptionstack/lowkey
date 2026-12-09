@@ -500,11 +500,18 @@ Conditions:
   KirocrewTgBotTokenSecretIsArn: !Equals
     - !Select [0, !Split [':', !Ref KirocrewTgBotTokenSecret]]
     - 'arn'
+  # TelegramBotTokenSecret holds the roundhouse Telegram bot token. Same
+  # rules: no grant when it is empty, and the value can be a name or an ARN.
+  HasTelegramBotTokenSecret: !Not [!Equals [!Ref TelegramBotTokenSecret, '']]
+  TelegramBotTokenSecretIsArn: !Equals
+    - !Select [0, !Split [':', !Ref TelegramBotTokenSecret]]
+    - 'arn'
   # True when bootstrap reads at least one secret. When it is false, the role
   # gets no secrets policy and the account_assistant deny has no exemption.
   HasInstanceSecret: !Or
     - !Condition HasKiroFromSecret
     - !Condition HasKirocrewTgBotTokenSecret
+    - !Condition HasTelegramBotTokenSecret
   EnableWebUI: !And
     - !Condition IsKiroCrew
     - !Equals [!Ref EnableWebUIAuth, 'true']
@@ -949,6 +956,20 @@ Resources:
                       - !Ref KirocrewTgBotTokenSecret
                       - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}-??????'
                   - !Ref 'AWS::NoValue'
+                # roundhouse Telegram bot token (TelegramBotTokenSecret).
+                # packs/roundhouse/install.sh reads it. Same rules as above.
+                - !If
+                  - HasTelegramBotTokenSecret
+                  - Sid: ReadRoundhouseTelegramBotToken
+                    Effect: Allow
+                    Action:
+                      - secretsmanager:GetSecretValue
+                      - secretsmanager:DescribeSecret
+                    Resource: !If
+                      - TelegramBotTokenSecretIsArn
+                      - !Ref TelegramBotTokenSecret
+                      - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${TelegramBotTokenSecret}-??????'
+                  - !Ref 'AWS::NoValue'
                 # Kiro API key secret (KiroFromSecret). Bootstrap reads it for
                 # all profiles. Only builder has AdministratorAccess, so without
                 # this statement personal_assistant and account_assistant fail
@@ -1075,6 +1096,13 @@ Resources:
                     - KirocrewTgBotTokenSecretIsArn
                     - !Ref KirocrewTgBotTokenSecret
                     - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}-??????'
+                  - !Ref 'AWS::NoValue'
+                - !If
+                  - HasTelegramBotTokenSecret
+                  - !If
+                    - TelegramBotTokenSecretIsArn
+                    - !Ref TelegramBotTokenSecret
+                    - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${TelegramBotTokenSecret}-??????'
                   - !Ref 'AWS::NoValue'
                 - !If
                   - HasKiroFromSecret
