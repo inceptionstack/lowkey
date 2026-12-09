@@ -570,6 +570,93 @@ else
   fail_test "CFN template: loki:profile instance tag missing"
 fi
 
+# The instance role must read the Kiro API key secret (KiroFromSecret) for
+# all profiles, on that one secret only, and with no grant when it is empty.
+# account_assistant must exempt the same ARN from DenySecretValues.
+kiro_secret_out=$(python3 - "$CFN_TEMPLATE" <<'PY' 2>&1
+import sys
+try:
+    import yaml
+except ImportError:
+    print("SKIP: pyyaml not installed")
+    sys.exit(2)
+
+class Tag:
+    def __init__(self, tag, value):
+        self.tag, self.value = tag, value
+    def __eq__(self, other):
+        return isinstance(other, Tag) and (self.tag, self.value) == (other.tag, other.value)
+
+def construct(loader, suffix, node):
+    if isinstance(node, yaml.ScalarNode):
+        value = loader.construct_scalar(node)
+    elif isinstance(node, yaml.SequenceNode):
+        value = loader.construct_sequence(node, deep=True)
+    else:
+        value = loader.construct_mapping(node, deep=True)
+    return Tag(suffix, value)
+
+yaml.add_multi_constructor("!", construct, Loader=yaml.SafeLoader)
+t = yaml.safe_load(open(sys.argv[1]))
+errors = []
+
+expected_arn = Tag("If", [
+    "KiroFromSecretIsArn",
+    Tag("Sub", "${KiroFromSecret}*"),
+    Tag("Sub", "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}*"),
+])
+no_value = Tag("Ref", "AWS::NoValue")
+
+if "HasKiroFromSecret" not in t["Conditions"] or "KiroFromSecretIsArn" not in t["Conditions"]:
+    errors.append("missing HasKiroFromSecret or KiroFromSecretIsArn condition")
+
+# Allow statement: inline on InstanceRole (exists at role creation).
+found = None
+for pol in t["Resources"]["InstanceRole"]["Properties"]["Policies"]:
+    for st in pol["PolicyDocument"]["Statement"]:
+        if isinstance(st, Tag) and st.tag == "If" and isinstance(st.value[1], dict) \
+                and st.value[1].get("Sid") == "ReadKiroApiKey":
+            found = (pol, st)
+if not found:
+    errors.append("ReadKiroApiKey is not an inline statement on InstanceRole")
+else:
+    pol, st = found
+    cond, body, other = st.value
+    if cond != "HasKiroFromSecret" or other != no_value:
+        errors.append("ReadKiroApiKey is not guarded by HasKiroFromSecret / AWS::NoValue")
+    if sorted(body["Action"]) != ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"]:
+        errors.append("ReadKiroApiKey actions: %r" % body["Action"])
+    if body["Resource"] != expected_arn:
+        errors.append("ReadKiroApiKey resource is not the KiroFromSecret ARN only")
+    # The policy must keep a statement that is not conditional, so that an
+    # empty KiroFromSecret does not give a policy with no statements.
+    if not any(isinstance(s, dict) for s in pol["PolicyDocument"]["Statement"]):
+        errors.append("policy with ReadKiroApiKey can become empty")
+
+# No wildcard on the /lowkey/<env>/ prefix anywhere in the template.
+if "/lowkey/${EnvironmentName}/*" in open(sys.argv[1]).read():
+    errors.append("template grants /lowkey/${EnvironmentName}/*")
+
+deny = [s for s in t["Resources"]["AccountAssistantDenyPolicy"]["Properties"]["PolicyDocument"]["Statement"]
+        if s.get("Sid") == "DenySecretValues"][0]
+if Tag("If", ["HasKiroFromSecret", expected_arn, no_value]) not in deny["NotResource"]:
+    errors.append("DenySecretValues NotResource does not exempt the KiroFromSecret ARN")
+if not any(isinstance(r, Tag) and r.tag == "Sub" for r in deny["NotResource"]):
+    errors.append("DenySecretValues NotResource can become empty")
+
+print("; ".join(errors))
+sys.exit(1 if errors else 0)
+PY
+)
+kiro_secret_rc=$?
+if [[ $kiro_secret_rc -eq 0 ]]; then
+  pass "CFN template: InstanceRole reads the KiroFromSecret secret only (all profiles, no grant when empty)"
+elif [[ $kiro_secret_rc -eq 2 ]]; then
+  printf "  - %s\n" "CFN template: KiroFromSecret IAM check skipped (${kiro_secret_out})"
+else
+  fail_test "CFN template: KiroFromSecret IAM: ${kiro_secret_out}"
+fi
+
 # ── bash -n syntax checks on all modified shell scripts ───────────────────────
 header "Test: bash -n syntax checks"
 
