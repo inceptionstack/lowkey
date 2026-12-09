@@ -484,6 +484,14 @@ Conditions:
   RunSecurityServices: !Not [!Condition IsPersonalAssistant]
   RunBedrockForm: !Equals [!Ref EnableBedrockForm, 'true']
   IsKiroCrew: !Equals [!Ref PackName, 'kirocrew']
+  # KiroFromSecret holds the Kiro API key secret (kiro-cli and kirocrew packs).
+  # The value can be a plain name (the installer sends
+  # /lowkey/<env>/kiro-api-key) or a full ARN. An empty value must not give
+  # an IAM grant, because "secret:*" matches all secrets in the account.
+  HasKiroFromSecret: !Not [!Equals [!Ref KiroFromSecret, '']]
+  KiroFromSecretIsArn: !Equals
+    - !Select [0, !Split [':', !Ref KiroFromSecret]]
+    - 'arn'
   EnableWebUI: !And
     - !Condition IsKiroCrew
     - !Equals [!Ref EnableWebUIAuth, 'true']
@@ -914,6 +922,34 @@ Resources:
                   - secretsmanager:GetSecretValue
                   - secretsmanager:DescribeSecret
                 Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}*'
+              # Kiro API key secret (KiroFromSecret). Bootstrap reads it for
+              # all profiles. Only builder has AdministratorAccess, so without
+              # this statement personal_assistant and account_assistant fail
+              # with AccessDeniedException and the stack rolls back.
+              # The grant is on this one secret only. Do not grant
+              # /lowkey/<env>/*: the webui-admin and kirocrew-origin-verify
+              # secrets are under that prefix, and the agent must not read them.
+              # Empty parameter: no statement (never "secret:*"). The policy
+              # always keeps the Telegram statement, so it is never empty.
+              - !If
+                - HasKiroFromSecret
+                - Sid: ReadKiroApiKey
+                  Effect: Allow
+                  Action:
+                    - secretsmanager:GetSecretValue
+                    - secretsmanager:DescribeSecret
+                  # Name: match only the 6-character suffix that Secrets
+                  # Manager adds ("-??????"), not a "*", so that a sibling
+                  # secret such as <name>-backup does not match (Codex P2 on
+                  # 66811c6). ARN: the exact ARN only (Codex P2 on e7bc01d).
+                  # shortcut: a partial ARN (with no suffix) does not match;
+                  # give the name or the full ARN. Add a partial-ARN case if
+                  # the installer starts to send partial ARNs.
+                  Resource: !If
+                    - KiroFromSecretIsArn
+                    - !Ref KiroFromSecret
+                    - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}-??????'
+                - !Ref 'AWS::NoValue'
         # Revalidate the VPC-wide prerequisite immediately before bootstrap.
         # Inline attachment avoids an IAM propagation race at instance launch.
         - PolicyName: !Sub '${EnvironmentName}-vpc-bpa-read'
@@ -1001,6 +1037,17 @@ Resources:
               # matching Allow on InstanceRole, so exempt this one ARN pattern
               # via NotResource (Codex P1 on 818c0f8).
               - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}*'
+              # Bootstrap also reads the Kiro API key secret (KiroFromSecret),
+              # so exempt the same ARNs as the ReadKiroApiKey Allow statement.
+              # Empty parameter: no entry. The Telegram entry stays, so the
+              # list is never empty.
+              - !If
+                - HasKiroFromSecret
+                - !If
+                  - KiroFromSecretIsArn
+                  - !Ref KiroFromSecret
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}-??????'
+                - !Ref 'AWS::NoValue'
           - Sid: DenyS3ObjectAccess
             Effect: Deny
             Action:
