@@ -481,6 +481,304 @@ else
   fail "unit missing kirocrew.service alias; kirocrew restart would bypass systemd"
 fi
 
+# ── Code harness choice (harness.sh) ─────────────────────────────────────────
+header "code harness choice"
+
+HARNESS_SH="${PACK_DIR}/harness.sh"
+WIZARD="${REPO_DIR}/install.sh"
+BEDROCK_CFG="${REPO_DIR}/packs/codex-cli/resources/bedrock-config.py"
+HT="$(mktemp -d)"
+trap 'rm -rf "${HT}"' EXIT
+
+if bash -n "${HARNESS_SH}" 2>/dev/null; then pass "harness.sh passes bash -n"; else fail "harness.sh has syntax errors"; fi
+
+# Manifest declares the three params, all defaulting to "" (= not chosen).
+if python3 -c "
+import yaml
+d = yaml.safe_load(open('${MANIFEST}'))
+p = {x['name']: x.get('default') for x in d['params']}
+for k in ('harness', 'harness-access', 'harness-model'):
+    assert p.get(k) == '', (k, p.get(k))
+" 2>/dev/null; then
+  pass "manifest declares harness, harness-access, harness-model (default empty)"
+else
+  fail "manifest must declare harness, harness-access, harness-model with default \"\""
+fi
+
+# Bad values are refused (exit 2) before anything is installed.
+ec=$(run_ec --harness bogus)
+[[ "$ec" == "2" ]] && pass "--harness bogus → exit 2" || fail "--harness bogus exit $ec (want 2)"
+ec=$(run_ec --harness)
+[[ "$ec" == "2" ]] && pass "--harness (no value) → exit 2" || fail "--harness no-value exit $ec (want 2)"
+ec=$(run_ec --harness claude-code --harness-access apikey)
+[[ "$ec" == "2" ]] && pass "--harness-access apikey → exit 2" || fail "--harness-access apikey exit $ec (want 2)"
+ec=$(run_ec --harness claude-code --harness-model 'bad model')
+[[ "$ec" == "2" ]] && pass "--harness-model with a space → exit 2" || fail "--harness-model with space exit $ec (want 2)"
+ec=$(run_ec --harness claude-code --harness-model 'a;b')
+[[ "$ec" == "2" ]] && pass "--harness-model with shell characters → exit 2" || fail "--harness-model shell chars exit $ec (want 2)"
+ec=$(run_ec --harness codex-cli --harness-model gpt-5.4)
+[[ "$ec" == "2" ]] && pass "codex-cli on bedrock with an OpenAI id → exit 2" || fail "codex bedrock + OpenAI id exit $ec (want 2)"
+ec=$(run_ec --harness codex-cli --harness-access login --harness-model openai.gpt-5.5)
+[[ "$ec" == "2" ]] && pass "codex-cli on login with a Bedrock id → exit 2" || fail "codex login + Bedrock id exit $ec (want 2)"
+err="$( (bash "${INSTALL}" --harness bogus 2>&1 >/dev/null) || true)"
+if [[ "${err}" == *"kiro-cli claude-code codex-cli"* && "${err}" == *"bogus"* ]]; then
+  pass "bad --harness error names the valid values and the bad one"
+else
+  fail "bad --harness error is not clear: ${err}"
+fi
+# A bad value from the pack config (CloudFormation path) is refused the same way.
+echo '{"harness":"bogus"}' > "${HT}/bad-config.json"
+ec=$( (PACK_CONFIG="${HT}/bad-config.json" bash "${INSTALL}" >/dev/null 2>&1); echo $? )
+[[ "$ec" == "2" ]] && pass "bad harness from PACK_CONFIG → exit 2" || fail "bad harness from PACK_CONFIG exit $ec (want 2)"
+
+# Every valid value is accepted by the parser.
+for h in kiro-cli claude-code codex-cli; do
+  ec=$(run_ec --harness "$h" --help)
+  [[ "$ec" == "0" ]] && pass "--harness $h accepted" || fail "--harness $h rejected (exit $ec)"
+done
+for a in bedrock login; do
+  ec=$(run_ec --harness claude-code --harness-access "$a" --help)
+  [[ "$ec" == "0" ]] && pass "--harness-access $a accepted" || fail "--harness-access $a rejected (exit $ec)"
+done
+ec=$(run_ec --harness claude-code --harness-model 'us.anthropic.claude-sonnet-4-6[1m]' --help)
+[[ "$ec" == "0" ]] && pass "--harness-model with a Bedrock profile id accepted" || fail "valid --harness-model rejected (exit $ec)"
+
+# harness_unit SCRIPT — run SCRIPT with harness.sh sourced and every outside
+# command stubbed. Calls are recorded in ${HT}/calls; HOME is a temp dir.
+harness_unit() {
+  rm -rf "${HT}/home" "${HT}/calls"; mkdir -p "${HT}/home"; : > "${HT}/calls"
+  ( set -euo pipefail
+    export HOME="${HT}/home" CALLS="${HT}/calls" PACKS_DIR_REAL="${REPO_DIR}/packs"
+    ok() { :; }; warn() { :; }; step() { :; }
+    fail() { echo "FAIL: $*" >> "${CALLS}"; exit 1; }
+    require_cmd() { :; }
+    kirocrew() { echo "kirocrew $*" >> "${CALLS}"; }
+    source "${HARNESS_SH}"
+    # Outside commands the installer runs: record instead of running.
+    bash() { echo "bash ${1#"${PACKS_DIR_REAL}/"} ${*:2}" >> "${CALLS}"; }
+    python3() { echo "python3 ${1#"${PACKS_DIR_REAL}/"} ${*:2}" >> "${CALLS}"; mkdir -p "${HOME}/.codex"; : > "${HOME}/.codex/config.toml"; }
+    kirocrew_harness_npm_global() { echo "npm-global $*" >> "${CALLS}"; }
+    kirocrew_harness_link_bin() { echo "link $*" >> "${CALLS}"; }
+    npm() { echo "${HOME}/npm"; }
+    eval "$1"
+  )
+}
+calls_has() { grep -qxF -- "$1" "${HT}/calls"; }
+calls_dump() { tr '\n' ';' < "${HT}/calls"; }
+
+# The harness step of install.sh, run for real below with stubs around it.
+STEP14B="$(sed -n '/^# ── Step 14b:/,/^# ── Step 15:/p' "${INSTALL}" | sed '$d')"
+if [[ -n "${STEP14B}" ]]; then pass "install.sh has the harness step (14b)"; else fail "install.sh harness step (14b) not found"; fi
+
+# Default path: nothing chosen → the harness step makes no call at all.
+harness_unit '
+  kirocrew_harness_install() { echo "install $*" >> "${CALLS}"; }
+  KIROCREW_HOME="${HOME}/crew"; HARNESS=kiro-cli; HARNESS_ACCESS=""; HARNESS_MODEL=""; PACK_ARG_HARNESS=""; REGION=us-east-1
+  '"${STEP14B}"
+if [[ ! -s "${HT}/calls" && ! -e "${HT}/home/crew" ]]; then
+  pass "nothing chosen: harness step runs no command and writes no file (kiro-cli path unchanged)"
+else
+  fail "nothing chosen: harness step did something: $(calls_dump)"
+fi
+
+# kiro-cli asked for by name on a fresh box: still no config change.
+harness_unit '
+  KIROCREW_HOME="${HOME}/crew"; HARNESS=kiro-cli; HARNESS_ACCESS=""; HARNESS_MODEL=""; PACK_ARG_HARNESS="kiro-cli"; REGION=us-east-1
+  '"${STEP14B}"
+if [[ ! -s "${HT}/calls" ]]; then pass "--harness kiro-cli on a fresh box changes no Kiro Crew config"; else fail "--harness kiro-cli made calls: $(calls_dump)"; fi
+
+# Claude Code on Bedrock.
+harness_unit '
+  KIROCREW_HOME="${HOME}/crew"; HARNESS=claude-code; HARNESS_ACCESS=bedrock; HARNESS_MODEL=us.anthropic.claude-sonnet-4-6; PACK_ARG_HARNESS=claude-code; REGION=us-west-2
+  '"${STEP14B}"
+if calls_has "bash claude-code/install.sh --region us-west-2 --access bedrock --tool-approvals ask --model us.anthropic.claude-sonnet-4-6" \
+   && calls_has "npm-global @agentclientprotocol/claude-agent-acp@0.113.0" \
+   && calls_has "link claude-agent-acp" \
+   && calls_has "kirocrew config set agent.acp_backend claude" \
+   && calls_has "kirocrew config set agent.model us.anthropic.claude-sonnet-4-6" \
+   && [[ "$(cat "${HT}/home/crew/.lowkey-harness" 2>/dev/null)" == "claude-code" ]]; then
+  pass "claude-code: runs the claude-code pack, installs the adapter, sets backend=claude and the model"
+else
+  fail "claude-code harness calls wrong: $(calls_dump)"
+fi
+if [[ ! -e "${HT}/home/crew/config.local.json" ]]; then pass "claude-code: Kiro Crew sandbox setting untouched"; else fail "claude-code must not write config.local.json"; fi
+
+# Claude Code with login: no model forced on the sibling pack, no credentials.
+harness_unit '
+  KIROCREW_HOME="${HOME}/crew"; HARNESS=claude-code; HARNESS_ACCESS=login; HARNESS_MODEL=""; PACK_ARG_HARNESS=claude-code; REGION=us-east-1
+  '"${STEP14B}"
+if calls_has "bash claude-code/install.sh --region us-east-1 --access login --tool-approvals ask" \
+   && calls_has "kirocrew config set agent.acp_backend claude" \
+   && ! grep -q "agent.model" "${HT}/calls"; then
+  pass "claude-code + login: pack run with --access login, agent.model left to the harness"
+else
+  fail "claude-code + login calls wrong: $(calls_dump)"
+fi
+
+# Codex on Bedrock.
+harness_unit '
+  KIROCREW_HOME="${HOME}/crew"; HARNESS=codex-cli; HARNESS_ACCESS=bedrock; HARNESS_MODEL=openai.gpt-5.5; PACK_ARG_HARNESS=codex-cli; REGION=us-east-2
+  '"${STEP14B}"
+if calls_has "bash codex-cli/install.sh --region us-east-2 --model openai.gpt-5.5" \
+   && calls_has "python3 codex-cli/resources/bedrock-config.py ${HT}/home/.codex/config.toml openai.gpt-5.5 --owner kirocrew --region us-east-2" \
+   && calls_has "npm-global @agentclientprotocol/codex-acp@2.12.1" \
+   && calls_has "link codex" && calls_has "link codex-acp" \
+   && calls_has "kirocrew config set agent.acp_backend codex" \
+   && calls_has "kirocrew config set agent.model openai.gpt-5.5"; then
+  pass "codex-cli: runs the codex-cli pack, points it at Bedrock, installs the adapter, sets backend=codex and the model"
+else
+  fail "codex-cli harness calls wrong: $(calls_dump)"
+fi
+if [[ "$(jq -c '.agent' "${HT}/home/crew/config.local.json" 2>/dev/null)" == '{"harness_sandbox":{"codex":"auto"}}' ]]; then
+  pass "codex-cli: sandbox floor set for Codex only (agent.sandbox itself untouched)"
+else
+  fail "codex-cli must set only agent.harness_sandbox.codex=auto in config.local.json"
+fi
+mode="$(stat -c '%a' "${HT}/home/.codex/config.toml" 2>/dev/null || stat -f '%Lp' "${HT}/home/.codex/config.toml" 2>/dev/null)"
+[[ "${mode}" == "600" ]] && pass "codex-cli: ~/.codex/config.toml is 600" || fail "codex config.toml mode is ${mode} (want 600)"
+
+# Codex with login: Bedrock is not configured.
+harness_unit '
+  KIROCREW_HOME="${HOME}/crew"; HARNESS=codex-cli; HARNESS_ACCESS=login; HARNESS_MODEL=gpt-5.4; PACK_ARG_HARNESS=codex-cli; REGION=us-east-1
+  '"${STEP14B}"
+if calls_has "bash codex-cli/install.sh --region us-east-1 --model gpt-5.4" \
+   && ! grep -q "bedrock-config.py" "${HT}/calls" \
+   && calls_has "kirocrew config set agent.model gpt-5.4"; then
+  pass "codex-cli + login: no Bedrock provider written"
+else
+  fail "codex-cli + login calls wrong: $(calls_dump)"
+fi
+
+# Re-run on a box the pack moved to Claude Code, now with nothing chosen → back to Kiro CLI.
+harness_unit '
+  KIROCREW_HOME="${HOME}/crew"; mkdir -p "${KIROCREW_HOME}"; echo claude-code > "${KIROCREW_HOME}/.lowkey-harness"
+  HARNESS=kiro-cli; HARNESS_ACCESS=""; HARNESS_MODEL=""; PACK_ARG_HARNESS=""; REGION=us-east-1
+  '"${STEP14B}"
+if calls_has "kirocrew config set agent.acp_backend " && calls_has "kirocrew config set agent.model auto" \
+   && [[ ! -e "${HT}/home/crew/.lowkey-harness" ]]; then
+  pass "re-run without a harness on a box this pack moved: back to Kiro CLI, marker removed"
+else
+  fail "switch back to kiro-cli wrong: $(calls_dump)"
+fi
+
+# Re-run with the same harness is idempotent (same calls, marker kept).
+harness_unit '
+  KIROCREW_HOME="${HOME}/crew"
+  kirocrew_harness_apply_config "${KIROCREW_HOME}" claude-code us.anthropic.claude-sonnet-4-6
+  kirocrew_harness_apply_config "${KIROCREW_HOME}" claude-code us.anthropic.claude-sonnet-4-6'
+if [[ "$(grep -c 'agent.acp_backend claude' "${HT}/calls")" == "2" && "$(cat "${HT}/home/crew/.lowkey-harness" 2>/dev/null)" == "claude-code" ]]; then
+  pass "re-run with the same harness sets the same values again"
+else
+  fail "re-run with same harness wrong: $(calls_dump)"
+fi
+
+# kirocrew_local_cfg_set keeps the other keys of an existing file.
+harness_unit '
+  f="${HOME}/c.json"; echo "{\"agent\":{\"sandbox\":\"off\",\"x\":1},\"y\":2}" > "$f"
+  kirocrew_local_cfg_set "$f" ".agent.sandbox = \"auto\""
+  [[ "$(jq -c . "$f")" == "{\"agent\":{\"sandbox\":\"auto\",\"x\":1},\"y\":2}" ]] && echo merged >> "${CALLS}"'
+calls_has merged && pass "config.local.json merge keeps other keys" || fail "config.local.json merge dropped keys"
+
+# The builder profile writes agent.sandbox=off with a merge, so the Codex floor survives it.
+harness_unit '
+  f="${HOME}/c.json"
+  kirocrew_local_cfg_set "$f" ".agent.harness_sandbox.codex = \"auto\""
+  kirocrew_local_cfg_set "$f" ".agent.sandbox = \"off\""
+  [[ "$(jq -r .agent.harness_sandbox.codex "$f")" == "auto" && "$(jq -r .agent.sandbox "$f")" == "off" ]] && echo floor-kept >> "${CALLS}"'
+calls_has floor-kept && pass "Codex sandbox floor survives a later agent.sandbox=off merge" || fail "Codex sandbox floor lost on merge"
+
+# No secret handling: the harness code takes no key and writes none.
+if grep -nE 'API_KEY|api[-_]key|SecretString|secretsmanager' "${HARNESS_SH}" >/dev/null; then
+  fail "harness.sh handles a key or secret; access must be bedrock (instance role) or login"
+else
+  pass "harness.sh handles no key or secret"
+fi
+
+# Sibling packs are reused, not copied.
+if grep -q 'claude-code/install.sh' "${HARNESS_SH}" && grep -q 'codex-cli/install.sh' "${HARNESS_SH}" \
+   && ! grep -qE 'claude\.ai/install|npm install -g @openai/codex' "${HARNESS_SH}"; then
+  pass "harness.sh runs the claude-code and codex-cli packs (no copied install logic)"
+else
+  fail "harness.sh must call the sibling packs' install.sh"
+fi
+
+# Codex Bedrock config helper (shared with the troika pack).
+toml="${HT}/config.toml"
+printf '# >>> managed by lowkey codex-cli pack >>>\nmodel = "gpt-5.4"\napproval_policy = "never"\n# <<< managed by lowkey codex-cli pack <<<\n\n[mcp_servers.x]\ncommand = "y"\n' > "${toml}"
+python3 "${BEDROCK_CFG}" "${toml}" openai.gpt-5.5 --owner kirocrew --region us-east-2 >/dev/null
+first="$(cat "${toml}")"
+python3 "${BEDROCK_CFG}" "${toml}" openai.gpt-5.5 --owner kirocrew --region us-east-2 >/dev/null
+if [[ "${first}" == "$(cat "${toml}")" ]]; then pass "bedrock-config.py is idempotent"; else fail "bedrock-config.py re-run changed the file"; fi
+if python3 - "${toml}" <<'PY' 2>/dev/null
+import sys
+try:
+    import tomllib
+except ImportError:
+    sys.exit(0)  # Python < 3.11: the line-count checks below still run
+d = tomllib.load(open(sys.argv[1], "rb"))
+assert d["model_provider"] == "amazon-bedrock"
+assert d["model"] == "openai.gpt-5.5"
+assert d["model_providers"]["amazon-bedrock"]["aws"]["region"] == "us-east-2"
+assert d["approval_policy"] == "never"
+assert d["mcp_servers"]["x"]["command"] == "y"
+PY
+then pass "bedrock-config.py writes valid TOML: provider, model, region; user keys kept"
+else fail "bedrock-config.py output is wrong: $(cat "${toml}")"; fi
+if [[ "$(grep -c '^model = ' "${toml}")" == "1" && "$(grep -c 'aws.region = "us-east-2"' "${toml}")" == "1" ]]; then
+  pass "bedrock-config.py leaves exactly one top-level model and one region line"
+else
+  fail "bedrock-config.py left duplicate model/region lines"
+fi
+
+# The wizard validates the same flags; its lists and defaults must match harness.sh.
+WIZ_BLOCK="$(sed -n '/^# >>> kirocrew-harness-validation >>>/,/^# <<< kirocrew-harness-validation <<</p' "${WIZARD}")"
+if [[ -n "${WIZ_BLOCK}" ]]; then pass "wizard has the harness validation block"; else fail "wizard harness validation block not found"; fi
+wiz_ec() {  # wiz_ec HARNESS ACCESS MODEL [PACK]
+  ( KIROCREW_HARNESS="$1" KIROCREW_HARNESS_ACCESS="$2" KIROCREW_HARNESS_MODEL="$3" PRESELECT_PACK="${4:-}"
+    eval "${WIZ_BLOCK}"; validate_kirocrew_harness_flags ) >/dev/null 2>&1; echo $?
+}
+[[ "$(wiz_ec "" "" "")" == "0" ]] && pass "wizard: no harness flags → accepted" || fail "wizard refused the no-flag case"
+for h in kiro-cli claude-code codex-cli; do
+  [[ "$(wiz_ec "$h" "" "" kirocrew)" == "0" ]] && pass "wizard: --kirocrew-harness $h accepted" || fail "wizard refused --kirocrew-harness $h"
+done
+[[ "$(wiz_ec bogus "" "")" == "1" ]] && pass "wizard: --kirocrew-harness bogus refused" || fail "wizard accepted --kirocrew-harness bogus"
+[[ "$(wiz_ec claude-code apikey "")" == "1" ]] && pass "wizard: --kirocrew-harness-access apikey refused" || fail "wizard accepted a bad access"
+[[ "$(wiz_ec claude-code "" 'a b')" == "1" ]] && pass "wizard: bad --kirocrew-harness-model refused" || fail "wizard accepted a bad model"
+[[ "$(wiz_ec "" bedrock "")" == "1" ]] && pass "wizard: access without a harness refused" || fail "wizard accepted access without a harness"
+[[ "$(wiz_ec codex-cli "" gpt-5.4)" == "1" ]] && pass "wizard: codex on bedrock with an OpenAI id refused" || fail "wizard accepted codex bedrock + OpenAI id"
+[[ "$(wiz_ec claude-code "" "" openclaw)" == "1" ]] && pass "wizard: harness flag with another pack refused" || fail "wizard accepted a harness flag with --pack openclaw"
+same=1
+for pair in claude-code:bedrock claude-code:login codex-cli:bedrock codex-cli:login kiro-cli:; do
+  w="$( (eval "${WIZ_BLOCK}"; kirocrew_harness_default_model "${pair%%:*}" "${pair##*:}") )"
+  p="$( (source "${HARNESS_SH}"; kirocrew_harness_default_model "${pair%%:*}" "${pair##*:}") )"
+  [[ "$w" == "$p" ]] || { same=0; fail "default model differs for ${pair}: wizard='${w}' pack='${p}'"; }
+done
+[[ "${same}" == "1" ]] && pass "wizard and pack agree on the default model per harness and access"
+
+# Plumbing: wizard flag → CloudFormation parameter → bootstrap flag → pack config key.
+TEMPLATE="${REPO_DIR}/deploy/cloudformation/template.yaml"
+BOOTSTRAP="${REPO_DIR}/deploy/bootstrap.sh"
+plumb=1
+for triple in "kirocrew-harness:KirocrewHarness:harness" "kirocrew-harness-access:KirocrewHarnessAccess:harness-access" "kirocrew-harness-model:KirocrewHarnessModel:harness-model"; do
+  IFS=: read -r flag param key <<< "${triple}"
+  grep -qE -- "^[[:space:]]*--${flag}\)" "${WIZARD}"    || { plumb=0; fail "wizard does not parse --${flag}"; }
+  grep -qE "^  ${param}:" "${TEMPLATE}"                 || { plumb=0; fail "template has no ${param} parameter"; }
+  grep -qF -- "--${flag} " "${TEMPLATE}"                || { plumb=0; fail "template does not pass --${flag} to bootstrap"; }
+  grep -qE -- "^[[:space:]]*--${flag}\)" "${BOOTSTRAP}" || { plumb=0; fail "bootstrap does not parse --${flag}"; }
+  grep -qE "\"?${key}\"?:" "${BOOTSTRAP}"               || { plumb=0; fail "bootstrap does not write '${key}' to the pack config"; }
+done
+[[ "${plumb}" == "1" ]] && pass "harness choice flows wizard → template → bootstrap → pack config"
+if python3 - "${TEMPLATE}" <<'PY' 2>/dev/null
+import re, sys
+t = open(sys.argv[1]).read()
+for name in ("KirocrewHarness", "KirocrewHarnessAccess", "KirocrewHarnessModel"):
+    m = re.search(r"^  %s:\n((?:    .*\n)+)" % name, t, re.M)
+    assert m, name
+    assert re.search(r"Default: (''|\"\")", m.group(1)), name + " default must be empty"
+PY
+then pass "template harness parameters default to empty (existing stacks unchanged)"
+else fail "template harness parameters must default to empty"; fi
+
 # ── Registry consistency ─────────────────────────────────────────────────────
 header "registry consistency"
 

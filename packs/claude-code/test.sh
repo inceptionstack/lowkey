@@ -406,6 +406,58 @@ assert all(isinstance(x, str) for x in d['permissions']['allow'])
     fail "settings merge: temp file not created with restrictive permissions"
   fi
 
+  # --tool-approvals ask: Bedrock env written, no approval rule added, existing rules kept
+  rm -f "${TMP_SETTINGS}"
+  SETTINGS_FILE="${TMP_SETTINGS}" CC_REGION="us-east-1" CC_MODEL="m" CC_HAIKU_MODEL="h" \
+    CC_ACCESS="bedrock" CC_TOOL_APPROVALS="ask" python3 -c "${MERGE_PY}" 2>/dev/null || true
+  if python3 -c "
+import json
+d = json.load(open('${TMP_SETTINGS}'))
+assert d['env']['CLAUDE_CODE_USE_BEDROCK'] == '1'
+assert 'permissions' not in d, d
+" 2>/dev/null; then
+    pass "settings merge: --tool-approvals ask writes the Bedrock env and no approval rule"
+  else
+    fail "settings merge: --tool-approvals ask must not add permissions"
+  fi
+  printf '{"permissions":{"allow":["Read(*)"]}}\n' > "${TMP_SETTINGS}"
+  SETTINGS_FILE="${TMP_SETTINGS}" CC_REGION="us-east-1" CC_MODEL="m" CC_HAIKU_MODEL="h" \
+    CC_ACCESS="bedrock" CC_TOOL_APPROVALS="ask" python3 -c "${MERGE_PY}" 2>/dev/null || true
+  if python3 -c "
+import json
+d = json.load(open('${TMP_SETTINGS}'))
+assert d['permissions']['allow'] == ['Read(*)'], d
+" 2>/dev/null; then
+    pass "settings merge: --tool-approvals ask keeps the user's own rules"
+  else
+    fail "settings merge: --tool-approvals ask changed existing rules"
+  fi
+
+  # --access login: no Bedrock key written; pack-managed Bedrock keys removed, other env kept
+  printf '{"env":{"CLAUDE_CODE_USE_BEDROCK":"1","AWS_REGION":"us-east-1","ANTHROPIC_MODEL":"m","MY_VAR":"keep"}}\n' > "${TMP_SETTINGS}"
+  SETTINGS_FILE="${TMP_SETTINGS}" CC_REGION="us-east-1" CC_MODEL="m" CC_HAIKU_MODEL="h" \
+    CC_ACCESS="login" python3 -c "${MERGE_PY}" 2>/dev/null || true
+  if python3 -c "
+import json
+env = json.load(open('${TMP_SETTINGS}')).get('env', {})
+for k in ('CLAUDE_CODE_USE_BEDROCK', 'AWS_REGION', 'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL'):
+    assert k not in env, k
+assert env.get('MY_VAR') == 'keep'
+" 2>/dev/null; then
+    pass "settings merge: --access login leaves no Bedrock setting and keeps other env"
+  else
+    fail "settings merge: --access login left Bedrock settings or dropped user env"
+  fi
+
+  for bad in "--access apikey" "--tool-approvals yes"; do
+    # shellcheck disable=SC2086
+    if ( bash "${INSTALL}" ${bad} >/dev/null 2>&1 ); then
+      fail "install.sh accepted ${bad}"
+    else
+      pass "install.sh refuses ${bad}"
+    fi
+  done
+
   rm -f "${TMP_SETTINGS}"
 else
   skip "settings merge tests: python3 not available"

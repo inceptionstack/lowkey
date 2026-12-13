@@ -66,6 +66,9 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 | `--pack <name>` | Agent pack: `openclaw`, `claude-code`, `hermes`, `nemoclaw`, `kiro-cli`, `codex-cli`, `pi`, `ironclaw`, `roundhouse` |
 | `--profile <name>` | Permission profile: `builder`, `account_assistant`, `personal_assistant` |
 | `--method <method>` | Deploy method: `cfn` (CloudFormation) |
+| `--kirocrew-harness <name>` | `kirocrew` pack only. Code harness new chats start on: `kiro-cli` (default), `claude-code`, `codex-cli` |
+| `--kirocrew-harness-access <type>` | Model access for `claude-code` / `codex-cli`: `bedrock` (default, instance role, no stored key) or `login` (sign in on the instance) |
+| `--kirocrew-harness-model <id>` | Default model of the first agent (a per-harness default is used when omitted) |
 
 **Permission profiles:**
 

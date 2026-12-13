@@ -137,6 +137,11 @@ TELEGRAM_USER="${TELEGRAM_USER:-}"
 KIROCREW_TG_BOT_TOKEN="${KIROCREW_TG_BOT_TOKEN:-}"
 KIROCREW_TG_BOT_TOKEN_SECRET="${KIROCREW_TG_BOT_TOKEN_SECRET:-}"
 KIROCREW_TG_USER_ID="${KIROCREW_TG_USER_ID:-}"
+# KiroCrew code harness (kirocrew pack only). Empty = not chosen = Kiro CLI.
+# None of the three is a secret: Bedrock access uses the instance role.
+KIROCREW_HARNESS=""
+KIROCREW_HARNESS_ACCESS=""
+KIROCREW_HARNESS_MODEL=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -236,6 +241,23 @@ while [[ $# -gt 0 ]]; do
     --kirocrew-tg-user-id)
       [[ $# -gt 1 ]] || { echo "ERROR: --kirocrew-tg-user-id requires a value" >&2; exit 1; }
       KIROCREW_TG_USER_ID="$2"
+      shift 2
+      ;;
+    # The three --kirocrew-harness* flags take an EMPTY value too: CloudFormation
+    # always passes them, and empty means "not chosen".
+    --kirocrew-harness)
+      [[ $# -gt 1 ]] || { echo "ERROR: --kirocrew-harness requires a value" >&2; exit 1; }
+      KIROCREW_HARNESS="$2"
+      shift 2
+      ;;
+    --kirocrew-harness-access)
+      [[ $# -gt 1 ]] || { echo "ERROR: --kirocrew-harness-access requires a value" >&2; exit 1; }
+      KIROCREW_HARNESS_ACCESS="$2"
+      shift 2
+      ;;
+    --kirocrew-harness-model)
+      [[ $# -gt 1 ]] || { echo "ERROR: --kirocrew-harness-model requires a value" >&2; exit 1; }
+      KIROCREW_HARNESS_MODEL="$2"
       shift 2
       ;;
     --primary)
@@ -340,6 +362,9 @@ jq -n \
   --arg primary "$PRIMARY" \
   --arg daily_driver "$DAILY_DRIVER" \
   --arg codex_model "$CODEX_MODEL" \
+  --arg harness "$KIROCREW_HARNESS" \
+  --arg harness_access "$KIROCREW_HARNESS_ACCESS" \
+  --arg harness_model "$KIROCREW_HARNESS_MODEL" \
   '{pack:$pack, profile:$profile, region:$region, model:$model, gw_port:$gw_port,
     model_mode:$model_mode, bedrockify_port:$bedrockify_port,
     hermes_model:$hermes_model, litellm_url:$litellm_url,
@@ -353,7 +378,10 @@ jq -n \
     "skip-telemetron":$skip_telemetron,
     primary:$primary,
     "daily-driver":$daily_driver,
-    "codex-model":$codex_model}' > "${PACK_CONFIG}"
+    "codex-model":$codex_model,
+    harness:$harness,
+    "harness-access":$harness_access,
+    "harness-model":$harness_model}' > "${PACK_CONFIG}"
 chmod 600 "${PACK_CONFIG}"
 chown ec2-user:ec2-user "${PACK_CONFIG}"
 export PACK_CONFIG

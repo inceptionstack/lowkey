@@ -4,7 +4,8 @@
 # Usage:
 #   ./install.sh [--region us-east-1] [--model us.anthropic.claude-sonnet-4-6] \
 #                [--haiku-model us.anthropic.claude-haiku-4-5-20251001-v1:0] \
-#                [--version 2.1.197|stable|latest] [--skip-smoke-test]
+#                [--version 2.1.197|stable|latest] [--skip-smoke-test] \
+#                [--access bedrock|login]
 #
 # Assumes:
 #   - curl, aws, python3 are available
@@ -28,6 +29,10 @@ PACK_ARG_REGION="$(pack_config_get region "us-east-1")"
 PACK_ARG_MODEL="$(pack_config_get model "us.anthropic.claude-sonnet-4-6")"
 PACK_ARG_HAIKU_MODEL="$(pack_config_get "haiku-model" "us.anthropic.claude-haiku-4-5-20251001-v1:0")"
 SKIP_SMOKE_TEST=0
+# How Claude Code reaches its models. Flag only (not read from PACK_CONFIG):
+# a pack that installs Claude Code for its own use passes it explicitly.
+ACCESS="bedrock"
+TOOL_APPROVALS="allow-all"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -44,6 +49,14 @@ Options:
   --haiku-model     Bedrock model ID for Haiku fast-path           (default: us.anthropic.claude-haiku-4-5-20251001-v1:0)
   --version         Claude Code version to install: X.Y.Z|stable|latest (default: pinned)
   --skip-smoke-test Skip the live Bedrock invocation check
+  --access          Model access: bedrock | login                  (default: bedrock)
+                    bedrock uses the instance's IAM role; nothing is stored.
+                    login writes no Bedrock settings and no credentials: sign in
+                    on the instance afterwards with 'claude' then /login.
+  --tool-approvals  Tool approvals written to settings.json: allow-all | ask (default: allow-all)
+                    allow-all pre-approves Bash, Read, Write and Edit (unattended use).
+                    ask writes no approval rule, so whatever runs Claude Code (for
+                    example Kiro Crew) keeps its own approval, deny and audit steps.
   --help            Show this help message
 
 Note: Claude Code is a CLI tool only — no systemd service is created.
@@ -65,6 +78,16 @@ while [[ $# -gt 0 ]]; do
     --haiku-model)     PACK_ARG_HAIKU_MODEL="$2";   shift 2 ;;
     --version)         PACK_ARG_VERSION="$2";       shift 2 ;;
     --skip-smoke-test) SKIP_SMOKE_TEST=1;           shift ;;
+    --tool-approvals)
+      case "${2:-}" in
+        allow-all|ask) TOOL_APPROVALS="$2"; shift 2 ;;
+        *) echo "error: --tool-approvals must be allow-all or ask (got: ${2:-<empty>})" >&2; exit 2 ;;
+      esac ;;
+    --access)
+      case "${2:-}" in
+        bedrock|login) ACCESS="$2"; shift 2 ;;
+        *) echo "error: --access must be bedrock or login (got: ${2:-<empty>})" >&2; exit 2 ;;
+      esac ;;
     *)
       # Framework may pass shared args — tolerate but log.
       log "Ignoring unrecognized argument: $1"
@@ -78,17 +101,22 @@ HAIKU_MODEL="${PACK_ARG_HAIKU_MODEL}"
 CC_VERSION="${PACK_ARG_VERSION}"
 
 pack_banner "claude-code"
-log "version=${CC_VERSION} region=${REGION} model=${MODEL} haiku-model=${HAIKU_MODEL}"
+log "version=${CC_VERSION} access=${ACCESS} region=${REGION} model=${MODEL} haiku-model=${HAIKU_MODEL}"
 
 # ── Prerequisites ─────────────────────────────────────────────────────────────
 step "Checking prerequisites"
-require_cmd curl aws python3
+require_cmd curl python3
 
-# Verify AWS credentials are available (instance profile or env vars)
-if ! aws sts get-caller-identity --region "${REGION}" &>/dev/null; then
-  fail "AWS credentials not available. Ensure the EC2 instance has an IAM role with Bedrock permissions."
+if [[ "${ACCESS}" == "bedrock" ]]; then
+  require_cmd aws
+  # Verify AWS credentials are available (instance profile or env vars)
+  if ! aws sts get-caller-identity --region "${REGION}" &>/dev/null; then
+    fail "AWS credentials not available. Ensure the EC2 instance has an IAM role with Bedrock permissions."
+  fi
+  ok "AWS credentials verified (IAM role or env)"
+else
+  log "access=login: skipping the AWS credential check (no Bedrock)"
 fi
-ok "AWS credentials verified (IAM role or env)"
 
 # ── Install Claude Code ───────────────────────────────────────────────────────
 step "Installing Claude Code"
@@ -135,6 +163,14 @@ else
 fi
 
 mkdir -p "$(dirname "${PROFILE_TARGET}")"
+if [[ "${ACCESS}" == "login" ]]; then
+  # No Bedrock: keep only PATH, so a re-run that switches from bedrock to
+  # login does not leave CLAUDE_CODE_USE_BEDROCK behind.
+  cat > "${PROFILE_TARGET}" <<EOF
+# Claude Code — managed by lowkey packs/claude-code/install.sh — do not edit manually.
+export PATH="\${HOME}/.local/bin:\${PATH}"
+EOF
+else
 cat > "${PROFILE_TARGET}" <<EOF
 # Claude Code — Bedrock configuration
 # Managed by lowkey packs/claude-code/install.sh — do not edit manually.
@@ -145,9 +181,10 @@ export ANTHROPIC_MODEL="${MODEL}"
 export ANTHROPIC_DEFAULT_SONNET_MODEL="${MODEL}"
 export ANTHROPIC_DEFAULT_HAIKU_MODEL="${HAIKU_MODEL}"
 EOF
+fi
 
 chmod 644 "${PROFILE_TARGET}"
-ok "Bedrock env vars written to ${PROFILE_TARGET}"
+ok "Env written to ${PROFILE_TARGET} (access=${ACCESS})"
 
 # Source now for the current session
 # shellcheck source=/dev/null
@@ -162,7 +199,7 @@ mkdir -p "${HOME}/.claude"
 # The env block makes Bedrock work in non-login shells (headless, CI, IDE) —
 # same mechanism the official /setup-bedrock wizard uses.
 SETTINGS_FILE="${HOME}/.claude/settings.json" \
-CC_REGION="${REGION}" CC_MODEL="${MODEL}" CC_HAIKU_MODEL="${HAIKU_MODEL}" \
+CC_REGION="${REGION}" CC_MODEL="${MODEL}" CC_HAIKU_MODEL="${HAIKU_MODEL}" CC_ACCESS="${ACCESS}" CC_TOOL_APPROVALS="${TOOL_APPROVALS}" \
 python3 <<'PYEOF'
 import json, os, sys
 
@@ -233,19 +270,27 @@ settings.setdefault("$schema", "https://json.schemastore.org/claude-code-setting
 # DEFAULT_* alias pins are official multi-user guidance -- without them the
 # sonnet/haiku aliases drift to CC's built-in Bedrock defaults.
 env = settings.setdefault("env", {})
-env["CLAUDE_CODE_USE_BEDROCK"] = "1"
-env["AWS_REGION"] = os.environ["CC_REGION"]
-env["ANTHROPIC_MODEL"] = os.environ["CC_MODEL"]
-env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = os.environ["CC_MODEL"]
-env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = os.environ["CC_HAIKU_MODEL"]
+if os.environ.get("CC_ACCESS", "bedrock") == "login":
+    # No Bedrock: remove the pack-managed keys an earlier bedrock run wrote.
+    for key in ("CLAUDE_CODE_USE_BEDROCK", "AWS_REGION", "ANTHROPIC_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"):
+        env.pop(key, None)
+else:
+    env["CLAUDE_CODE_USE_BEDROCK"] = "1"
+    env["AWS_REGION"] = os.environ["CC_REGION"]
+    env["ANTHROPIC_MODEL"] = os.environ["CC_MODEL"]
+    env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = os.environ["CC_MODEL"]
+    env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = os.environ["CC_HAIKU_MODEL"]
 
-# Full tool permissions (union with existing allow list)
-perms = settings.setdefault("permissions", {})
-allow = perms.setdefault("allow", [])
-for rule in ["Bash(*)", "Read(*)", "Write(*)", "Edit(*)"]:
-    if rule not in allow:
-        allow.append(rule)
-perms.setdefault("deny", [])
+# Full tool permissions (union with existing allow list). With
+# --tool-approvals ask nothing is added, and nothing already there is removed.
+if os.environ.get("CC_TOOL_APPROVALS", "allow-all") == "allow-all":
+    perms = settings.setdefault("permissions", {})
+    allow = perms.setdefault("allow", [])
+    for rule in ["Bash(*)", "Read(*)", "Write(*)", "Edit(*)"]:
+        if rule not in allow:
+            allow.append(rule)
+    perms.setdefault("deny", [])
 
 tmp = path + ".tmp"
 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -256,7 +301,7 @@ os.replace(tmp, path)
 PYEOF
 
 chmod 600 "${HOME}/.claude/settings.json"
-ok "Settings merged (Bedrock env + permissions): ${HOME}/.claude/settings.json"
+ok "Settings merged (access=${ACCESS} env + permissions): ${HOME}/.claude/settings.json"
 
 # ── Sanity check ─────────────────────────────────────────────────────────────
 step "Sanity check"
@@ -329,7 +374,9 @@ else
 fi
 
 # ── Bedrock smoke test ───────────────────────────────────────────────────────
-if [[ "${SKIP_SMOKE_TEST}" -eq 1 ]]; then
+if [[ "${ACCESS}" == "login" ]]; then
+  log "Skipping Bedrock smoke test (access=login). Sign in on the instance: run 'claude', then /login"
+elif [[ "${SKIP_SMOKE_TEST}" -eq 1 ]]; then
   log "Skipping Bedrock smoke test (--skip-smoke-test)"
 else
   step "Bedrock smoke test"
@@ -347,5 +394,9 @@ fi
 
 # ── Done ─────────────────────────────────────────────────────────────────────
 write_done_marker "claude-code"
-printf "\n[PACK:claude-code] INSTALLED — claude %s ready (model: %s via Bedrock region: %s)\n" \
-  "${CLAUDE_VERSION:-}" "${MODEL}" "${REGION}"
+if [[ "${ACCESS}" == "login" ]]; then
+  printf "\n[PACK:claude-code] INSTALLED — claude %s ready (sign in with: claude, then /login)\n" "${CLAUDE_VERSION:-}"
+else
+  printf "\n[PACK:claude-code] INSTALLED — claude %s ready (model: %s via Bedrock region: %s)\n" \
+    "${CLAUDE_VERSION:-}" "${MODEL}" "${REGION}"
+fi

@@ -10,10 +10,15 @@
 #                [--gateway-port 5476]
 #                [--start-gateway true|false]
 #                [--kirocrew-home /path/to/home]
+#                [--harness kiro-cli|claude-code|codex-cli]
+#                [--harness-access bedrock|login]
+#                [--harness-model MODEL_ID]
 #
 # Two-phase pack:
 #   Phase 1: Installs Kiro CLI (same logic as packs/kiro-cli — inline, no dep)
 #   Phase 2: Installs KiroCrew gateway on top (drives kiro-cli over ACP)
+#   Optional: --harness makes new chats start on Claude Code or Codex instead
+#             (see harness.sh). With no --harness nothing changes.
 #
 # Idempotent: safe to re-run.
 
@@ -23,6 +28,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # shellcheck source=../common.sh
 source "${SCRIPT_DIR}/../common.sh"
+# shellcheck source=harness.sh
+source "${SCRIPT_DIR}/harness.sh"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 PACK_ARG_REGION="$(pack_config_get region "us-east-1")"
@@ -37,6 +44,10 @@ PACK_ARG_KIROCREW_HOME="$(pack_config_get kirocrew-home "")"
 PACK_ARG_PROFILE="$(pack_config_get profile "")"
 PACK_ARG_TG_BOT_TOKEN="$(pack_config_get telegram-bot-token "")"
 PACK_ARG_TG_USER_ID="$(pack_config_get telegram-user-id "")"
+# Code harness (empty = not chosen = Kiro CLI, exactly as before this option existed)
+PACK_ARG_HARNESS="$(pack_config_get harness "")"
+PACK_ARG_HARNESS_ACCESS="$(pack_config_get harness-access "")"
+PACK_ARG_HARNESS_MODEL="$(pack_config_get harness-model "")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -65,6 +76,23 @@ Options:
   --gateway-port       KiroCrew gateway port                        [default: 5476]
   --start-gateway      Enable systemd service (true|false)          [default: true]
   --kirocrew-home      Override data home (KIROCREW_HOME)            [default: ~/.kiro/crew]
+  --harness            Code harness new chats start on              [default: kiro-cli]
+                       (kiro-cli | claude-code | codex-cli)
+                       claude-code and codex-cli are Experimental in Kiro Crew.
+                       The pack installs the CLI and its ACP adapter and sets
+                       agent.acp_backend. codex-cli keeps Kiro Crew's sandbox
+                       on (Kiro Crew refuses Codex with the sandbox off).
+  --harness-access     Model access for claude-code / codex-cli     [default: bedrock]
+                       (bedrock | login)
+                       bedrock: Amazon Bedrock through the instance's IAM
+                                role. No key is stored anywhere.
+                       login:   nothing is configured; sign in on the instance
+                                after install ('claude' then /login, or
+                                'codex login').
+  --harness-model      Default model of the first agent (agent.model)
+                       [default: claude-code+bedrock us.anthropic.claude-sonnet-4-6,
+                        codex-cli+bedrock openai.gpt-5.5, codex-cli+login gpt-5.4,
+                        otherwise the harness's own default]
   --help               Show this help message
 
 Post-install:
@@ -76,6 +104,8 @@ Examples:
   ./install.sh --from-secret faststart/kiro-api-key
   ./install.sh --channel nightly --kirocrew-version <version-on-nightly>
   ./install.sh --start-gateway false
+  ./install.sh --harness claude-code
+  ./install.sh --harness codex-cli --harness-model openai.gpt-5.5 --region us-east-2
 EOF
 }
 
@@ -120,6 +150,15 @@ while [[ $# -gt 0 ]]; do
     --kirocrew-home)
       [[ $# -ge 2 && "$2" != -* ]] || { echo "error: --kirocrew-home requires a value" >&2; exit 2; }
       PACK_ARG_KIROCREW_HOME="$2"; shift 2 ;;
+    --harness)
+      [[ $# -ge 2 && "$2" != -* ]] || { echo "error: --harness requires a value (${KIROCREW_HARNESSES[*]})" >&2; exit 2; }
+      PACK_ARG_HARNESS="$2"; shift 2 ;;
+    --harness-access)
+      [[ $# -ge 2 && "$2" != -* ]] || { echo "error: --harness-access requires a value (${KIROCREW_HARNESS_ACCESSES[*]})" >&2; exit 2; }
+      PACK_ARG_HARNESS_ACCESS="$2"; shift 2 ;;
+    --harness-model)
+      [[ $# -ge 2 && "$2" != -* ]] || { echo "error: --harness-model requires a model id" >&2; exit 2; }
+      PACK_ARG_HARNESS_MODEL="$2"; shift 2 ;;
     --model)
       # Bootstrap passes --model kiro-cloud to all packs. Accept and ignore.
       [[ $# -ge 2 && "$2" != -* ]] || { echo "error: --model requires a value" >&2; exit 2; }
@@ -159,6 +198,16 @@ esac
 
 # Port and start-gateway already validated inline during arg parsing
 
+# Code harness: refuse a bad value before anything is installed.
+kirocrew_harness_validate "${PACK_ARG_HARNESS}" "${PACK_ARG_HARNESS_ACCESS}" "${PACK_ARG_HARNESS_MODEL}" || exit 2
+HARNESS="${PACK_ARG_HARNESS:-kiro-cli}"
+HARNESS_ACCESS=""
+HARNESS_MODEL="${PACK_ARG_HARNESS_MODEL}"
+if [[ "${HARNESS}" != "kiro-cli" ]]; then
+  HARNESS_ACCESS="${PACK_ARG_HARNESS_ACCESS:-bedrock}"
+  HARNESS_MODEL="${HARNESS_MODEL:-$(kirocrew_harness_default_model "${HARNESS}" "${HARNESS_ACCESS}")}"
+fi
+
 # Warn about argv-leak for --kiro-api-key
 if [[ -n "${PACK_ARG_API_KEY}" ]]; then
   warn "KIRO_API_KEY received via --kiro-api-key (argv). This value is"
@@ -191,6 +240,9 @@ if [[ -n "${PACK_ARG_API_KEY}" ]]; then
   log "auth mode: headless (KIRO_API_KEY will be configured)"
 else
   log "auth mode: interactive (run 'kiro-cli login --use-device-flow' after install)"
+fi
+if [[ "${HARNESS}" != "kiro-cli" ]]; then
+  log "harness=${HARNESS} access=${HARNESS_ACCESS} model=${HARNESS_MODEL:-<harness default>}"
 fi
 
 # ── Step 1: Prerequisites ─────────────────────────────────────────────────────
@@ -757,6 +809,27 @@ else
   warn "No embedding model found (>500MB) in ${KIROCREW_MODELS_DIR} — will download on first gateway start"
 fi
 
+# ── Step 14b: Code harness (only when one was chosen) ───────────────────────
+# Before the gateway service starts, so the first chat already runs on it.
+# With no --harness (and no earlier harness to undo) this step does nothing.
+KIROCREW_CFG_DIR="${KIROCREW_HOME:-${HOME}/.kiro/crew}"
+if [[ "${HARNESS}" != "kiro-cli" ]]; then
+  step "Installing code harness: ${HARNESS} (access: ${HARNESS_ACCESS})"
+  kirocrew_harness_install "${HARNESS}" "${HARNESS_ACCESS}" "${HARNESS_MODEL}" "${REGION}"
+  kirocrew_harness_apply_config "${KIROCREW_CFG_DIR}" "${HARNESS}" "${HARNESS_MODEL}"
+  if [[ "${HARNESS}" == "codex-cli" ]]; then
+    # Kiro Crew refuses to start Codex unsandboxed, and the builder profile
+    # (step 15) sets agent.sandbox=off. A per-harness floor raises the
+    # sandbox for Codex sessions only; every other harness keeps the
+    # profile's setting.
+    kirocrew_local_cfg_set "${KIROCREW_CFG_DIR}/config.local.json" '.agent.harness_sandbox.codex = "auto"'
+    ok "agent.harness_sandbox.codex=auto (Codex sessions always run in Kiro Crew's sandbox)"
+  fi
+elif [[ -n "${PACK_ARG_HARNESS}${HARNESS_MODEL}" || -f "${KIROCREW_CFG_DIR}/.lowkey-harness" ]]; then
+  step "Configuring code harness: kiro-cli"
+  kirocrew_harness_apply_config "${KIROCREW_CFG_DIR}" "kiro-cli" "${HARNESS_MODEL}"
+fi
+
 # ── Step 15: Agent sandbox config (builder profile only) ────────────────────
 # The builder profile needs unrestricted filesystem + credential access
 # (AWS CLI, SSH keys, kiro-cli auth tokens). Write agent.sandbox=off to
@@ -1022,7 +1095,18 @@ else
 NOTICE
 fi
 
-if [[ -z "${PACK_ARG_API_KEY}" ]]; then
+if [[ "${HARNESS}" != "kiro-cli" && "${HARNESS_ACCESS}" == "login" ]]; then
+  echo ""
+  echo "  ⚠  ${HARNESS} sign-in required before the first chat (run on this instance):"
+  if [[ "${HARNESS}" == "claude-code" ]]; then
+    echo "     claude        then type /login"
+  else
+    echo "     codex login"
+  fi
+  echo ""
+fi
+
+if [[ -z "${PACK_ARG_API_KEY}" && "${HARNESS}" == "kiro-cli" ]]; then
   echo ""
   echo "  ⚠  kiro-cli authentication required:"
   echo "     kiro-cli login --use-device-flow"

@@ -778,6 +778,11 @@ PRESELECT_METHOD=""
 TROIKA_PRIMARY=""      # --primary flag: first horse (openclaw | hermes)
 TROIKA_DAILY_DRIVER="" # --daily-driver flag: auto-launch agent
 TROIKA_CODEX_MODEL=""  # --codex-model flag: Bedrock model for Codex CLI
+# KiroCrew code harness. Empty = not chosen: the wizard asks, and -y keeps
+# Kiro CLI (the pack's behaviour before these flags existed).
+KIROCREW_HARNESS=""         # --kirocrew-harness: kiro-cli | claude-code | codex-cli
+KIROCREW_HARNESS_ACCESS=""  # --kirocrew-harness-access: bedrock | login
+KIROCREW_HARNESS_MODEL=""   # --kirocrew-harness-model: default model of the first agent
 PRESELECT_PROFILE=""
 INSTALL_MODE=""  # "simple" or "advanced", empty = ask
 DEBUG_IN_REPO=false
@@ -855,6 +860,24 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       TROIKA_CODEX_MODEL="$2"; shift 2 ;;
+    --kirocrew-harness)
+      if [[ $# -lt 2 || "$2" == --* ]]; then
+        echo -e "\033[0;31m✗\033[0m --kirocrew-harness requires a value (kiro-cli, claude-code, codex-cli)" >&2
+        exit 1
+      fi
+      KIROCREW_HARNESS="$2"; shift 2 ;;
+    --kirocrew-harness-access)
+      if [[ $# -lt 2 || "$2" == --* ]]; then
+        echo -e "\033[0;31m✗\033[0m --kirocrew-harness-access requires a value (bedrock, login)" >&2
+        exit 1
+      fi
+      KIROCREW_HARNESS_ACCESS="$2"; shift 2 ;;
+    --kirocrew-harness-model)
+      if [[ $# -lt 2 || "$2" == --* ]]; then
+        echo -e "\033[0;31m✗\033[0m --kirocrew-harness-model requires a model ID" >&2
+        exit 1
+      fi
+      KIROCREW_HARNESS_MODEL="$2"; shift 2 ;;
     --webui-email)
       if [[ $# -lt 2 || "$2" == --* ]]; then
         echo -e "\033[0;31m✗\033[0m --webui-email requires an email address" >&2
@@ -890,6 +913,16 @@ Options:
                                  (default openai.gpt-5.5)
   --kiro-from-secret <id|arn>    Secrets Manager id/arn for Kiro API key
                                  (kiro-cli headless mode)
+  --kirocrew-harness <name>      KiroCrew: code harness new chats start on
+                                 (kiro-cli | claude-code | codex-cli;
+                                 default kiro-cli. The other two are
+                                 Experimental in Kiro Crew)
+  --kirocrew-harness-access <a>  KiroCrew: model access for claude-code or
+                                 codex-cli (bedrock | login; default bedrock.
+                                 bedrock = instance role, no stored key;
+                                 login = sign in on the instance after install)
+  --kirocrew-harness-model <id>  KiroCrew: default model of the first agent
+                                 (default depends on harness and access)
   --telegram-bot-token <token>  Telegram bot token (roundhouse pack;
                                  saved to Secrets Manager automatically)
   --telegram-bot-token-secret <id|arn>
@@ -914,6 +947,8 @@ Examples:
   curl -sfL install.lowkey.run | bash -s -- -y --pack openclaw --profile builder
   curl -sfL install.lowkey.run | bash -s -- -y --pack kiro-cli --profile builder \
       --kiro-from-secret /lowkey/kiro-api-key
+  curl -sfL install.lowkey.run | bash -s -- -y --pack kirocrew --profile builder \
+      --kirocrew-harness claude-code
 
   # Test install (no AWS resources created, not counted in install stats):
   curl -sfL "install.lowkey.run?test" | bash -s -- --test
@@ -924,6 +959,51 @@ USAGE
     *) shift ;;
   esac
 done
+
+# ── KiroCrew code harness: refuse a bad value before anything else runs ──────
+# Keep these lists and defaults in step with packs/kirocrew/harness.sh
+# (packs/kirocrew/test.sh checks that they match).
+# >>> kirocrew-harness-validation >>>
+_kc_flag_fail() { echo -e "\033[0;31m✗\033[0m $1" >&2; exit 1; }
+kirocrew_harness_default_model() {
+  case "$1:$2" in
+    claude-code:bedrock) echo "us.anthropic.claude-sonnet-4-6" ;;
+    codex-cli:bedrock)   echo "openai.gpt-5.5" ;;
+    codex-cli:login)     echo "gpt-5.4" ;;
+    *)                   echo "" ;;
+  esac
+}
+validate_kirocrew_harness_flags() {
+  case "${KIROCREW_HARNESS}" in
+    ""|kiro-cli|claude-code|codex-cli) ;;
+    *) _kc_flag_fail "--kirocrew-harness must be kiro-cli, claude-code or codex-cli (got: ${KIROCREW_HARNESS})" ;;
+  esac
+  case "${KIROCREW_HARNESS_ACCESS}" in
+    ""|bedrock|login) ;;
+    *) _kc_flag_fail "--kirocrew-harness-access must be bedrock or login (got: ${KIROCREW_HARNESS_ACCESS})" ;;
+  esac
+  local _kc_model_re='^[A-Za-z0-9][]A-Za-z0-9._:/[-]*$'
+  if [[ -n "${KIROCREW_HARNESS_MODEL}" ]] \
+     && { [[ ${#KIROCREW_HARNESS_MODEL} -gt 128 ]] || ! [[ "${KIROCREW_HARNESS_MODEL}" =~ ${_kc_model_re} ]]; }; then
+    _kc_flag_fail "--kirocrew-harness-model is not a valid model ID (letters, digits and . _ : / [ ] - only; got: ${KIROCREW_HARNESS_MODEL})"
+  fi
+  if [[ -n "${KIROCREW_HARNESS_ACCESS}" && ( -z "${KIROCREW_HARNESS}" || "${KIROCREW_HARNESS}" == "kiro-cli" ) ]]; then
+    _kc_flag_fail "--kirocrew-harness-access needs --kirocrew-harness claude-code or codex-cli (Kiro CLI uses Kiro's own inference)"
+  fi
+  if [[ "${KIROCREW_HARNESS}" == "codex-cli" && -n "${KIROCREW_HARNESS_MODEL}" ]]; then
+    if [[ "${KIROCREW_HARNESS_ACCESS:-bedrock}" == "bedrock" && "${KIROCREW_HARNESS_MODEL}" != *openai.* ]]; then
+      _kc_flag_fail "--kirocrew-harness-model '${KIROCREW_HARNESS_MODEL}' is not a Bedrock model ID for Codex (expected like openai.gpt-5.5). Use --kirocrew-harness-access login for OpenAI IDs."
+    fi
+    if [[ "${KIROCREW_HARNESS_ACCESS}" == "login" && "${KIROCREW_HARNESS_MODEL}" =~ ^(us|eu|ap|global|openai|anthropic|amazon)\. ]]; then
+      _kc_flag_fail "--kirocrew-harness-model '${KIROCREW_HARNESS_MODEL}' looks like a Bedrock ID, but --kirocrew-harness-access is login (OpenAI). Use an OpenAI ID like gpt-5.4."
+    fi
+  fi
+  if [[ -n "${KIROCREW_HARNESS}${KIROCREW_HARNESS_MODEL}" && -n "${PRESELECT_PACK}" && "${PRESELECT_PACK}" != "kirocrew" ]]; then
+    _kc_flag_fail "--kirocrew-harness* flags only apply to --pack kirocrew (got --pack ${PRESELECT_PACK})"
+  fi
+}
+# <<< kirocrew-harness-validation <<<
+validate_kirocrew_harness_flags
 log_register_secret "${TELEGRAM_BOT_TOKEN_RAW:-}"
 
 # If --debug-in-repo, go back to the original directory (before cd $HOME)
@@ -1622,6 +1702,9 @@ check_bedrock_access() {
      || [[ "${PRESELECT_PACK:-}" == "troika" ]] \
      || [[ -n "${TROIKA_CODEX_MODEL:-}" ]]; then
     _check_codex_model_access "${TROIKA_CODEX_MODEL:-openai.gpt-5.5}" "$probe_region"
+  elif [[ "${KIROCREW_HARNESS:-}" == "codex-cli" && "${KIROCREW_HARNESS_ACCESS:-bedrock}" == "bedrock" ]]; then
+    # Same non-fatal probe for KiroCrew's Codex harness chosen by flag.
+    _check_codex_model_access "${KIROCREW_HARNESS_MODEL:-openai.gpt-5.5}" "$probe_region"
   fi
 }
 
@@ -2641,7 +2724,7 @@ collect_security_config() {
 # Parameter source-of-truth: single mapping for CFN Console and CFN CLI
 # ============================================================================
 # ⚠ KEEP THESE TWO ARRAYS IN SYNC — same order, same count
-PARAM_CFN_NAMES=(EnvironmentName PackName ProfileName InstanceType DefaultModel ModelMode BedrockRegion LokiWatermark EnableBedrockForm EnableSecurityHub EnableGuardDuty EnableInspector EnableAccessAnalyzer EnableConfigRecorder ExistingVpcId ExistingSubnetId ExistingSubnetId2 CreateVpcBpaExclusion RepoBranch KiroFromSecret TelegramBotTokenSecret TelegramUser Primary DailyDriver CodexModel EnableWebUIAuth WebUIAdminEmail EdgeLambdaVersionArn EdgeConfigSecretName EdgeConfigSecretArn SigningKeySecretName SigningKeySecretArn KirocrewTgBotTokenSecret KirocrewTgUserId)
+PARAM_CFN_NAMES=(KirocrewHarness KirocrewHarnessAccess KirocrewHarnessModel EnvironmentName PackName ProfileName InstanceType DefaultModel ModelMode BedrockRegion LokiWatermark EnableBedrockForm EnableSecurityHub EnableGuardDuty EnableInspector EnableAccessAnalyzer EnableConfigRecorder ExistingVpcId ExistingSubnetId ExistingSubnetId2 CreateVpcBpaExclusion RepoBranch KiroFromSecret TelegramBotTokenSecret TelegramUser Primary DailyDriver CodexModel EnableWebUIAuth WebUIAdminEmail EdgeLambdaVersionArn EdgeConfigSecretName EdgeConfigSecretArn SigningKeySecretName SigningKeySecretArn KirocrewTgBotTokenSecret KirocrewTgUserId)
 PARAM_VALUES=()  # populated by build_deploy_params()
 
 # Per-pack default model (passed to CFN DefaultModel / bootstrap.sh --model).
@@ -2677,6 +2760,9 @@ build_deploy_params() {
   fi
 
   PARAM_VALUES=(
+    "${KIROCREW_HARNESS:-}"
+    "${KIROCREW_HARNESS_ACCESS:-}"
+    "${KIROCREW_HARNESS_MODEL:-}"
     "$ENV_NAME"
     "$PACK_NAME"
     "$PROFILE_NAME"
@@ -2748,6 +2834,72 @@ format_cfn_deploy_params() {
   echo "$params"
 }
 
+# Ask (or accept from flags) the KiroCrew code harness, its model access and
+# the default model. Leaves KIROCREW_HARNESS empty for Kiro CLI when nothing
+# was chosen, so a default install sends exactly the parameters it always did.
+collect_kirocrew_harness() {
+  if [[ -z "${KIROCREW_HARNESS}" && "$AUTO_YES" != true ]]; then
+    local _kc_h_choice
+    _gum_or_die _kc_h_choice $GUM choose \
+      --header "Which code harness should Kiro Crew start chats on?" \
+      --selected "Kiro CLI (default)" \
+      "Kiro CLI (default)" \
+      "Claude Code (experimental)" \
+      "Codex (experimental)" || _kc_h_choice="Kiro CLI (default)"
+    case "${_kc_h_choice}" in
+      "Claude Code"*) KIROCREW_HARNESS="claude-code" ;;
+      "Codex"*)       KIROCREW_HARNESS="codex-cli" ;;
+      *)              KIROCREW_HARNESS="" ;;
+    esac
+  fi
+
+  if [[ -z "${KIROCREW_HARNESS}" || "${KIROCREW_HARNESS}" == "kiro-cli" ]]; then
+    ok "Harness: Kiro CLI"
+    return 0
+  fi
+  ok "Harness: ${KIROCREW_HARNESS} (Experimental in Kiro Crew)"
+
+  if [[ -z "${KIROCREW_HARNESS_ACCESS}" ]]; then
+    if [[ "$AUTO_YES" == true ]]; then
+      KIROCREW_HARNESS_ACCESS="bedrock"
+    else
+      local _kc_a_choice
+      _gum_or_die _kc_a_choice $GUM choose \
+        --header "How should ${KIROCREW_HARNESS} reach its models?" \
+        --selected "Amazon Bedrock (instance role, no keys stored)" \
+        "Amazon Bedrock (instance role, no keys stored)" \
+        "Sign in on the instance after install" || _kc_a_choice="Amazon Bedrock"
+      case "${_kc_a_choice}" in
+        "Sign in"*) KIROCREW_HARNESS_ACCESS="login" ;;
+        *)          KIROCREW_HARNESS_ACCESS="bedrock" ;;
+      esac
+    fi
+  fi
+  ok "Model access: ${KIROCREW_HARNESS_ACCESS}"
+
+  if [[ -z "${KIROCREW_HARNESS_MODEL}" ]]; then
+    local _kc_default_model
+    _kc_default_model="$(kirocrew_harness_default_model "${KIROCREW_HARNESS}" "${KIROCREW_HARNESS_ACCESS}")"
+    if [[ "$AUTO_YES" == true ]]; then
+      KIROCREW_HARNESS_MODEL="${_kc_default_model}"
+    else
+      prompt "Default model for the first agent (empty = let ${KIROCREW_HARNESS} pick)" \
+        KIROCREW_HARNESS_MODEL "${_kc_default_model}"
+    fi
+  fi
+  # Same checks as the flags: a typed value gets the same clear error.
+  validate_kirocrew_harness_flags
+  if [[ -n "${KIROCREW_HARNESS_MODEL}" ]]; then
+    ok "Default model: ${KIROCREW_HARNESS_MODEL}"
+  else
+    ok "Default model: left to ${KIROCREW_HARNESS}"
+  fi
+
+  if [[ "${KIROCREW_HARNESS}" == "codex-cli" && "${PROFILE_NAME:-}" == "builder" ]]; then
+    info "Codex needs Kiro Crew's sandbox, so it stays ON for this install (the builder profile normally turns it off)."
+  fi
+}
+
 show_summary() {
   step "Review & confirm"
 
@@ -2779,6 +2931,11 @@ show_summary() {
   if [[ "${PACK_NAME:-}" == "troika" ]]; then
     summary+="Primary       ${TROIKA_PRIMARY:-openclaw}\n"
     summary+="Daily driver  ${TROIKA_DAILY_DRIVER:-${TROIKA_PRIMARY:-openclaw}}\n"
+  fi
+  if [[ "${PACK_NAME:-}" == "kirocrew" && -n "${KIROCREW_HARNESS:-}" && "${KIROCREW_HARNESS}" != "kiro-cli" ]]; then
+    summary+="Harness       ${KIROCREW_HARNESS} (experimental)\n"
+    summary+="Model access  ${KIROCREW_HARNESS_ACCESS:-bedrock}\n"
+    summary+="Model         ${KIROCREW_HARNESS_MODEL:-harness default}\n"
   fi
   summary+="Profile       ${PROFILE_NAME}\n"
   summary+="Instance      ${INSTANCE_TYPE}\n"
@@ -3643,6 +3800,16 @@ run_config_and_review() {
   #   - user ID    -> ~/.kiro/crew/config.json  ('telegram.allowed_user_ids')
   #   - enabled    -> ~/.kiro/crew/config.json  ('telegram.enabled' = true)
   # Both writes are gated on both values being present.
+  # Pack-specific: kirocrew code harness (which agent CLI new chats start on),
+  # its model access, and the default model of the first agent. None of the
+  # three is a secret, so they travel as plain CloudFormation parameters.
+  if [[ "${PACK_NAME:-}" == "kirocrew" ]]; then
+    collect_kirocrew_harness
+    build_deploy_params
+  elif [[ -n "${KIROCREW_HARNESS}${KIROCREW_HARNESS_MODEL}" ]]; then
+    fail "--kirocrew-harness* flags only apply to the kirocrew pack (selected: ${PACK_NAME})"
+  fi
+
   KIROCREW_TG_BOT_TOKEN=""
   KIROCREW_TG_BOT_TOKEN_SECRET=""
   KIROCREW_TG_USER_ID=""
@@ -3734,7 +3901,10 @@ run_config_and_review() {
 
   # Pack-specific: kiro-cli/kirocrew interactive API key for headless mode
   if [[ "${PACK_NAME:-}" == "kiro-cli" || "${PACK_NAME:-}" == "kirocrew" ]]; then
-    if [[ -z "${KIRO_FROM_SECRET:-}" && "$AUTO_YES" != true ]]; then
+    if [[ "${PACK_NAME}" == "kirocrew" && -n "${KIROCREW_HARNESS:-}" && "${KIROCREW_HARNESS}" != "kiro-cli" ]]; then
+      # Chats run on Claude Code / Codex, so a Kiro API key is optional.
+      [[ -n "${KIRO_FROM_SECRET:-}" ]] || info "No Kiro API key asked: chats start on ${KIROCREW_HARNESS}. (Add one later with --kiro-from-secret to also use Kiro CLI.)"
+    elif [[ -z "${KIRO_FROM_SECRET:-}" && "$AUTO_YES" != true ]]; then
       echo ""
       echo -e "  ${BOLD}Kiro API key is required for headless (no browser login).${NC}"
       echo -e "  Create one at: ${CYAN}https://app.kiro.dev/settings/api-keys${NC}"
