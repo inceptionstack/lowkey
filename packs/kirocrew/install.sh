@@ -844,28 +844,12 @@ fi
 KIROCREW_CFG_DIR="${KIROCREW_HOME:-${HOME}/.kiro/crew}"
 if [[ "${PACK_ARG_PROFILE:-}" == "builder" ]]; then
   step "Configuring agent sandbox (builder profile — disabling namespace sandbox)"
-  # KIRO_USER may not be set yet (step 5 only sets it inside the API-key branch).
-  # Initialize with a safe default so chown below doesn't fail under set -u.
-  KIRO_USER="${KIRO_USER:-ec2-user}"
-  mkdir -p "${KIROCREW_CFG_DIR}"
-  # Merge into config.local.json using jq so we don't clobber other local overrides
-  local_cfg="${KIROCREW_CFG_DIR}/config.local.json"
-  if [[ -f "${local_cfg}" ]]; then
-    # File exists — merge agent.sandbox into it
-    tmp_cfg="$(mktemp)"
-    if jq '.agent.sandbox = "off"' "${local_cfg}" > "${tmp_cfg}" 2>/dev/null; then
-      mv "${tmp_cfg}" "${local_cfg}"
-    else
-      rm -f "${tmp_cfg}"
-      warn "jq merge failed; writing agent.sandbox=off directly to ${local_cfg}"
-      printf '{"auto_update":false,"agent":{"sandbox":"off"}}\n' > "${local_cfg}"
-    fi
-  else
-    printf '{"auto_update":false,"agent":{"sandbox":"off"}}\n' > "${local_cfg}"
-  fi
-  chown "${KIRO_USER}:${KIRO_USER}" "${local_cfg}" 2>/dev/null || true
-  chmod 600 "${local_cfg}"
-  ok "agent.sandbox=off written to ${local_cfg} (builder profile, upgrade-safe)"
+  # Written with `kirocrew config set`, which merges into config.local.json:
+  # Kiro Crew holds a config file edited by another program for review, and a
+  # held edit is not in effect (the sandbox would stay on).
+  kirocrew config set --local agent.sandbox off >/dev/null \
+    || fail "kirocrew config set --local agent.sandbox off failed"
+  ok "agent.sandbox=off (builder profile, config.local.json, upgrade-safe)"
 fi
 
 # ── Step 15b: Denied commands allow-list (builder profile only) ────────────────
@@ -903,6 +887,17 @@ if [[ "${PACK_ARG_PROFILE:-}" == "builder" ]]; then
   fi
   chown "${KIRO_USER}:${KIRO_USER}" "${KIROCREW_DENIED_FILE}" 2>/dev/null || true
   chmod 600 "${KIROCREW_DENIED_FILE}"
+  # Kiro Crew holds a settings file edited by another program for review, and
+  # a held edit is not in effect (the deny-list would stay on). No `kirocrew`
+  # command writes this file, so accept the edit the way Kiro Crew offers.
+  # shortcut: reads the signature from the `config pending` text; switch to a
+  # deny-list write command when Kiro Crew has one.
+  denied_sig="$(kirocrew config pending list 2>/dev/null \
+    | awk '$1 == "Apply:" && $(NF-1) == "denied_commands.json" { print $NF; exit }' || true)"
+  if [[ -n "${denied_sig}" ]]; then
+    kirocrew config pending apply denied_commands.json "${denied_sig}" >/dev/null \
+      || fail "kirocrew config pending apply denied_commands.json failed"
+  fi
   ok "denied_commands.json written to ${KIROCREW_DENIED_FILE} (builder profile, disable_all=true, merge-preserving)"
 fi
 

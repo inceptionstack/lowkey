@@ -200,10 +200,10 @@ else
   fail "auto_update=false must be written before the first gateway start (auto_update line='${AUTO_UPDATE_LINE}', gateway line='${FIRST_GATEWAY_LINE}')"
 fi
 
-if grep -q '"agent":{"sandbox":"off"}' "${INSTALL}" && ! grep -q "printf '{\"agent\":{\"sandbox\":\"off\"}}" "${INSTALL}"; then
-  pass "sandbox config fallback keeps auto_update=false"
+if grep -q "printf '{\"agent\":{\"sandbox\":\"off\"}}" "${INSTALL}"; then
+  fail "sandbox config overwrites config.local.json without auto_update=false"
 else
-  fail "sandbox config fallback overwrites config.local.json without auto_update=false"
+  pass "sandbox config never overwrites config.local.json (auto_update=false stays)"
 fi
 
 # ── version pin consistency ──────────────────────────────────────────────────
@@ -690,6 +690,58 @@ if calls_has 'kirocrew config set --local agent.harness_sandbox {"claude":"stric
   pass "Codex sandbox floor keeps floors set for other harnesses"
 else
   fail "Codex sandbox floor dropped other floors: $(calls_dump)"
+fi
+
+# Builder profile (steps 15 and 15b), run for real with stubs around them.
+# Kiro Crew holds a settings file edited by another program: the sandbox and
+# the deny-list would stay on while the installer reports them off.
+STEP15="$(sed -n '/^# ── Step 15:/,/^# Step 15c:/p' "${INSTALL}" | sed '$d')"
+if [[ -n "${STEP15}" ]]; then pass "install.sh has the builder steps (15, 15b)"; else fail "install.sh builder steps (15, 15b) not found"; fi
+
+# kirocrew stub: records each call; `config pending list` prints what Kiro
+# Crew prints when it holds denied_commands.json.
+BUILDER_STUB='
+  kirocrew() {
+    echo "kirocrew $*" >> "${CALLS}"
+    if [[ "$*" == "config pending list" && -n "${HELD:-}" ]]; then
+      echo "denied_commands.json was changed outside Kiro Crew; the saved version stays in effect."
+      echo "  added \"disable_all\": true"
+      echo "  Apply:   kirocrew config pending apply denied_commands.json abc123"
+      echo "  Discard: kirocrew config pending discard denied_commands.json abc123"
+    fi
+  }
+  KIROCREW_HOME="${HOME}/crew"'
+
+harness_unit "${BUILDER_STUB}"'; PACK_ARG_PROFILE=builder; HELD=1
+  mkdir -p "${HOME}/crew"; echo "{\"auto_update\":false}" > "${HOME}/crew/config.local.json"
+  '"${STEP15}"
+if calls_has "kirocrew config set --local agent.sandbox off" \
+   && [[ "$(cat "${HT}/home/crew/config.local.json")" == '{"auto_update":false}' ]]; then
+  pass "builder: agent.sandbox=off goes through kirocrew config set (config.local.json not edited directly)"
+else
+  fail "builder must set agent.sandbox with kirocrew config set --local: $(calls_dump)"
+fi
+if calls_has "kirocrew config pending apply denied_commands.json abc123" \
+   && [[ "$(jq -r .disable_all "${HT}/home/crew/denied_commands.json" 2>/dev/null)" == "true" ]]; then
+  pass "builder: a held denied_commands.json edit is applied, so the deny-list is really off"
+else
+  fail "builder must apply the held denied_commands.json edit: $(calls_dump)"
+fi
+
+harness_unit "${BUILDER_STUB}"'; PACK_ARG_PROFILE=builder; HELD=""
+  '"${STEP15}"
+if ! grep -q "config pending apply" "${HT}/calls" && ! grep -q "^FAIL" "${HT}/calls"; then
+  pass "builder: nothing held → no pending apply, no failure"
+else
+  fail "builder with nothing held went wrong: $(calls_dump)"
+fi
+
+harness_unit "${BUILDER_STUB}"'; PACK_ARG_PROFILE=personal_assistant; HELD=1
+  '"${STEP15}"
+if [[ ! -s "${HT}/calls" && ! -e "${HT}/home/crew" ]]; then
+  pass "non-builder profile: sandbox and deny-list untouched"
+else
+  fail "non-builder profile changed sandbox or deny-list: $(calls_dump)"
 fi
 
 # Config is never edited behind Kiro Crew's back (it would hold the edit for review).
