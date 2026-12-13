@@ -7,7 +7,8 @@
 # marked Experimental upstream: https://kiro.dev/docs/crew/features/agent-backends/
 #
 #   harness      agent.acp_backend   what Crew needs on the box
-#   kiro-cli     ""  (no choice)     kiro-cli                       (pack phase 1)
+#   kiro-cli     ""  (no choice:     kiro-cli                       (pack phase 1)
+#                Crew's default)
 #   claude-code  "claude"            claude CLI + claude-agent-acp adapter
 #   codex-cli    "codex"             codex CLI  + codex-acp adapter, and a sandbox
 #                                    floor for Codex (Crew refuses Codex unsandboxed)
@@ -212,7 +213,7 @@ kirocrew_harness_apply_config() {
       || fail "kirocrew config set agent.acp_backend '' failed"
     [[ -n "${model}" ]] || kirocrew config set agent.model auto >/dev/null || true
     rm -f "${marker}"
-    ok "Kiro Crew: new chats start on Kiro CLI again (was ${previous})"
+    ok "Kiro Crew: harness choice cleared, new chats start on Kiro Crew's default again (was ${previous})"
   fi
 
   if [[ -n "${model}" ]]; then
