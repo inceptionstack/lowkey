@@ -99,20 +99,22 @@ kirocrew_harness_validate() {
   return 0
 }
 
-# kirocrew_local_cfg_set FILE JQ_FILTER — merge one change into a Kiro Crew
-# JSON config file without dropping its other keys. Creates the file if absent.
-kirocrew_local_cfg_set() {
-  local file="$1" filter="$2" tmp
-  mkdir -p "$(dirname "${file}")"
-  [[ -s "${file}" ]] || printf '{}\n' > "${file}"
-  tmp="$(mktemp)"
-  if jq "${filter}" "${file}" > "${tmp}" 2>/dev/null; then
-    mv "${tmp}" "${file}"
-  else
-    rm -f "${tmp}"
-    fail "could not update ${file} (not valid JSON?). Fix or remove the file and re-run."
+# kirocrew_harness_sandbox_floor CFG_DIR — make Codex sessions always run in
+# Kiro Crew's sandbox, whatever agent.sandbox says (the builder profile sets
+# it to "off", and Kiro Crew refuses to start Codex unsandboxed). Other
+# harnesses keep the profile's setting; floors already set for them are kept.
+#
+# Written with `kirocrew config set`: Kiro Crew holds a config file edited by
+# another program for review, and a held edit is not in effect.
+kirocrew_harness_sandbox_floor() {
+  local file="$1/config.local.json" floors='{"codex":"auto"}'
+  if [[ -s "${file}" ]]; then
+    floors="$(jq -c '((.agent.harness_sandbox // {}) | if type == "object" then . else {} end) + {codex: "auto"}' "${file}" 2>/dev/null)" \
+      || floors='{"codex":"auto"}'
   fi
-  chmod 600 "${file}"
+  kirocrew config set --local agent.harness_sandbox "${floors}" >/dev/null \
+    || fail "kirocrew config set --local agent.harness_sandbox failed"
+  ok "agent.harness_sandbox.codex=auto (Codex sessions always run in Kiro Crew's sandbox)"
 }
 
 # kirocrew_harness_npm_global PKG@VERSION — npm install -g, the way the
@@ -169,6 +171,10 @@ kirocrew_harness_install() {
         python3 "${packs_dir}/codex-cli/resources/bedrock-config.py" \
           "${HOME}/.codex/config.toml" "${model}" --owner kirocrew --region "${region}"
         chmod 600 "${HOME}/.codex/config.toml"
+      else
+        # login: an earlier Bedrock install must not keep Codex on Bedrock.
+        python3 "${packs_dir}/codex-cli/resources/bedrock-config.py" \
+          "${HOME}/.codex/config.toml" --remove --owner kirocrew
       fi
       kirocrew_harness_npm_global "${KIROCREW_CODEX_ACP_PKG}@${KIROCREW_CODEX_ACP_VERSION}"
       kirocrew_harness_link_bin codex
@@ -193,6 +199,11 @@ kirocrew_harness_apply_config() {
   if [[ -n "${backend}" ]]; then
     kirocrew config set agent.acp_backend "${backend}" >/dev/null \
       || fail "kirocrew config set agent.acp_backend ${backend} failed"
+    # Coming from another harness with no model for this one: a model id of
+    # the old harness must not stay behind as the default.
+    if [[ -z "${model}" && -n "${previous}" && "${previous}" != "${harness}" ]]; then
+      kirocrew config set agent.model auto >/dev/null || true
+    fi
     mkdir -p "${cfg_dir}"
     printf '%s\n' "${harness}" > "${marker}"
     ok "Kiro Crew: new chats start on ${harness} (agent.acp_backend=${backend})"

@@ -1004,6 +1004,11 @@ validate_kirocrew_harness_flags() {
 }
 # <<< kirocrew-harness-validation <<<
 validate_kirocrew_harness_flags
+# What the flags asked for. The wizard starts from these each time it asks,
+# so "Change settings" can change a harness that was picked from the menu.
+_KC_FLAG_HARNESS="${KIROCREW_HARNESS}"
+_KC_FLAG_HARNESS_ACCESS="${KIROCREW_HARNESS_ACCESS}"
+_KC_FLAG_HARNESS_MODEL="${KIROCREW_HARNESS_MODEL}"
 log_register_secret "${TELEGRAM_BOT_TOKEN_RAW:-}"
 
 # If --debug-in-repo, go back to the original directory (before cd $HOME)
@@ -2838,6 +2843,9 @@ format_cfn_deploy_params() {
 # the default model. Leaves KIROCREW_HARNESS empty for Kiro CLI when nothing
 # was chosen, so a default install sends exactly the parameters it always did.
 collect_kirocrew_harness() {
+  KIROCREW_HARNESS="${_KC_FLAG_HARNESS}"
+  KIROCREW_HARNESS_ACCESS="${_KC_FLAG_HARNESS_ACCESS}"
+  KIROCREW_HARNESS_MODEL="${_KC_FLAG_HARNESS_MODEL}"
   if [[ -z "${KIROCREW_HARNESS}" && "$AUTO_YES" != true ]]; then
     local _kc_h_choice
     _gum_or_die _kc_h_choice $GUM choose \
@@ -2883,7 +2891,7 @@ collect_kirocrew_harness() {
     if [[ "$AUTO_YES" == true ]]; then
       KIROCREW_HARNESS_MODEL="${_kc_default_model}"
     else
-      prompt "Default model for the first agent (empty = let ${KIROCREW_HARNESS} pick)" \
+      prompt "Default model for the first agent" \
         KIROCREW_HARNESS_MODEL "${_kc_default_model}"
     fi
   fi

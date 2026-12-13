@@ -2,6 +2,7 @@
 """Point Codex CLI at Amazon Bedrock by merging a managed block into config.toml.
 
 Usage: bedrock-config.py <config.toml> <model-id> [--owner NAME] [--region REGION]
+       bedrock-config.py <config.toml> --remove [--owner NAME]
 
 Shared by the packs that run Codex on Bedrock (troika, kirocrew). Codex's
 built-in `amazon-bedrock` provider signs requests with the AWS SDK credential
@@ -14,6 +15,9 @@ Merge rules (never replace the whole file):
      approval_policy and sandbox_mode in that block are kept.
   3. Put the new block at the TOP, so its bare keys stay top-level and are not
      swallowed by a user's [table].
+
+--remove drops this owner's block and nothing else (Codex goes back to its
+own provider). The model argument is not used then.
 
 --region writes the provider's region into the file. A process that does not
 read the login shell's environment (a systemd service) needs it there.
@@ -63,10 +67,13 @@ def strip_model_from_cc_block(text):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("path")
-    ap.add_argument("model")
+    ap.add_argument("model", nargs="?", default="")
+    ap.add_argument("--remove", action="store_true")
     ap.add_argument("--owner", default="troika")
     ap.add_argument("--region", default="")
     args = ap.parse_args()
+    if not args.remove and not args.model:
+        ap.error("model is required unless --remove is given")
 
     for name, value in (("model", args.model), ("region", args.region), ("owner", args.owner)):
         # Newlines are illegal in TOML basic strings and would break the block.
@@ -93,6 +100,12 @@ def main():
             existing = f.read()
 
     own_re = re.compile(re.escape(start) + r".*?" + re.escape(end) + r"\n?", re.DOTALL)
+    if args.remove:
+        if own_re.search(existing):
+            with open(args.path, "w") as f:
+                f.write(own_re.sub("", existing, count=1).lstrip("\n"))
+            print(f"[ok] Bedrock config removed: {args.path}")
+        return 0
     text = strip_model_from_cc_block(own_re.sub("", existing, count=1))
 
     stripped = text.lstrip("\n")

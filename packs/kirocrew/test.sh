@@ -629,10 +629,10 @@ if calls_has "bash codex-cli/install.sh --region us-east-2 --model openai.gpt-5.
 else
   fail "codex-cli harness calls wrong: $(calls_dump)"
 fi
-if [[ "$(jq -c '.agent' "${HT}/home/crew/config.local.json" 2>/dev/null)" == '{"harness_sandbox":{"codex":"auto"}}' ]]; then
-  pass "codex-cli: sandbox floor set for Codex only (agent.sandbox itself untouched)"
+if calls_has 'kirocrew config set --local agent.harness_sandbox {"codex":"auto"}' && ! grep -q "agent.sandbox " "${HT}/calls"; then
+  pass "codex-cli: sandbox floor set for Codex only, through kirocrew config set (agent.sandbox untouched)"
 else
-  fail "codex-cli must set only agent.harness_sandbox.codex=auto in config.local.json"
+  fail "codex-cli must set agent.harness_sandbox with kirocrew config set --local: $(calls_dump)"
 fi
 mode="$(stat -c '%a' "${HT}/home/.codex/config.toml" 2>/dev/null || stat -f '%Lp' "${HT}/home/.codex/config.toml" 2>/dev/null)"
 [[ "${mode}" == "600" ]] && pass "codex-cli: ~/.codex/config.toml is 600" || fail "codex config.toml mode is ${mode} (want 600)"
@@ -642,9 +642,9 @@ harness_unit '
   KIROCREW_HOME="${HOME}/crew"; HARNESS=codex-cli; HARNESS_ACCESS=login; HARNESS_MODEL=gpt-5.4; PACK_ARG_HARNESS=codex-cli; REGION=us-east-1
   '"${STEP14B}"
 if calls_has "bash codex-cli/install.sh --region us-east-1 --model gpt-5.4" \
-   && ! grep -q "bedrock-config.py" "${HT}/calls" \
+   && calls_has "python3 codex-cli/resources/bedrock-config.py ${HT}/home/.codex/config.toml --remove --owner kirocrew" \
    && calls_has "kirocrew config set agent.model gpt-5.4"; then
-  pass "codex-cli + login: no Bedrock provider written"
+  pass "codex-cli + login: no Bedrock provider written, an earlier one removed"
 else
   fail "codex-cli + login calls wrong: $(calls_dump)"
 fi
@@ -661,6 +661,16 @@ else
   fail "switch back to kiro-cli wrong: $(calls_dump)"
 fi
 
+# Codex -> Claude Code with login (no model): the Codex model id does not stay behind.
+harness_unit '
+  KIROCREW_HOME="${HOME}/crew"; mkdir -p "${KIROCREW_HOME}"; echo codex-cli > "${KIROCREW_HOME}/.lowkey-harness"
+  kirocrew_harness_apply_config "${KIROCREW_HOME}" claude-code ""'
+if calls_has "kirocrew config set agent.model auto" && calls_has "kirocrew config set agent.acp_backend claude"; then
+  pass "switching harness with no model resets agent.model to auto"
+else
+  fail "stale agent.model left after a harness switch: $(calls_dump)"
+fi
+
 # Re-run with the same harness is idempotent (same calls, marker kept).
 harness_unit '
   KIROCREW_HOME="${HOME}/crew"
@@ -672,20 +682,22 @@ else
   fail "re-run with same harness wrong: $(calls_dump)"
 fi
 
-# kirocrew_local_cfg_set keeps the other keys of an existing file.
+# A floor already set for another harness is kept.
 harness_unit '
-  f="${HOME}/c.json"; echo "{\"agent\":{\"sandbox\":\"off\",\"x\":1},\"y\":2}" > "$f"
-  kirocrew_local_cfg_set "$f" ".agent.sandbox = \"auto\""
-  [[ "$(jq -c . "$f")" == "{\"agent\":{\"sandbox\":\"auto\",\"x\":1},\"y\":2}" ]] && echo merged >> "${CALLS}"'
-calls_has merged && pass "config.local.json merge keeps other keys" || fail "config.local.json merge dropped keys"
+  mkdir -p "${HOME}/crew"; echo "{\"agent\":{\"harness_sandbox\":{\"claude\":\"strict\"}}}" > "${HOME}/crew/config.local.json"
+  kirocrew_harness_sandbox_floor "${HOME}/crew"'
+if calls_has 'kirocrew config set --local agent.harness_sandbox {"claude":"strict","codex":"auto"}'; then
+  pass "Codex sandbox floor keeps floors set for other harnesses"
+else
+  fail "Codex sandbox floor dropped other floors: $(calls_dump)"
+fi
 
-# The builder profile writes agent.sandbox=off with a merge, so the Codex floor survives it.
-harness_unit '
-  f="${HOME}/c.json"
-  kirocrew_local_cfg_set "$f" ".agent.harness_sandbox.codex = \"auto\""
-  kirocrew_local_cfg_set "$f" ".agent.sandbox = \"off\""
-  [[ "$(jq -r .agent.harness_sandbox.codex "$f")" == "auto" && "$(jq -r .agent.sandbox "$f")" == "off" ]] && echo floor-kept >> "${CALLS}"'
-calls_has floor-kept && pass "Codex sandbox floor survives a later agent.sandbox=off merge" || fail "Codex sandbox floor lost on merge"
+# Config is never edited behind Kiro Crew's back (it would hold the edit for review).
+if grep -qE '> *"?\$\{?(file|cfg|local_cfg)' "${HARNESS_SH}"; then
+  fail "harness.sh writes a Kiro Crew config file directly; use kirocrew config set"
+else
+  pass "harness.sh changes Kiro Crew config only through kirocrew config set"
+fi
 
 # No secret handling: the harness code takes no key and writes none.
 if grep -nE 'API_KEY|api[-_]key|SecretString|secretsmanager' "${HARNESS_SH}" >/dev/null; then
@@ -728,6 +740,14 @@ if [[ "$(grep -c '^model = ' "${toml}")" == "1" && "$(grep -c 'aws.region = "us-
   pass "bedrock-config.py leaves exactly one top-level model and one region line"
 else
   fail "bedrock-config.py left duplicate model/region lines"
+fi
+
+# --remove takes out only this owner's block (Codex bedrock -> login re-run).
+python3 "${BEDROCK_CFG}" "${toml}" --remove --owner kirocrew >/dev/null
+if ! grep -q "amazon-bedrock" "${toml}" && grep -q 'approval_policy = "never"' "${toml}" && grep -q "mcp_servers.x" "${toml}"; then
+  pass "bedrock-config.py --remove drops the Bedrock block and keeps the rest"
+else
+  fail "bedrock-config.py --remove left the file wrong: $(cat "${toml}")"
 fi
 
 # The wizard validates the same flags; its lists and defaults must match harness.sh.

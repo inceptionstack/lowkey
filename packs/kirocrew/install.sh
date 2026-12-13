@@ -822,8 +822,7 @@ if [[ "${HARNESS}" != "kiro-cli" ]]; then
     # (step 15) sets agent.sandbox=off. A per-harness floor raises the
     # sandbox for Codex sessions only; every other harness keeps the
     # profile's setting.
-    kirocrew_local_cfg_set "${KIROCREW_CFG_DIR}/config.local.json" '.agent.harness_sandbox.codex = "auto"'
-    ok "agent.harness_sandbox.codex=auto (Codex sessions always run in Kiro Crew's sandbox)"
+    kirocrew_harness_sandbox_floor "${KIROCREW_CFG_DIR}"
   fi
 elif [[ -n "${PACK_ARG_HARNESS}${HARNESS_MODEL}" || -f "${KIROCREW_CFG_DIR}/.lowkey-harness" ]]; then
   step "Configuring code harness: kiro-cli"
