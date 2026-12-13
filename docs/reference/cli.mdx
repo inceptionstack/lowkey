@@ -16,6 +16,9 @@ This page lists every flag accepted by `install.sh` (the script you get from `in
 | `--profile <name>` | Pre-select profile. Valid: `builder`, `account_assistant`, `personal_assistant`. |
 | `--method <cfn>` | Pre-select deploy method. Default: CFN via CLI. |
 | `--kiro-from-secret <id-or-arn>` | Secrets Manager id/arn whose `SecretString` is the Kiro API key (kiro-cli pack, headless mode). |
+| `--kirocrew-harness <name>` | kirocrew pack: code harness new chats start on. Valid: `kiro-cli` (default), `claude-code`, `codex-cli`. The pack installs the chosen harness and the adapter Kiro Crew needs. |
+| `--kirocrew-harness-access <type>` | kirocrew pack: model access for `claude-code` / `codex-cli`. Valid: `bedrock` (default; instance role, no key stored), `login` (nothing stored; sign in on the instance after deploy). |
+| `--kirocrew-harness-model <id>` | kirocrew pack: default model of the first agent. Default per harness: `us.anthropic.claude-sonnet-4-6` (Claude Code on Bedrock), `openai.gpt-5.5` (Codex on Bedrock), `gpt-5.4` (Codex with login). |
 | `--debug-in-repo` | Dev-only: run the installer from the current working directory instead of downloading. |
 | `--test`, `--dry-run` | Run installer end-to-end without provisioning AWS resources. Telemetry tagged `is_test`. |
 | `--auto-rename-account-enabled` | Enable auto-rename of AWS account to `Loki-<name>` in headless (`-y`) mode. No-op in interactive mode (user is always prompted). |
@@ -48,6 +51,13 @@ This page lists every flag accepted by `install.sh` (the script you get from `in
     curl -sfL install.lowkey.run | bash -s -- -y \
       --pack kiro-cli --profile builder \
       --kiro-from-secret /lowkey/kiro-api-key
+    ```
+  </Tab>
+  <Tab title="KiroCrew on Claude Code (Bedrock)">
+    ```bash
+    curl -sfL install.lowkey.run | bash -s -- -y \
+      --pack kirocrew --profile builder \
+      --kirocrew-harness claude-code
     ```
   </Tab>
   <Tab title="NemoClaw (must be personal)">

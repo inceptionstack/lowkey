@@ -30,6 +30,9 @@ Metadata:
           - TelegramUser
           - KirocrewTgBotTokenSecret
           - KirocrewTgUserId
+          - KirocrewHarness
+          - KirocrewHarnessAccess
+          - KirocrewHarnessModel
           - Primary
           - DailyDriver
           - CodexModel
@@ -288,6 +291,25 @@ Parameters:
     Description: "KiroCrew Telegram numeric user ID (kirocrew pack only). Opt-in wiring. Digits only. Not sensitive (same class as TelegramUser)."
 
 
+  KirocrewHarness:
+    Type: String
+    Default: ''
+    AllowedValues: ['', 'kiro-cli', 'claude-code', 'codex-cli']
+    Description: "KiroCrew pack only: the code harness new chats start on. Empty or 'kiro-cli' = Kiro CLI (default). 'claude-code' and 'codex-cli' are Experimental in Kiro Crew; the pack installs the CLI and its ACP adapter. 'codex-cli' keeps Kiro Crew's sandbox on."
+
+  KirocrewHarnessAccess:
+    Type: String
+    Default: ''
+    AllowedValues: ['', 'bedrock', 'login']
+    Description: "KiroCrew pack only, for the claude-code and codex-cli harnesses: how the harness reaches its models. Empty or 'bedrock' = Amazon Bedrock through the instance role (no key is stored). 'login' = nothing is configured; sign in on the instance after install. Not a secret."
+
+  KirocrewHarnessModel:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,127}$'
+    ConstraintDescription: "A model id: letters, digits and . _ : / [ ] - only (max 128)."
+    Description: "KiroCrew pack only: default model of the first agent (Kiro Crew agent.model). Empty = the default for the harness and access (claude-code+bedrock: us.anthropic.claude-sonnet-4-6; codex-cli+bedrock: openai.gpt-5.5; codex-cli+login: gpt-5.4; otherwise the harness's own default). For codex-cli on Bedrock the model must be offered in BedrockRegion."
+
   Primary:
     Type: String
     Default: openclaw
@@ -484,6 +506,14 @@ Conditions:
   RunSecurityServices: !Not [!Condition IsPersonalAssistant]
   RunBedrockForm: !Equals [!Ref EnableBedrockForm, 'true']
   IsKiroCrew: !Equals [!Ref PackName, 'kirocrew']
+  # Codex on Bedrock goes through the bedrock-mantle endpoint, which the
+  # bedrock:InvokeModel grants of the non-builder profiles do not cover.
+  # Builder has AdministratorAccess and needs nothing more.
+  KiroCrewCodexOnBedrockNeedsGrant: !And
+    - !Condition IsKiroCrew
+    - !Equals [!Ref KirocrewHarness, 'codex-cli']
+    - !Not [!Equals [!Ref KirocrewHarnessAccess, 'login']]
+    - !Not [!Equals [!Ref ProfileName, 'builder']]
   # KiroFromSecret holds the Kiro API key secret (kiro-cli and kirocrew packs).
   # The value can be a plain name (the installer sends
   # /lowkey/<env>/kiro-api-key) or a full ARN. An empty value must not give
@@ -991,6 +1021,32 @@ Resources:
             Resource:
               - !Sub 'arn:aws:ssm:*:${AWS::AccountId}:parameter/loki/*'
               - !Sub 'arn:aws:cloudformation:*:${AWS::AccountId}:stack/*'
+
+  # KiroCrew with the Codex harness on Bedrock (non-builder profiles only).
+  # Least privilege: inference only, in this account's Mantle projects in the
+  # Bedrock region. CallWithBearerToken is a permission-only action with no
+  # resource-level support, so it must use Resource '*'.
+  KiroCrewCodexMantlePolicy:
+    Type: AWS::IAM::Policy
+    Condition: KiroCrewCodexOnBedrockNeedsGrant
+    Properties:
+      PolicyName: !Sub '${EnvironmentName}-kirocrew-codex-mantle'
+      Roles:
+        - !Ref InstanceRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: BedrockMantleInference
+            Effect: Allow
+            Action:
+              - bedrock-mantle:CreateInference
+              - bedrock-mantle:Get*
+              - bedrock-mantle:List*
+            Resource: !Sub 'arn:aws:bedrock-mantle:${BedrockRegion}:${AWS::AccountId}:project/*'
+          - Sid: BedrockMantleCallWithBearerToken
+            Effect: Allow
+            Action: bedrock-mantle:CallWithBearerToken
+            Resource: '*'
 
   # Bedrock inference for account_assistant (ReadOnlyAccess does not include invoke)
   AccountAssistantBedrockPolicy:
@@ -2138,6 +2194,9 @@ Resources:
             --telegram-user "$TELEGRAM_USER" \
             --kirocrew-tg-bot-token-secret "$KIROCREW_TG_BOT_TOKEN_SECRET" \
             --kirocrew-tg-user-id "$KIROCREW_TG_USER_ID" \
+            --kirocrew-harness "${KirocrewHarness}" \
+            --kirocrew-harness-access "${KirocrewHarnessAccess}" \
+            --kirocrew-harness-model "${KirocrewHarnessModel}" \
             --primary "${Primary}" \
             --daily-driver "${DailyDriver}" \
             --codex-model "${CodexModel}"

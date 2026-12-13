@@ -43,6 +43,9 @@ You rarely set these by hand — `install.sh` computes them from your pack + pro
 | `RepoBranch` | `main` | Git branch of the lowkey repo to clone |
 | `SSHAllowedCidr` | `127.0.0.1/32` | CIDR allowed to SSH (default disables SSH) |
 | `KiroFromSecret` | `/lowkey/kiro-api-key` | Secrets Manager id/arn for Kiro API key (kiro-cli only) |
+| `KirocrewHarness` | `claude-code` | kirocrew pack: code harness new chats start on (`kiro-cli`, `claude-code`, `codex-cli`). Empty keeps Kiro CLI |
+| `KirocrewHarnessAccess` | `bedrock` | kirocrew pack: model access for Claude Code / Codex. `bedrock` uses the instance role (no key); `login` stores nothing, you sign in on the instance |
+| `KirocrewHarnessModel` | `us.anthropic.claude-sonnet-4-6` | kirocrew pack: default model of the first agent. Empty picks a default per harness |
 | `LiteLLMApiKey` | — | `NoEcho: true`; only used when ModelMode=litellm |
 | `ProviderApiKey` | — | `NoEcho: true`; only used when ModelMode=api-key |
 

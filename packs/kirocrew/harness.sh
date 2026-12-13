@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# packs/kirocrew/harness.sh — which code harness Kiro Crew starts new chats on.
+# Source this file (after ../common.sh); do not execute it.
+#
+# Kiro Crew picks the harness per new session from `agent.acp_backend`
+# (Settings → Agent Harness). Kiro CLI is the default; every other harness is
+# marked Experimental upstream: https://kiro.dev/docs/crew/features/agent-backends/
+#
+#   harness      agent.acp_backend   what Crew needs on the box
+#   kiro-cli     ""  (no choice:     kiro-cli                       (pack phase 1)
+#                Crew's default)
+#   claude-code  "claude"            claude CLI + claude-agent-acp adapter
+#   codex-cli    "codex"             codex CLI  + codex-acp adapter, and a sandbox
+#                                    floor for Codex (Crew refuses Codex unsandboxed)
+#
+# The CLIs come from the sibling packs (packs/claude-code, packs/codex-cli):
+# this file runs their install.sh, it does not copy them.
+
+KIROCREW_HARNESSES=(kiro-cli claude-code codex-cli)
+KIROCREW_HARNESS_ACCESSES=(bedrock login)
+
+# ACP adapters, pinned to the versions Kiro Crew 0.15 was tested against.
+# Bump together with the pinned KiroCrew version in install.sh.
+KIROCREW_CLAUDE_ACP_PKG="@agentclientprotocol/claude-agent-acp"
+KIROCREW_CLAUDE_ACP_VERSION="0.113.0"
+KIROCREW_CODEX_ACP_PKG="@agentclientprotocol/codex-acp"
+KIROCREW_CODEX_ACP_VERSION="2.12.1"
+
+# kirocrew_harness_valid NAME — 0 when NAME is a supported harness.
+kirocrew_harness_valid() {
+  local h
+  for h in "${KIROCREW_HARNESSES[@]}"; do [[ "$1" == "$h" ]] && return 0; done
+  return 1
+}
+
+# kirocrew_harness_access_valid NAME — 0 when NAME is a supported access type.
+kirocrew_harness_access_valid() {
+  local a
+  for a in "${KIROCREW_HARNESS_ACCESSES[@]}"; do [[ "$1" == "$a" ]] && return 0; done
+  return 1
+}
+
+# kirocrew_harness_model_valid ID — 0 when ID is safe to write into JSON, TOML
+# and a shell env file. Model ids are letters, digits and . _ : / [ ] -
+# (for example us.anthropic.claude-sonnet-4-6, openai.gpt-5.5, name[1m]).
+kirocrew_harness_model_valid() {
+  # In a bracket expression "]" must come first and "-" last.
+  local re='^[A-Za-z0-9][]A-Za-z0-9._:/[-]*$'
+  [[ ${#1} -le 128 && "$1" =~ ${re} ]]
+}
+
+# kirocrew_harness_backend HARNESS — the value Kiro Crew stores in agent.acp_backend.
+kirocrew_harness_backend() {
+  case "$1" in
+    claude-code) echo "claude" ;;
+    codex-cli)   echo "codex" ;;
+    *)           echo "" ;;
+  esac
+}
+
+# kirocrew_harness_default_model HARNESS ACCESS — the first agent's model when
+# none was chosen. Empty means "leave it to the harness" (Kiro Crew: auto).
+kirocrew_harness_default_model() {
+  case "$1:$2" in
+    claude-code:bedrock) echo "us.anthropic.claude-sonnet-4-6" ;;  # Bedrock inference profile
+    codex-cli:bedrock)   echo "openai.gpt-5.5" ;;                  # Bedrock (Mantle) model id
+    codex-cli:login)     echo "gpt-5.4" ;;                         # OpenAI model id
+    *)                   echo "" ;;                                # kiro-cli, claude-code:login
+  esac
+}
+
+# kirocrew_harness_validate HARNESS ACCESS MODEL — print one clear error and
+# return 2 on the first bad value. An empty HARNESS means "not chosen".
+kirocrew_harness_validate() {
+  local harness="$1" access="$2" model="$3"
+  if [[ -n "${harness}" ]] && ! kirocrew_harness_valid "${harness}"; then
+    echo "error: --harness must be one of: ${KIROCREW_HARNESSES[*]} (got: ${harness})" >&2
+    return 2
+  fi
+  if [[ -n "${access}" ]] && ! kirocrew_harness_access_valid "${access}"; then
+    echo "error: --harness-access must be one of: ${KIROCREW_HARNESS_ACCESSES[*]} (got: ${access})" >&2
+    return 2
+  fi
+  if [[ -n "${model}" ]] && ! kirocrew_harness_model_valid "${model}"; then
+    echo "error: --harness-model is not a valid model id (letters, digits and . _ : / [ ] - only; got: ${model})" >&2
+    return 2
+  fi
+  # Catch the two mix-ups that would otherwise fail on the first chat: an
+  # OpenAI id sent to Bedrock, or a Bedrock id sent to OpenAI.
+  if [[ "${harness}" == "codex-cli" && -n "${model}" ]]; then
+    if [[ "${access:-bedrock}" == "bedrock" && "${model}" != *openai.* ]]; then
+      echo "error: --harness-model '${model}' is not a Bedrock model id for Codex (expected like openai.gpt-5.5). Use --harness-access login for OpenAI ids." >&2
+      return 2
+    fi
+    if [[ "${access}" == "login" && "${model}" == *.* && "${model}" =~ ^(us|eu|ap|global|openai|anthropic|amazon)\. ]]; then
+      echo "error: --harness-model '${model}' looks like a Bedrock id, but --harness-access is login (OpenAI). Use an OpenAI id like gpt-5.4." >&2
+      return 2
+    fi
+  fi
+  return 0
+}
+
+# kirocrew_harness_sandbox_floor CFG_DIR — make Codex sessions always run in
+# Kiro Crew's sandbox, whatever agent.sandbox says (the builder profile sets
+# it to "off", and Kiro Crew refuses to start Codex unsandboxed). Other
+# harnesses keep the profile's setting; floors already set for them are kept.
+#
+# Written with `kirocrew config set`: Kiro Crew holds a config file edited by
+# another program for review, and a held edit is not in effect.
+kirocrew_harness_sandbox_floor() {
+  local file="$1/config.local.json" floors='{"codex":"auto"}'
+  if [[ -s "${file}" ]]; then
+    floors="$(jq -c '((.agent.harness_sandbox // {}) | if type == "object" then . else {} end) + {codex: "auto"}' "${file}" 2>/dev/null)" \
+      || floors='{"codex":"auto"}'
+  fi
+  kirocrew config set --local agent.harness_sandbox "${floors}" >/dev/null \
+    || fail "kirocrew config set --local agent.harness_sandbox failed"
+  ok "agent.harness_sandbox.codex=auto (Codex sessions always run in Kiro Crew's sandbox)"
+}
+
+# kirocrew_harness_npm_global PKG@VERSION — npm install -g, the way the
+# codex-cli pack does it: directly when the prefix is user-writable (mise),
+# else with sudo.
+kirocrew_harness_npm_global() {
+  local spec="$1" prefix
+  prefix="$(npm prefix -g 2>/dev/null || echo /usr/local)"
+  if [[ -w "${prefix}" ]]; then
+    npm install -g "${spec}"
+  else
+    sudo --preserve-env=PATH npm install -g "${spec}"
+  fi
+}
+
+# kirocrew_harness_link_bin NAME — put an npm-global command where the
+# kirocrew-gateway unit's PATH finds it (~/.local/bin).
+kirocrew_harness_link_bin() {
+  local name="$1" src
+  src="$(command -v "${name}" 2>/dev/null || true)"
+  [[ -n "${src}" ]] || fail "${name} not found on PATH after install"
+  mkdir -p "${HOME}/.local/bin"
+  [[ "${src}" == "${HOME}/.local/bin/${name}" ]] || ln -sfn "${src}" "${HOME}/.local/bin/${name}"
+}
+
+# kirocrew_harness_install HARNESS ACCESS MODEL REGION — install the harness
+# CLI (sibling pack), its model access, and the ACP adapter Kiro Crew spawns.
+kirocrew_harness_install() {
+  local harness="$1" access="$2" model="$3" region="$4"
+  local packs_dir; packs_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  require_cmd npm node python3
+
+  case "${harness}" in
+    claude-code)
+      # The sibling pack installs the CLI and writes the Bedrock settings
+      # (instance role; no key) or, for login, no credentials at all.
+      # --tool-approvals ask: tools pre-approved in Claude's own settings
+      # would skip Kiro Crew's approval, deny and audit steps.
+      local -a cc_args=(--region "${region}" --access "${access}" --tool-approvals ask)
+      [[ -n "${model}" && "${access}" == "bedrock" ]] && cc_args+=(--model "${model}")
+      bash "${packs_dir}/claude-code/install.sh" "${cc_args[@]}"
+      export PATH="${HOME}/.local/bin:${PATH}"
+      kirocrew_harness_npm_global "${KIROCREW_CLAUDE_ACP_PKG}@${KIROCREW_CLAUDE_ACP_VERSION}"
+      export PATH="$(npm prefix -g)/bin:${PATH}"
+      kirocrew_harness_link_bin claude-agent-acp
+      ;;
+    codex-cli)
+      bash "${packs_dir}/codex-cli/install.sh" --region "${region}" --model "${model}"
+      export PATH="$(npm prefix -g)/bin:${PATH}"
+      if [[ "${access}" == "bedrock" ]]; then
+        # Codex's built-in amazon-bedrock provider uses the AWS credential
+        # chain (the instance role). The region goes in the file because the
+        # gateway service does not read the login shell's environment.
+        python3 "${packs_dir}/codex-cli/resources/bedrock-config.py" \
+          "${HOME}/.codex/config.toml" "${model}" --owner kirocrew --region "${region}"
+        chmod 600 "${HOME}/.codex/config.toml"
+      else
+        # login: an earlier Bedrock install must not keep Codex on Bedrock.
+        python3 "${packs_dir}/codex-cli/resources/bedrock-config.py" \
+          "${HOME}/.codex/config.toml" --remove --owner kirocrew
+      fi
+      kirocrew_harness_npm_global "${KIROCREW_CODEX_ACP_PKG}@${KIROCREW_CODEX_ACP_VERSION}"
+      kirocrew_harness_link_bin codex
+      kirocrew_harness_link_bin codex-acp
+      ;;
+  esac
+}
+
+# kirocrew_harness_apply_config CFG_DIR HARNESS MODEL — tell Kiro Crew which
+# harness new chats start on and which model the first agent uses.
+#
+# Uses `kirocrew config set`, so the values land in config.json and stay
+# changeable from Settings → Agent Harness. CFG_DIR/.lowkey-harness records
+# what this pack set, so that only a box this pack moved OFF Kiro CLI is ever
+# moved back: a plain kiro-cli install never touches agent.acp_backend.
+kirocrew_harness_apply_config() {
+  local cfg_dir="$1" harness="$2" model="$3"
+  local marker="${cfg_dir}/.lowkey-harness" backend previous=""
+  backend="$(kirocrew_harness_backend "${harness}")"
+  [[ -f "${marker}" ]] && previous="$(cat "${marker}" 2>/dev/null || true)"
+
+  if [[ -n "${backend}" ]]; then
+    kirocrew config set agent.acp_backend "${backend}" >/dev/null \
+      || fail "kirocrew config set agent.acp_backend ${backend} failed"
+    # Coming from another harness with no model for this one: a model id of
+    # the old harness must not stay behind as the default.
+    if [[ -z "${model}" && -n "${previous}" && "${previous}" != "${harness}" ]]; then
+      kirocrew config set agent.model auto >/dev/null || true
+    fi
+    mkdir -p "${cfg_dir}"
+    printf '%s\n' "${harness}" > "${marker}"
+    ok "Kiro Crew: new chats start on ${harness} (agent.acp_backend=${backend})"
+  elif [[ -n "${previous}" && "${previous}" != "kiro-cli" ]]; then
+    kirocrew config set agent.acp_backend "" >/dev/null \
+      || fail "kirocrew config set agent.acp_backend '' failed"
+    [[ -n "${model}" ]] || kirocrew config set agent.model auto >/dev/null || true
+    rm -f "${marker}"
+    ok "Kiro Crew: harness choice cleared, new chats start on Kiro Crew's default again (was ${previous})"
+  fi
+
+  if [[ -n "${model}" ]]; then
+    kirocrew config set agent.model "${model}" >/dev/null \
+      || fail "kirocrew config set agent.model ${model} failed"
+    ok "Kiro Crew: default model of the first agent is ${model} (agent.model)"
+  fi
+}
