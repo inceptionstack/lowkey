@@ -730,6 +730,7 @@ harness_unit() {
     kirocrew_harness_npm_global() { echo "npm-global $*" >> "${CALLS}"; }
     kirocrew_harness_link_bin() { echo "link $*" >> "${CALLS}"; }
     npm() { echo "${HOME}/npm"; }
+    claude() { echo "${CLAUDE_STUB_VERSION:-2.1.332} (Claude Code)"; }
     eval "$1"
   )
 }
@@ -772,6 +773,29 @@ else
   fail "claude-code harness calls wrong: $(calls_dump)"
 fi
 if [[ ! -e "${HT}/home/crew/config.local.json" ]]; then pass "claude-code: Kiro Crew sandbox setting untouched"; else fail "claude-code must not write config.local.json"; fi
+
+# A Claude Code older than the default models accept stops the install.
+harness_unit '
+  CLAUDE_STUB_VERSION=2.1.197
+  KIROCREW_HOME="${HOME}/crew"; HARNESS=claude-code; HARNESS_ACCESS=bedrock; HARNESS_MODEL=us.anthropic.claude-sonnet-5-5; PACK_ARG_HARNESS=claude-code; REGION=us-west-2
+  '"${STEP14B}" || true
+if grep -q "^FAIL: Claude Code 2.1.197 is older than 2.1.280" "${HT}/calls" && ! grep -q "agent.acp_backend" "${HT}/calls"; then
+  pass "claude-code: a Claude Code below 2.1.280 fails the install before Kiro Crew is pointed at it"
+else
+  fail "claude-code: an old Claude Code was not refused: $(calls_dump)"
+fi
+vge() { ( source "${HARNESS_SH}"; kirocrew_harness_version_ge "$1" "$2" ) && echo yes || echo no; }
+if [[ "$(vge 2.1.280 2.1.280)$(vge 2.1.332 2.1.280)$(vge 2.2.0 2.1.280)$(vge 2.1.279 2.1.280)$(vge 2.1.99 2.1.280)$(vge 0 2.1.280)" == "yesyesyesnonono" ]]; then
+  pass "version check: 2.1.280 and newer pass, older and unknown fail"
+else
+  fail "version check is wrong"
+fi
+PIN="$(sed -n 's/^CLAUDE_CODE_VERSION_DEFAULT="\(.*\)"$/\1/p' "${REPO_DIR}/packs/claude-code/install.sh")"
+if [[ -n "${PIN}" && "$(vge "${PIN}" "$( (source "${HARNESS_SH}"; echo "${KIROCREW_CLAUDE_CODE_MIN_VERSION}") )")" == "yes" ]]; then
+  pass "claude-code pack pins Claude Code ${PIN}, new enough for the default models"
+else
+  fail "claude-code pack pin '${PIN}' is older than the default models accept"
+fi
 
 # Claude Code with login: no model forced on the sibling pack, no credentials.
 harness_unit '
