@@ -481,6 +481,176 @@ else
   fail "unit missing kirocrew.service alias; kirocrew restart would bypass systemd"
 fi
 
+# ── GitHub CLI (gh.sh) ───────────────────────────────────────────────────────
+header "GitHub CLI (gh.sh)"
+GH_SH="${PACK_DIR}/gh.sh"
+GT="$(mktemp -d)"
+
+if bash -n "${GH_SH}" 2>/dev/null; then pass "gh.sh passes bash -n"; else fail "gh.sh has syntax errors"; fi
+
+if grep -q 'source "${SCRIPT_DIR}/gh.sh"' "${INSTALL}" && grep -q '^step "Installing GitHub CLI (gh)"' "${INSTALL}"; then
+  pass "install.sh sources gh.sh and has a GitHub CLI step"
+else
+  fail "install.sh does not source gh.sh or has no GitHub CLI step"
+fi
+
+# gh is optional: a failed install warns and the pack goes on.
+if grep -qE '^kirocrew_gh_install \|\| warn ' "${INSTALL}"; then
+  pass "a failed gh install is a warning, not a pack failure"
+else
+  fail "install.sh must run 'kirocrew_gh_install || warn ...'"
+fi
+
+if grep -q 'Next step: gh auth login' "${INSTALL}"; then
+  pass "post-install notice names 'gh auth login' as the next step"
+else
+  fail "post-install notice does not name 'gh auth login'"
+fi
+
+if python3 -c "
+import yaml
+d = yaml.safe_load(open('${MANIFEST}'))
+assert 'gh' in d.get('provides', {}).get('commands', [])
+" 2>/dev/null; then
+  pass "manifest provides the gh command"
+else
+  fail "manifest provides.commands missing gh"
+fi
+
+# Official source, pinned version, pinned sha256 for both CPU architectures.
+if ( source "${GH_SH}"
+     [[ "${KIROCREW_GH_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+     [[ "${KIROCREW_GH_SHA256_ARM64}" =~ ^[0-9a-f]{64}$ ]] &&
+     [[ "${KIROCREW_GH_SHA256_AMD64}" =~ ^[0-9a-f]{64}$ ]] &&
+     [[ "${KIROCREW_GH_SHA256_ARM64}" != "${KIROCREW_GH_SHA256_AMD64}" ]] ); then
+  pass "gh version and both sha256 sums are pinned"
+else
+  fail "gh.sh must pin a version and a 64-hex sha256 per architecture"
+fi
+
+# Install only: nothing in gh.sh signs in, stores a token or touches git credentials.
+if grep -vE '^\s*#' "${GH_SH}" | grep -qE 'gh auth|GH_TOKEN|GITHUB_TOKEN|credential|git config'; then
+  fail "gh.sh must not sign in, store a token or configure git credentials"
+else
+  pass "gh.sh does not sign in, store a token or configure git credentials"
+fi
+
+# A fake release: one tarball per architecture, each holding a 'gh' that
+# prints a version line.
+for a in arm64 amd64; do
+  mkdir -p "${GT}/rel/gh_9.9.9_linux_${a}/bin"
+  printf '#!/bin/sh\necho "gh version 9.9.9 (fake %s)"\n' "$a" > "${GT}/rel/gh_9.9.9_linux_${a}/bin/gh"
+  chmod +x "${GT}/rel/gh_9.9.9_linux_${a}/bin/gh"
+  tar -czf "${GT}/rel/gh_9.9.9_linux_${a}.tar.gz" -C "${GT}/rel" "gh_9.9.9_linux_${a}"
+done
+mkdir -p "${GT}/bin"
+
+# gh_unit — run kirocrew_gh_install with gh.sh sourced and outside commands
+# stubbed. curl calls and ok/warn lines are recorded in ${GT}/calls.
+#   GH_UNAME=<machine>  CPU that uname -m reports        (default aarch64)
+#   GH_CURL_FAIL=1      the download fails
+#   GH_NO_SUDO=1        sudo is refused
+#   GH_BAD_SUM=1        the pinned sha256 does not match the download
+#   GH_PRESENT=1        a gh is already on PATH
+gh_unit() {
+  rm -rf "${GT}/home" "${GT}/root" "${GT}/calls" "${GT}/bin/gh"
+  mkdir -p "${GT}/home" "${GT}/root"; : > "${GT}/calls"
+  if [[ "${GH_PRESENT:-}" == "1" ]]; then
+    printf '#!/bin/sh\necho "gh version 1.2.3 (already here)"\n' > "${GT}/bin/gh"; chmod +x "${GT}/bin/gh"
+  fi
+  ( set -euo pipefail
+    export HOME="${GT}/home"
+    ok() { echo "ok: $*" >> "${GT}/calls"; }
+    warn() { echo "warn: $*" >> "${GT}/calls"; }
+    log() { :; }
+    source "${GH_SH}"
+    KIROCREW_GH_VERSION="9.9.9"
+    KIROCREW_GH_SHA256_ARM64="$(sha256sum "${GT}/rel/gh_9.9.9_linux_arm64.tar.gz" | cut -d' ' -f1)"
+    KIROCREW_GH_SHA256_AMD64="$(sha256sum "${GT}/rel/gh_9.9.9_linux_amd64.tar.gz" | cut -d' ' -f1)"
+    if [[ "${GH_BAD_SUM:-}" == "1" ]]; then
+      KIROCREW_GH_SHA256_ARM64="${KIROCREW_GH_SHA256_AMD64}"
+    fi
+    KIROCREW_GH_BIN="${GT}/root/gh"
+    uname() { echo "${GH_UNAME:-aarch64}"; }
+    sudo() { if [[ "${GH_NO_SUDO:-}" == "1" ]]; then return 1; fi; shift; "$@"; }   # drops -n
+    curl() {
+      local out="" url=""
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          -o) out="$2"; shift 2 ;;
+          http*) url="$1"; shift ;;
+          *) shift ;;
+        esac
+      done
+      echo "curl ${url}" >> "${GT}/calls"
+      if [[ "${GH_CURL_FAIL:-}" == "1" ]]; then return 22; fi
+      cp "${GT}/rel/${url##*/}" "${out}"
+    }
+    # Only the test's own gh counts as "already on PATH", not one this machine has.
+    command() {
+      if [[ "${1:-}" == "-v" && "${2:-}" == "gh" ]]; then [[ -x "${GT}/bin/gh" ]]; return; fi
+      builtin command "$@"
+    }
+    gh() { "${GT}/bin/gh" "$@"; }
+    kirocrew_gh_install
+  )
+}
+
+# Fresh box, arm64: downloads the official arm64 tarball and installs it.
+if gh_unit && [[ -x "${GT}/root/gh" ]] \
+   && grep -qx 'curl https://github.com/cli/cli/releases/download/v9.9.9/gh_9.9.9_linux_arm64.tar.gz' "${GT}/calls" \
+   && "${GT}/root/gh" --version | grep -q 'fake arm64'; then
+  pass "fresh arm64 box: gh comes from the official release URL and is installed"
+else
+  fail "fresh arm64 box: gh was not installed from the official release URL: $(cat "${GT}/calls")"
+fi
+
+# x86_64 picks the amd64 tarball.
+if GH_UNAME=x86_64 gh_unit && "${GT}/root/gh" --version | grep -q 'fake amd64' \
+   && grep -q 'gh_9.9.9_linux_amd64.tar.gz' "${GT}/calls"; then
+  pass "x86_64 box: the amd64 tarball is installed"
+else
+  fail "x86_64 box: wrong or no tarball: $(cat "${GT}/calls")"
+fi
+
+# Unknown CPU: refused with a warning, nothing downloaded.
+if ! GH_UNAME=riscv64 gh_unit && ! grep -q '^curl' "${GT}/calls" && [[ ! -e "${GT}/root/gh" ]]; then
+  pass "unsupported CPU: nothing is downloaded or installed"
+else
+  fail "unsupported CPU was not refused: $(cat "${GT}/calls")"
+fi
+
+# No sudo: falls back to the user's own bin.
+if GH_NO_SUDO=1 gh_unit && [[ -x "${GT}/home/.local/bin/gh" && ! -e "${GT}/root/gh" ]]; then
+  pass "no sudo: gh is installed to ~/.local/bin"
+else
+  fail "no sudo: gh was not installed to ~/.local/bin: $(cat "${GT}/calls")"
+fi
+
+# Wrong checksum: refused, nothing installed.
+if ! GH_BAD_SUM=1 gh_unit && [[ ! -e "${GT}/root/gh" && ! -e "${GT}/home/.local/bin/gh" ]] \
+   && grep -q 'warn: .*sha256' "${GT}/calls"; then
+  pass "sha256 mismatch: gh is not installed"
+else
+  fail "sha256 mismatch did not stop the install: $(cat "${GT}/calls")"
+fi
+
+# Download fails (no route to GitHub): non-zero with a warning, nothing installed.
+if ! GH_CURL_FAIL=1 gh_unit && [[ ! -e "${GT}/root/gh" ]] && grep -q 'warn: .*download failed' "${GT}/calls"; then
+  pass "download failure: returns non-zero with a warning, nothing installed"
+else
+  fail "download failure was not reported: $(cat "${GT}/calls")"
+fi
+
+# gh already present (a second run, or a box that came with gh): no download.
+if GH_PRESENT=1 gh_unit && ! grep -q '^curl' "${GT}/calls" && [[ ! -e "${GT}/root/gh" ]] \
+   && grep -q 'ok: .*already present: gh version 1.2.3' "${GT}/calls"; then
+  pass "gh already present: nothing is downloaded or replaced"
+else
+  fail "gh already present but the installer acted: $(cat "${GT}/calls")"
+fi
+rm -rf "${GT}"
+
 # ── Code harness choice (harness.sh) ─────────────────────────────────────────
 header "code harness choice"
 
