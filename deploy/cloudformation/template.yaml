@@ -1565,7 +1565,11 @@ Resources:
   #      the dashboard then answers "Host header not allowed.".
   #   2. Restarts the gateway and asks it, with the link's Host, whether it
   #      accepts that host. A refusal fails the stack, so the installer never
-  #      prints a link that cannot work.
+  #      prints a link that cannot work. The asking takes 75 seconds at most,
+  #      inside the 150 seconds the Lambda waits; a gateway that gives no
+  #      answer in that time does not fail the stack, as before.
+  # Without Kiro Crew on the instance nothing holds the file, so it is written
+  # directly, and only when it does not exist yet.
   # A stack made before this fix keeps its held edit: on that instance run
   # `kirocrew config pending list`, apply the config.json change it shows, and
   # restart kirocrew-gateway.
@@ -1649,14 +1653,15 @@ Resources:
           if kc 'command -v kirocrew' >/dev/null 2>&1; then
             kc "kirocrew config set dashboard.url '$U'"
           else
+            [ ! -e "$C" ] || {{ echo 'config.json exists but kirocrew was not found' >&2; exit 1; }}
             mkdir -p "$(dirname "$C")"
             echo '{{"dashboard": {{"url": "{dashboard_url}"}}}}' > "$C"
             chown ec2-user:ec2-user "$C"
           fi
           if systemctl is-active --quiet kirocrew-gateway; then
             systemctl restart kirocrew-gateway
-            for _ in $(seq 30); do
-              B="$(curl -s -m 5 -H "Host: ${{U#https://}}" 127.0.0.1:5476/ || true)"
+            for _ in $(seq 15); do
+              B="$(curl -s -m 3 -H "Host: ${{U#https://}}" 127.0.0.1:5476/ || true)"
               [ -n "$B" ] && break
               sleep 2
             done

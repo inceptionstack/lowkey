@@ -1161,7 +1161,7 @@ if dash_has "kirocrew config set dashboard.url ${DASH_URL}" && ! grep -q "pendin
 else
   fail "fresh box: expected kirocrew config set dashboard.url: $(tr '\n' ';' < "${DT}/calls")"
 fi
-if dash_has "curl -s -m 5 -H Host: ${DASH_URL#https://} 127.0.0.1:5476/"; then
+if dash_has "curl -s -m 3 -H Host: ${DASH_URL#https://} 127.0.0.1:5476/"; then
   pass "the dashboard is asked with the stack's exact host"
 else
   fail "the host check does not send the stack's exact host: $(tr '\n' ';' < "${DT}/calls")"
