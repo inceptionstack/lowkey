@@ -17,7 +17,7 @@ requirements:
 params:
   - name: version
     description: "Claude Code version to install (X.Y.Z, stable, or latest)"
-    default: "2.1.197"
+    default: "2.1.332"
   - name: region
     description: "AWS region for Bedrock"
     default: us-east-1

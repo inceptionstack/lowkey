@@ -25,6 +25,11 @@ KIROCREW_CLAUDE_ACP_PKG="@agentclientprotocol/claude-agent-acp"
 KIROCREW_CLAUDE_ACP_VERSION="0.113.0"
 KIROCREW_CODEX_ACP_PKG="@agentclientprotocol/codex-acp"
 KIROCREW_CODEX_ACP_VERSION="2.12.1"
+# Oldest Claude Code the default models (Sonnet 5.5, Opus 5.5, Fable 5.2)
+# accept. An older one installs fine and then fails every chat with
+# "400 ... version 2.1.280 or newer is required". The version itself is
+# pinned in packs/claude-code/install.sh.
+KIROCREW_CLAUDE_CODE_MIN_VERSION="2.1.280"
 
 # kirocrew_harness_valid NAME — 0 when NAME is a supported harness.
 kirocrew_harness_valid() {
@@ -42,11 +47,16 @@ kirocrew_harness_access_valid() {
 
 # kirocrew_harness_model_valid ID — 0 when ID is safe to write into JSON, TOML
 # and a shell env file. Model ids are letters, digits and . _ : / [ ] -
-# (for example us.anthropic.claude-sonnet-4-6, openai.gpt-5.5, name[1m]).
+# (for example us.anthropic.claude-sonnet-5-5, openai.gpt-5.5, name[1m]).
 kirocrew_harness_model_valid() {
   # In a bracket expression "]" must come first and "-" last.
   local re='^[A-Za-z0-9][]A-Za-z0-9._:/[-]*$'
   [[ ${#1} -le 128 && "$1" =~ ${re} ]]
+}
+
+# kirocrew_harness_version_ge HAVE MIN — 0 when version HAVE is MIN or newer.
+kirocrew_harness_version_ge() {
+  [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" == "$2" ]]
 }
 
 # kirocrew_harness_backend HARNESS — the value Kiro Crew stores in agent.acp_backend.
@@ -62,7 +72,7 @@ kirocrew_harness_backend() {
 # none was chosen. Empty means "leave it to the harness" (Kiro Crew: auto).
 kirocrew_harness_default_model() {
   case "$1:$2" in
-    claude-code:bedrock) echo "us.anthropic.claude-sonnet-4-6" ;;  # Bedrock inference profile
+    claude-code:bedrock) echo "us.anthropic.claude-sonnet-5-5" ;;  # Bedrock inference profile
     codex-cli:bedrock)   echo "openai.gpt-5.5" ;;                  # Bedrock (Mantle) model id
     codex-cli:login)     echo "gpt-5.4" ;;                         # OpenAI model id
     *)                   echo "" ;;                                # kiro-cli, claude-code:login
@@ -158,6 +168,11 @@ kirocrew_harness_install() {
       [[ -n "${model}" && "${access}" == "bedrock" ]] && cc_args+=(--model "${model}")
       bash "${packs_dir}/claude-code/install.sh" "${cc_args[@]}"
       export PATH="${HOME}/.local/bin:${PATH}"
+      # Fail here, not at the first chat: Kiro Crew's adapter runs this claude.
+      local cc_have
+      cc_have="$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+      kirocrew_harness_version_ge "${cc_have:-0}" "${KIROCREW_CLAUDE_CODE_MIN_VERSION}" \
+        || fail "Claude Code ${cc_have:-not found} is older than ${KIROCREW_CLAUDE_CODE_MIN_VERSION}, the oldest version the default models accept. Raise the pin in packs/claude-code/install.sh."
       kirocrew_harness_npm_global "${KIROCREW_CLAUDE_ACP_PKG}@${KIROCREW_CLAUDE_ACP_VERSION}"
       export PATH="$(npm prefix -g)/bin:${PATH}"
       kirocrew_harness_link_bin claude-agent-acp

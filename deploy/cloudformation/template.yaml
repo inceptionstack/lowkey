@@ -308,7 +308,7 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,127}$'
     ConstraintDescription: "A model id: letters, digits and . _ : / [ ] - only (max 128)."
-    Description: "KiroCrew pack only: default model of the first agent (Kiro Crew agent.model). Empty = the default for the harness and access (claude-code+bedrock: us.anthropic.claude-sonnet-4-6; codex-cli+bedrock: openai.gpt-5.5; codex-cli+login: gpt-5.4; otherwise the harness's own default). For codex-cli on Bedrock the model must be offered in BedrockRegion."
+    Description: "KiroCrew pack only: default model of the first agent (Kiro Crew agent.model). Empty = the default for the harness and access (claude-code+bedrock: us.anthropic.claude-sonnet-5-5; codex-cli+bedrock: openai.gpt-5.5; codex-cli+login: gpt-5.4; otherwise the harness's own default). For codex-cli on Bedrock the model must be offered in BedrockRegion."
 
   Primary:
     Type: String

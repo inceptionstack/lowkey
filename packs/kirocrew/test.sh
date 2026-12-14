@@ -481,6 +481,176 @@ else
   fail "unit missing kirocrew.service alias; kirocrew restart would bypass systemd"
 fi
 
+# ── GitHub CLI (gh.sh) ───────────────────────────────────────────────────────
+header "GitHub CLI (gh.sh)"
+GH_SH="${PACK_DIR}/gh.sh"
+GT="$(mktemp -d)"
+
+if bash -n "${GH_SH}" 2>/dev/null; then pass "gh.sh passes bash -n"; else fail "gh.sh has syntax errors"; fi
+
+if grep -q 'source "${SCRIPT_DIR}/gh.sh"' "${INSTALL}" && grep -q '^step "Installing GitHub CLI (gh)"' "${INSTALL}"; then
+  pass "install.sh sources gh.sh and has a GitHub CLI step"
+else
+  fail "install.sh does not source gh.sh or has no GitHub CLI step"
+fi
+
+# gh is optional: a failed install warns and the pack goes on.
+if grep -qE '^kirocrew_gh_install \|\| warn ' "${INSTALL}"; then
+  pass "a failed gh install is a warning, not a pack failure"
+else
+  fail "install.sh must run 'kirocrew_gh_install || warn ...'"
+fi
+
+if grep -q 'Next step: gh auth login' "${INSTALL}"; then
+  pass "post-install notice names 'gh auth login' as the next step"
+else
+  fail "post-install notice does not name 'gh auth login'"
+fi
+
+if python3 -c "
+import yaml
+d = yaml.safe_load(open('${MANIFEST}'))
+assert 'gh' in d.get('provides', {}).get('commands', [])
+" 2>/dev/null; then
+  pass "manifest provides the gh command"
+else
+  fail "manifest provides.commands missing gh"
+fi
+
+# Official source, pinned version, pinned sha256 for both CPU architectures.
+if ( source "${GH_SH}"
+     [[ "${KIROCREW_GH_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+     [[ "${KIROCREW_GH_SHA256_ARM64}" =~ ^[0-9a-f]{64}$ ]] &&
+     [[ "${KIROCREW_GH_SHA256_AMD64}" =~ ^[0-9a-f]{64}$ ]] &&
+     [[ "${KIROCREW_GH_SHA256_ARM64}" != "${KIROCREW_GH_SHA256_AMD64}" ]] ); then
+  pass "gh version and both sha256 sums are pinned"
+else
+  fail "gh.sh must pin a version and a 64-hex sha256 per architecture"
+fi
+
+# Install only: nothing in gh.sh signs in, stores a token or touches git credentials.
+if grep -vE '^\s*#' "${GH_SH}" | grep -qE 'gh auth|GH_TOKEN|GITHUB_TOKEN|credential|git config'; then
+  fail "gh.sh must not sign in, store a token or configure git credentials"
+else
+  pass "gh.sh does not sign in, store a token or configure git credentials"
+fi
+
+# A fake release: one tarball per architecture, each holding a 'gh' that
+# prints a version line.
+for a in arm64 amd64; do
+  mkdir -p "${GT}/rel/gh_9.9.9_linux_${a}/bin"
+  printf '#!/bin/sh\necho "gh version 9.9.9 (fake %s)"\n' "$a" > "${GT}/rel/gh_9.9.9_linux_${a}/bin/gh"
+  chmod +x "${GT}/rel/gh_9.9.9_linux_${a}/bin/gh"
+  tar -czf "${GT}/rel/gh_9.9.9_linux_${a}.tar.gz" -C "${GT}/rel" "gh_9.9.9_linux_${a}"
+done
+mkdir -p "${GT}/bin"
+
+# gh_unit — run kirocrew_gh_install with gh.sh sourced and outside commands
+# stubbed. curl calls and ok/warn lines are recorded in ${GT}/calls.
+#   GH_UNAME=<machine>  CPU that uname -m reports        (default aarch64)
+#   GH_CURL_FAIL=1      the download fails
+#   GH_NO_SUDO=1        sudo is refused
+#   GH_BAD_SUM=1        the pinned sha256 does not match the download
+#   GH_PRESENT=1        a gh is already on PATH
+gh_unit() {
+  rm -rf "${GT}/home" "${GT}/root" "${GT}/calls" "${GT}/bin/gh"
+  mkdir -p "${GT}/home" "${GT}/root"; : > "${GT}/calls"
+  if [[ "${GH_PRESENT:-}" == "1" ]]; then
+    printf '#!/bin/sh\necho "gh version 1.2.3 (already here)"\n' > "${GT}/bin/gh"; chmod +x "${GT}/bin/gh"
+  fi
+  ( set -euo pipefail
+    export HOME="${GT}/home"
+    ok() { echo "ok: $*" >> "${GT}/calls"; }
+    warn() { echo "warn: $*" >> "${GT}/calls"; }
+    log() { :; }
+    source "${GH_SH}"
+    KIROCREW_GH_VERSION="9.9.9"
+    KIROCREW_GH_SHA256_ARM64="$(sha256sum "${GT}/rel/gh_9.9.9_linux_arm64.tar.gz" | cut -d' ' -f1)"
+    KIROCREW_GH_SHA256_AMD64="$(sha256sum "${GT}/rel/gh_9.9.9_linux_amd64.tar.gz" | cut -d' ' -f1)"
+    if [[ "${GH_BAD_SUM:-}" == "1" ]]; then
+      KIROCREW_GH_SHA256_ARM64="${KIROCREW_GH_SHA256_AMD64}"
+    fi
+    KIROCREW_GH_BIN="${GT}/root/gh"
+    uname() { echo "${GH_UNAME:-aarch64}"; }
+    sudo() { if [[ "${GH_NO_SUDO:-}" == "1" ]]; then return 1; fi; shift; "$@"; }   # drops -n
+    curl() {
+      local out="" url=""
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          -o) out="$2"; shift 2 ;;
+          http*) url="$1"; shift ;;
+          *) shift ;;
+        esac
+      done
+      echo "curl ${url}" >> "${GT}/calls"
+      if [[ "${GH_CURL_FAIL:-}" == "1" ]]; then return 22; fi
+      cp "${GT}/rel/${url##*/}" "${out}"
+    }
+    # Only the test's own gh counts as "already on PATH", not one this machine has.
+    command() {
+      if [[ "${1:-}" == "-v" && "${2:-}" == "gh" ]]; then [[ -x "${GT}/bin/gh" ]]; return; fi
+      builtin command "$@"
+    }
+    gh() { "${GT}/bin/gh" "$@"; }
+    kirocrew_gh_install
+  )
+}
+
+# Fresh box, arm64: downloads the official arm64 tarball and installs it.
+if gh_unit && [[ -x "${GT}/root/gh" ]] \
+   && grep -qx 'curl https://github.com/cli/cli/releases/download/v9.9.9/gh_9.9.9_linux_arm64.tar.gz' "${GT}/calls" \
+   && "${GT}/root/gh" --version | grep -q 'fake arm64'; then
+  pass "fresh arm64 box: gh comes from the official release URL and is installed"
+else
+  fail "fresh arm64 box: gh was not installed from the official release URL: $(cat "${GT}/calls")"
+fi
+
+# x86_64 picks the amd64 tarball.
+if GH_UNAME=x86_64 gh_unit && "${GT}/root/gh" --version | grep -q 'fake amd64' \
+   && grep -q 'gh_9.9.9_linux_amd64.tar.gz' "${GT}/calls"; then
+  pass "x86_64 box: the amd64 tarball is installed"
+else
+  fail "x86_64 box: wrong or no tarball: $(cat "${GT}/calls")"
+fi
+
+# Unknown CPU: refused with a warning, nothing downloaded.
+if ! GH_UNAME=riscv64 gh_unit && ! grep -q '^curl' "${GT}/calls" && [[ ! -e "${GT}/root/gh" ]]; then
+  pass "unsupported CPU: nothing is downloaded or installed"
+else
+  fail "unsupported CPU was not refused: $(cat "${GT}/calls")"
+fi
+
+# No sudo: falls back to the user's own bin.
+if GH_NO_SUDO=1 gh_unit && [[ -x "${GT}/home/.local/bin/gh" && ! -e "${GT}/root/gh" ]]; then
+  pass "no sudo: gh is installed to ~/.local/bin"
+else
+  fail "no sudo: gh was not installed to ~/.local/bin: $(cat "${GT}/calls")"
+fi
+
+# Wrong checksum: refused, nothing installed.
+if ! GH_BAD_SUM=1 gh_unit && [[ ! -e "${GT}/root/gh" && ! -e "${GT}/home/.local/bin/gh" ]] \
+   && grep -q 'warn: .*sha256' "${GT}/calls"; then
+  pass "sha256 mismatch: gh is not installed"
+else
+  fail "sha256 mismatch did not stop the install: $(cat "${GT}/calls")"
+fi
+
+# Download fails (no route to GitHub): non-zero with a warning, nothing installed.
+if ! GH_CURL_FAIL=1 gh_unit && [[ ! -e "${GT}/root/gh" ]] && grep -q 'warn: .*download failed' "${GT}/calls"; then
+  pass "download failure: returns non-zero with a warning, nothing installed"
+else
+  fail "download failure was not reported: $(cat "${GT}/calls")"
+fi
+
+# gh already present (a second run, or a box that came with gh): no download.
+if GH_PRESENT=1 gh_unit && ! grep -q '^curl' "${GT}/calls" && [[ ! -e "${GT}/root/gh" ]] \
+   && grep -q 'ok: .*already present: gh version 1.2.3' "${GT}/calls"; then
+  pass "gh already present: nothing is downloaded or replaced"
+else
+  fail "gh already present but the installer acted: $(cat "${GT}/calls")"
+fi
+rm -rf "${GT}"
+
 # ── Code harness choice (harness.sh) ─────────────────────────────────────────
 header "code harness choice"
 
@@ -540,7 +710,7 @@ for a in bedrock login; do
   ec=$(run_ec --harness claude-code --harness-access "$a" --help)
   [[ "$ec" == "0" ]] && pass "--harness-access $a accepted" || fail "--harness-access $a rejected (exit $ec)"
 done
-ec=$(run_ec --harness claude-code --harness-model 'us.anthropic.claude-sonnet-4-6[1m]' --help)
+ec=$(run_ec --harness claude-code --harness-model 'us.anthropic.claude-sonnet-5-5[1m]' --help)
 [[ "$ec" == "0" ]] && pass "--harness-model with a Bedrock profile id accepted" || fail "valid --harness-model rejected (exit $ec)"
 
 # harness_unit SCRIPT — run SCRIPT with harness.sh sourced and every outside
@@ -560,6 +730,7 @@ harness_unit() {
     kirocrew_harness_npm_global() { echo "npm-global $*" >> "${CALLS}"; }
     kirocrew_harness_link_bin() { echo "link $*" >> "${CALLS}"; }
     npm() { echo "${HOME}/npm"; }
+    claude() { echo "${CLAUDE_STUB_VERSION:-2.1.332} (Claude Code)"; }
     eval "$1"
   )
 }
@@ -589,19 +760,42 @@ if [[ ! -s "${HT}/calls" ]]; then pass "--harness kiro-cli on a fresh box change
 
 # Claude Code on Bedrock.
 harness_unit '
-  KIROCREW_HOME="${HOME}/crew"; HARNESS=claude-code; HARNESS_ACCESS=bedrock; HARNESS_MODEL=us.anthropic.claude-sonnet-4-6; PACK_ARG_HARNESS=claude-code; REGION=us-west-2
+  KIROCREW_HOME="${HOME}/crew"; HARNESS=claude-code; HARNESS_ACCESS=bedrock; HARNESS_MODEL=us.anthropic.claude-sonnet-5-5; PACK_ARG_HARNESS=claude-code; REGION=us-west-2
   '"${STEP14B}"
-if calls_has "bash claude-code/install.sh --region us-west-2 --access bedrock --tool-approvals ask --model us.anthropic.claude-sonnet-4-6" \
+if calls_has "bash claude-code/install.sh --region us-west-2 --access bedrock --tool-approvals ask --model us.anthropic.claude-sonnet-5-5" \
    && calls_has "npm-global @agentclientprotocol/claude-agent-acp@0.113.0" \
    && calls_has "link claude-agent-acp" \
    && calls_has "kirocrew config set agent.acp_backend claude" \
-   && calls_has "kirocrew config set agent.model us.anthropic.claude-sonnet-4-6" \
+   && calls_has "kirocrew config set agent.model us.anthropic.claude-sonnet-5-5" \
    && [[ "$(cat "${HT}/home/crew/.lowkey-harness" 2>/dev/null)" == "claude-code" ]]; then
   pass "claude-code: runs the claude-code pack, installs the adapter, sets backend=claude and the model"
 else
   fail "claude-code harness calls wrong: $(calls_dump)"
 fi
 if [[ ! -e "${HT}/home/crew/config.local.json" ]]; then pass "claude-code: Kiro Crew sandbox setting untouched"; else fail "claude-code must not write config.local.json"; fi
+
+# A Claude Code older than the default models accept stops the install.
+harness_unit '
+  CLAUDE_STUB_VERSION=2.1.197
+  KIROCREW_HOME="${HOME}/crew"; HARNESS=claude-code; HARNESS_ACCESS=bedrock; HARNESS_MODEL=us.anthropic.claude-sonnet-5-5; PACK_ARG_HARNESS=claude-code; REGION=us-west-2
+  '"${STEP14B}" || true
+if grep -q "^FAIL: Claude Code 2.1.197 is older than 2.1.280" "${HT}/calls" && ! grep -q "agent.acp_backend" "${HT}/calls"; then
+  pass "claude-code: a Claude Code below 2.1.280 fails the install before Kiro Crew is pointed at it"
+else
+  fail "claude-code: an old Claude Code was not refused: $(calls_dump)"
+fi
+vge() { ( source "${HARNESS_SH}"; kirocrew_harness_version_ge "$1" "$2" ) && echo yes || echo no; }
+if [[ "$(vge 2.1.280 2.1.280)$(vge 2.1.332 2.1.280)$(vge 2.2.0 2.1.280)$(vge 2.1.279 2.1.280)$(vge 2.1.99 2.1.280)$(vge 0 2.1.280)" == "yesyesyesnonono" ]]; then
+  pass "version check: 2.1.280 and newer pass, older and unknown fail"
+else
+  fail "version check is wrong"
+fi
+PIN="$(sed -n 's/^CLAUDE_CODE_VERSION_DEFAULT="\(.*\)"$/\1/p' "${REPO_DIR}/packs/claude-code/install.sh")"
+if [[ -n "${PIN}" && "$(vge "${PIN}" "$( (source "${HARNESS_SH}"; echo "${KIROCREW_CLAUDE_CODE_MIN_VERSION}") )")" == "yes" ]]; then
+  pass "claude-code pack pins Claude Code ${PIN}, new enough for the default models"
+else
+  fail "claude-code pack pin '${PIN}' is older than the default models accept"
+fi
 
 # Claude Code with login: no model forced on the sibling pack, no credentials.
 harness_unit '
@@ -674,8 +868,8 @@ fi
 # Re-run with the same harness is idempotent (same calls, marker kept).
 harness_unit '
   KIROCREW_HOME="${HOME}/crew"
-  kirocrew_harness_apply_config "${KIROCREW_HOME}" claude-code us.anthropic.claude-sonnet-4-6
-  kirocrew_harness_apply_config "${KIROCREW_HOME}" claude-code us.anthropic.claude-sonnet-4-6'
+  kirocrew_harness_apply_config "${KIROCREW_HOME}" claude-code us.anthropic.claude-sonnet-5-5
+  kirocrew_harness_apply_config "${KIROCREW_HOME}" claude-code us.anthropic.claude-sonnet-5-5'
 if [[ "$(grep -c 'agent.acp_backend claude' "${HT}/calls")" == "2" && "$(cat "${HT}/home/crew/.lowkey-harness" 2>/dev/null)" == "claude-code" ]]; then
   pass "re-run with the same harness sets the same values again"
 else
@@ -826,6 +1020,50 @@ for pair in claude-code:bedrock claude-code:login codex-cli:bedrock codex-cli:lo
   [[ "$w" == "$p" ]] || { same=0; fail "default model differs for ${pair}: wizard='${w}' pack='${p}'"; }
 done
 [[ "${same}" == "1" ]] && pass "wizard and pack agree on the default model per harness and access"
+
+# Claude Code on Bedrock: the wizard offers exactly three models, Sonnet 5.5 first.
+want_list="Claude Sonnet 5.5|us.anthropic.claude-sonnet-5-5
+Claude Opus 5.5|us.anthropic.claude-opus-5-5
+Claude Fable 5.2|us.anthropic.claude-fable-5-2"
+got_list="$( (eval "${WIZ_BLOCK}"; printf '%s\n' "${KIROCREW_CLAUDE_BEDROCK_MODELS[@]}") )"
+[[ "${got_list}" == "${want_list}" ]] && pass "wizard: Claude Code on Bedrock model list is Sonnet 5.5, Opus 5.5, Fable 5.2" \
+  || fail "wizard: Claude Code on Bedrock model list is wrong: ${got_list}"
+[[ "$( (source "${HARNESS_SH}"; kirocrew_harness_default_model claude-code bedrock) )" == "us.anthropic.claude-sonnet-5-5" ]] \
+  && pass "pack: claude-code on bedrock defaults to Sonnet 5.5" || fail "pack: claude-code on bedrock default is not Sonnet 5.5"
+
+# The model step itself, with gum stubbed. wiz_model HARNESS ACCESS PICK [MODEL_FLAG] [AUTO_YES]
+# prints "<model>|<what the model step showed>". PICK is the 1-based entry of
+# the model list to take; 0 presses Enter (takes the preselected entry).
+WIZ_COLLECT="$(sed -n '/^collect_kirocrew_harness() {/,/^}/p' "${WIZARD}")"
+wiz_model() {
+  ( eval "${WIZ_BLOCK}"; eval "${WIZ_COLLECT}"
+    ok() { :; }; info() { :; }; GUM=gum; shown=""
+    AUTO_YES="${5:-false}"; PROFILE_NAME=""; PRESELECT_PACK=""; pick="$3"
+    _KC_FLAG_HARNESS="$1"; _KC_FLAG_HARNESS_ACCESS="$2"; _KC_FLAG_HARNESS_MODEL="${4:-}"
+    _gum_or_die() {  # VAR gum choose --header H --selected S CHOICE...
+      local var="$1" selected="$7"; shift 7
+      shown="list:$(IFS=,; echo "$*")"
+      if [[ "${pick}" == "0" ]]; then printf -v "${var}" '%s' "${selected}"; else printf -v "${var}" '%s' "${!pick}"; fi
+    }
+    prompt() { shown="text:$3"; printf -v "$2" '%s' "$3"; }
+    collect_kirocrew_harness >/dev/null
+    echo "${KIROCREW_HARNESS_MODEL}|${shown}" )
+}
+CC_LIST="list:Claude Sonnet 5.5 (default),Claude Opus 5.5,Claude Fable 5.2"
+wiz_case() {  # wiz_case NAME WANT ARGS...
+  local name="$1" want="$2" got; shift 2
+  got="$(wiz_model "$@")"
+  [[ "${got}" == "${want}" ]] && pass "wizard model step: ${name}" || fail "wizard model step: ${name}: got '${got}', want '${want}'"
+}
+wiz_case "Claude Code on Bedrock, Enter → Sonnet 5.5"   "us.anthropic.claude-sonnet-5-5|${CC_LIST}" claude-code bedrock 0
+wiz_case "Claude Code on Bedrock, 2nd entry → Opus 5.5"  "us.anthropic.claude-opus-5-5|${CC_LIST}"   claude-code bedrock 2
+wiz_case "Claude Code on Bedrock, 3rd entry → Fable 5.2" "us.anthropic.claude-fable-5-2|${CC_LIST}"  claude-code bedrock 3
+wiz_case "Claude Code on Bedrock, -y → Sonnet 5.5, nothing asked" "us.anthropic.claude-sonnet-5-5|" claude-code bedrock 0 "" true
+wiz_case "Claude Code on Bedrock, model flag kept, nothing asked" "us.anthropic.claude-haiku-4-5-20251001-v1:0|" claude-code bedrock 0 "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+wiz_case "Claude Code with login: free text, no Bedrock ids" "|text:"               claude-code login 0
+wiz_case "Codex on Bedrock: free text, unchanged"           "openai.gpt-5.5|text:openai.gpt-5.5" codex-cli bedrock 0
+wiz_case "Codex with login: free text, unchanged"           "gpt-5.4|text:gpt-5.4"   codex-cli login 0
+wiz_case "Kiro CLI: no model step"                           "|"                      kiro-cli "" 0
 
 # Plumbing: wizard flag → CloudFormation parameter → bootstrap flag → pack config key.
 TEMPLATE="${REPO_DIR}/deploy/cloudformation/template.yaml"

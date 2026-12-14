@@ -19,6 +19,7 @@
 #   Phase 2: Installs KiroCrew gateway on top (drives kiro-cli over ACP)
 #   Optional: --harness makes new chats start on Claude Code or Codex instead
 #             (see harness.sh). With no --harness nothing changes.
+#   Also:     the GitHub CLI (gh), installed but not signed in (see gh.sh).
 #
 # Idempotent: safe to re-run.
 
@@ -30,6 +31,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../common.sh"
 # shellcheck source=harness.sh
 source "${SCRIPT_DIR}/harness.sh"
+# shellcheck source=gh.sh
+source "${SCRIPT_DIR}/gh.sh"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 PACK_ARG_REGION="$(pack_config_get region "us-east-1")"
@@ -58,6 +61,7 @@ Install Kiro CLI + KiroCrew multi-agent gateway.
 
 Phase 1 installs Kiro CLI v2 (same as kiro-cli pack, inline).
 Phase 2 installs KiroCrew gateway on top (drives kiro-cli over ACP).
+Also installs the GitHub CLI (gh). It is not signed in: run 'gh auth login'.
 
 Options:
   --region             AWS region (informational only)              [default: us-east-1]
@@ -90,7 +94,7 @@ Options:
                                 after install ('claude' then /login, or
                                 'codex login').
   --harness-model      Default model of the first agent (agent.model)
-                       [default: claude-code+bedrock us.anthropic.claude-sonnet-4-6,
+                       [default: claude-code+bedrock us.anthropic.claude-sonnet-5-5,
                         codex-cli+bedrock openai.gpt-5.5, codex-cli+login gpt-5.4,
                         otherwise the harness's own default]
   --help               Show this help message
@@ -327,6 +331,13 @@ if command -v uvenv &>/dev/null; then
 else
   warn "uvenv not found — will skip MCP server installs"
 fi
+
+# ── Step 3b: GitHub CLI (gh) ──────────────────────────────────────────────────
+# Optional tool, like uv and Playwright above: a failed download warns and the
+# install goes on, because the gateway works without gh. Install only — no
+# sign-in, no token, no git credential setup.
+step "Installing GitHub CLI (gh)"
+kirocrew_gh_install || warn "GitHub CLI (gh) not installed (non-fatal) — run this pack again to retry"
 
 # ── Step 4: Configure AWS MCP proxy ──────────────────────────────────────────
 step "Configuring AWS MCP proxy"
@@ -1107,6 +1118,13 @@ if [[ -z "${PACK_ARG_API_KEY}" && "${HARNESS}" == "kiro-cli" ]]; then
   echo "     OR use kiro-cli --no-interactive with KIRO_API_KEY set"
   echo ""
 fi
+
+if command -v gh >/dev/null 2>&1 && gh --version >/dev/null 2>&1; then
+  echo "  ✓  GitHub CLI (gh) is installed and not signed in. Next step: gh auth login"
+else
+  echo "  ⚠  GitHub CLI (gh) is NOT installed (see the warning above). Run this pack again to retry."
+fi
+echo ""
 
 # ── Done ──────────────────────────────────────────────────────────────────────
 write_done_marker "kirocrew"

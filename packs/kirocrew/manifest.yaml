@@ -46,7 +46,7 @@ params:
     description: "Model access for the claude-code and codex-cli harnesses (bedrock | login). bedrock uses the instance role, no key is stored. login configures no credentials: sign in on the instance. Empty means bedrock."
     default: ""
   - name: harness-model
-    description: "Default model of the first agent (Kiro Crew agent.model). Empty picks a default per harness and access: claude-code on bedrock us.anthropic.claude-sonnet-4-6, codex-cli on bedrock openai.gpt-5.5, codex-cli on login gpt-5.4, otherwise the harness's own default."
+    description: "Default model of the first agent (Kiro Crew agent.model). Empty picks a default per harness and access: claude-code on bedrock us.anthropic.claude-sonnet-5-5, codex-cli on bedrock openai.gpt-5.5, codex-cli on login gpt-5.4, otherwise the harness's own default."
     default: ""
 
 health_check:
@@ -57,6 +57,7 @@ provides:
   commands:
     - kiro-cli
     - kirocrew
+    - gh
   services:
     - kirocrew-gateway
 
