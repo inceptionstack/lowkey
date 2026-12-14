@@ -1090,6 +1090,98 @@ then pass "template harness parameters default to empty (existing stacks unchang
 else fail "template harness parameters must default to empty"; fi
 
 # ── Registry consistency ─────────────────────────────────────────────────────
+header "dashboard.url (stack Lambda)"
+
+# The on-instance command of the stack's dashboard-config Lambda, rendered the
+# way its f-string renders it, then run with every outside command stubbed.
+# Kiro Crew holds a config.json edited by hand, so the dashboard would refuse
+# the stack's own host ("Host header not allowed.").
+TEMPLATE="${REPO_DIR}/deploy/cloudformation/template.yaml"
+DT="$(mktemp -d)"; mkdir -p "${DT}/bin" "${DT}/crew"
+DASH_URL="https://d111example.cloudfront.net"
+if python3 - "${TEMPLATE}" "${DASH_URL}" "${DT}" > "${DT}/size" 2>/dev/null <<'PY'
+import re, sys, yaml
+class Loader(yaml.SafeLoader): pass
+Loader.add_multi_constructor("!", lambda loader, suffix, node: None)
+template, url, out = sys.argv[1:4]
+doc = yaml.load(open(template), Loader)
+code = doc["Resources"]["KiroCrewDashboardConfigFunction"]["Properties"]["Code"]["ZipFile"]
+compile(code, "index.py", "exec")
+body = re.search(r'command = f"""(.*?)"""', code, re.S).group(1)
+cmd = body.replace("{dashboard_url}", url).replace("{{", "{").replace("}}", "}")
+cmd = cmd.encode().decode("unicode_escape").replace("/home/ec2-user/.kiro/crew", out + "/crew")
+open(out + "/cmd.sh", "w").write(cmd)
+print(len(code))
+PY
+then
+  pass "dashboard Lambda code compiles and its instance command renders"
+else
+  fail "could not render the dashboard Lambda's instance command"
+fi
+if [[ "$(cat "${DT}/size" 2>/dev/null || echo 9999)" -le 4096 ]]; then
+  pass "dashboard Lambda inline code fits CloudFormation's 4096 characters"
+else
+  fail "dashboard Lambda inline code is over 4096 characters: $(cat "${DT}/size")"
+fi
+
+cat > "${DT}/bin/sudo" <<'STUB'
+#!/bin/bash
+# sudo -u ec2-user bash -lc CMD
+exec bash -c "$5"
+STUB
+cat > "${DT}/bin/kirocrew" <<'STUB'
+#!/bin/bash
+echo "kirocrew $*" >> "${DT}/calls"
+# A held config.json makes Kiro Crew refuse the save.
+[[ ! -s "${DT}/held" ]]
+STUB
+cat > "${DT}/bin/systemctl" <<'STUB'
+#!/bin/bash
+echo "systemctl $*" >> "${DT}/calls"
+STUB
+cat > "${DT}/bin/curl" <<'STUB'
+#!/bin/bash
+echo "curl $*" >> "${DT}/calls"
+cat "${DT}/body"
+STUB
+printf '#!/bin/bash\n' > "${DT}/bin/sleep"; cp "${DT}/bin/sleep" "${DT}/bin/chown"
+chmod +x "${DT}/bin/"*
+
+# dashcfg_run HELD BODY — run the command; exit code in ${DT}/ec.
+dashcfg_run() {
+  : > "${DT}/calls"; printf '%s' "$1" > "${DT}/held"; printf '%s' "$2" > "${DT}/body"
+  ( DT="${DT}" PATH="${DT}/bin:${PATH}" bash "${DT}/cmd.sh" >/dev/null 2>&1; echo $? > "${DT}/ec" ) || true
+}
+dash_has() { grep -qxF -- "$1" "${DT}/calls"; }
+
+dashcfg_run "" "<!DOCTYPE html>"
+if dash_has "kirocrew config set dashboard.url ${DASH_URL}" && ! grep -q "pending apply" "${DT}/calls" \
+   && dash_has "systemctl restart kirocrew-gateway" && [[ "$(cat "${DT}/ec")" == "0" ]]; then
+  pass "fresh box: dashboard.url goes through kirocrew config set, then the gateway restarts"
+else
+  fail "fresh box: expected kirocrew config set dashboard.url: $(tr '\n' ';' < "${DT}/calls")"
+fi
+if dash_has "curl -s -m 3 -H Host: ${DASH_URL#https://} 127.0.0.1:5476/"; then
+  pass "the dashboard is asked with the stack's exact host"
+else
+  fail "the host check does not send the stack's exact host: $(tr '\n' ';' < "${DT}/calls")"
+fi
+
+dashcfg_run "held" "<!DOCTYPE html>"
+if [[ "$(cat "${DT}/ec")" != "0" ]] && ! grep -q "pending apply" "${DT}/calls" && ! grep -q "^systemctl restart" "${DT}/calls"; then
+  pass "a refused save fails the stack; held settings are left for the owner to review"
+else
+  fail "a refused kirocrew config set must fail the command: $(tr '\n' ';' < "${DT}/calls")"
+fi
+
+dashcfg_run "" "Host header not allowed."
+if [[ "$(cat "${DT}/ec")" != "0" ]]; then
+  pass "a dashboard that refuses its own host fails the stack (no dead link printed)"
+else
+  fail "a refused host must fail the Lambda's command"
+fi
+rm -rf "${DT}"
+
 header "registry consistency"
 
 if grep -q "^  kirocrew:" "${REPO_DIR}/packs/registry.yaml" 2>/dev/null; then
