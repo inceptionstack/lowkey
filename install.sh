@@ -3506,6 +3506,12 @@ show_complete() {
 
   next_block+="Then run:\n"
   while IFS= read -r line; do
+    # Another harness was chosen (Claude Code, Codex): leave Kiro CLI's own
+    # commands out of the closing help.
+    if [[ -n "${KIROCREW_HARNESS}" && "${KIROCREW_HARNESS}" != "kiro-cli" ]]; then
+      [[ "$line" =~ ^[[:space:]]*kiro-cli ]] && continue
+      line="${line/kiro-cli, /}"
+    fi
     [[ -n "$line" ]] && next_block+="  ${line}\n"
   done <<< "$pack_commands"
 
