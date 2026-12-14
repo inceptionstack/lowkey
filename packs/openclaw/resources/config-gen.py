@@ -65,7 +65,7 @@ if model_mode == "litellm" and litellm_url and litellm_key:
   cfg["agents"]["defaults"]["model"] = {"primary": f"litellm/{litellm_model}", "fallbacks": ["litellm/claude-sonnet-4-6", PRIMARY_MODEL]}
 elif model_mode == "api-key" and provider_key:
   cfg["models"]["providers"]["anthropic"] = {"apiKey": provider_key, "models": []}
-  cfg["agents"]["defaults"]["model"] = {"primary": "anthropic/claude-sonnet-4-6-20260514", "fallbacks": ["anthropic/claude-opus-4-6-20260514", PRIMARY_MODEL]}
+  cfg["agents"]["defaults"]["model"] = {"primary": "anthropic/claude-sonnet-4-6", "fallbacks": ["anthropic/claude-opus-4-6", PRIMARY_MODEL]}
 
 with open(f"{home}/.openclaw/openclaw.json", "w") as f:
   json.dump(cfg, f, indent=2)
