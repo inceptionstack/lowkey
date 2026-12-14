@@ -94,7 +94,7 @@ Options:
                                 after install ('claude' then /login, or
                                 'codex login').
   --harness-model      Default model of the first agent (agent.model)
-                       [default: claude-code+bedrock us.anthropic.claude-sonnet-4-6,
+                       [default: claude-code+bedrock us.anthropic.claude-sonnet-5-5,
                         codex-cli+bedrock openai.gpt-5.5, codex-cli+login gpt-5.4,
                         otherwise the harness's own default]
   --help               Show this help message

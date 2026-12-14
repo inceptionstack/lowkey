@@ -710,7 +710,7 @@ for a in bedrock login; do
   ec=$(run_ec --harness claude-code --harness-access "$a" --help)
   [[ "$ec" == "0" ]] && pass "--harness-access $a accepted" || fail "--harness-access $a rejected (exit $ec)"
 done
-ec=$(run_ec --harness claude-code --harness-model 'us.anthropic.claude-sonnet-4-6[1m]' --help)
+ec=$(run_ec --harness claude-code --harness-model 'us.anthropic.claude-sonnet-5-5[1m]' --help)
 [[ "$ec" == "0" ]] && pass "--harness-model with a Bedrock profile id accepted" || fail "valid --harness-model rejected (exit $ec)"
 
 # harness_unit SCRIPT — run SCRIPT with harness.sh sourced and every outside
@@ -759,13 +759,13 @@ if [[ ! -s "${HT}/calls" ]]; then pass "--harness kiro-cli on a fresh box change
 
 # Claude Code on Bedrock.
 harness_unit '
-  KIROCREW_HOME="${HOME}/crew"; HARNESS=claude-code; HARNESS_ACCESS=bedrock; HARNESS_MODEL=us.anthropic.claude-sonnet-4-6; PACK_ARG_HARNESS=claude-code; REGION=us-west-2
+  KIROCREW_HOME="${HOME}/crew"; HARNESS=claude-code; HARNESS_ACCESS=bedrock; HARNESS_MODEL=us.anthropic.claude-sonnet-5-5; PACK_ARG_HARNESS=claude-code; REGION=us-west-2
   '"${STEP14B}"
-if calls_has "bash claude-code/install.sh --region us-west-2 --access bedrock --tool-approvals ask --model us.anthropic.claude-sonnet-4-6" \
+if calls_has "bash claude-code/install.sh --region us-west-2 --access bedrock --tool-approvals ask --model us.anthropic.claude-sonnet-5-5" \
    && calls_has "npm-global @agentclientprotocol/claude-agent-acp@0.113.0" \
    && calls_has "link claude-agent-acp" \
    && calls_has "kirocrew config set agent.acp_backend claude" \
-   && calls_has "kirocrew config set agent.model us.anthropic.claude-sonnet-4-6" \
+   && calls_has "kirocrew config set agent.model us.anthropic.claude-sonnet-5-5" \
    && [[ "$(cat "${HT}/home/crew/.lowkey-harness" 2>/dev/null)" == "claude-code" ]]; then
   pass "claude-code: runs the claude-code pack, installs the adapter, sets backend=claude and the model"
 else
@@ -844,8 +844,8 @@ fi
 # Re-run with the same harness is idempotent (same calls, marker kept).
 harness_unit '
   KIROCREW_HOME="${HOME}/crew"
-  kirocrew_harness_apply_config "${KIROCREW_HOME}" claude-code us.anthropic.claude-sonnet-4-6
-  kirocrew_harness_apply_config "${KIROCREW_HOME}" claude-code us.anthropic.claude-sonnet-4-6'
+  kirocrew_harness_apply_config "${KIROCREW_HOME}" claude-code us.anthropic.claude-sonnet-5-5
+  kirocrew_harness_apply_config "${KIROCREW_HOME}" claude-code us.anthropic.claude-sonnet-5-5'
 if [[ "$(grep -c 'agent.acp_backend claude' "${HT}/calls")" == "2" && "$(cat "${HT}/home/crew/.lowkey-harness" 2>/dev/null)" == "claude-code" ]]; then
   pass "re-run with the same harness sets the same values again"
 else
@@ -996,6 +996,50 @@ for pair in claude-code:bedrock claude-code:login codex-cli:bedrock codex-cli:lo
   [[ "$w" == "$p" ]] || { same=0; fail "default model differs for ${pair}: wizard='${w}' pack='${p}'"; }
 done
 [[ "${same}" == "1" ]] && pass "wizard and pack agree on the default model per harness and access"
+
+# Claude Code on Bedrock: the wizard offers exactly three models, Sonnet 5.5 first.
+want_list="Claude Sonnet 5.5|us.anthropic.claude-sonnet-5-5
+Claude Opus 5.5|us.anthropic.claude-opus-5-5
+Claude Fable 5.2|us.anthropic.claude-fable-5-2"
+got_list="$( (eval "${WIZ_BLOCK}"; printf '%s\n' "${KIROCREW_CLAUDE_BEDROCK_MODELS[@]}") )"
+[[ "${got_list}" == "${want_list}" ]] && pass "wizard: Claude Code on Bedrock model list is Sonnet 5.5, Opus 5.5, Fable 5.2" \
+  || fail "wizard: Claude Code on Bedrock model list is wrong: ${got_list}"
+[[ "$( (source "${HARNESS_SH}"; kirocrew_harness_default_model claude-code bedrock) )" == "us.anthropic.claude-sonnet-5-5" ]] \
+  && pass "pack: claude-code on bedrock defaults to Sonnet 5.5" || fail "pack: claude-code on bedrock default is not Sonnet 5.5"
+
+# The model step itself, with gum stubbed. wiz_model HARNESS ACCESS PICK [MODEL_FLAG] [AUTO_YES]
+# prints "<model>|<what the model step showed>". PICK is the 1-based entry of
+# the model list to take; 0 presses Enter (takes the preselected entry).
+WIZ_COLLECT="$(sed -n '/^collect_kirocrew_harness() {/,/^}/p' "${WIZARD}")"
+wiz_model() {
+  ( eval "${WIZ_BLOCK}"; eval "${WIZ_COLLECT}"
+    ok() { :; }; info() { :; }; GUM=gum; shown=""
+    AUTO_YES="${5:-false}"; PROFILE_NAME=""; PRESELECT_PACK=""; pick="$3"
+    _KC_FLAG_HARNESS="$1"; _KC_FLAG_HARNESS_ACCESS="$2"; _KC_FLAG_HARNESS_MODEL="${4:-}"
+    _gum_or_die() {  # VAR gum choose --header H --selected S CHOICE...
+      local var="$1" selected="$7"; shift 7
+      shown="list:$(IFS=,; echo "$*")"
+      if [[ "${pick}" == "0" ]]; then printf -v "${var}" '%s' "${selected}"; else printf -v "${var}" '%s' "${!pick}"; fi
+    }
+    prompt() { shown="text:$3"; printf -v "$2" '%s' "$3"; }
+    collect_kirocrew_harness >/dev/null
+    echo "${KIROCREW_HARNESS_MODEL}|${shown}" )
+}
+CC_LIST="list:Claude Sonnet 5.5 (default),Claude Opus 5.5,Claude Fable 5.2"
+wiz_case() {  # wiz_case NAME WANT ARGS...
+  local name="$1" want="$2" got; shift 2
+  got="$(wiz_model "$@")"
+  [[ "${got}" == "${want}" ]] && pass "wizard model step: ${name}" || fail "wizard model step: ${name}: got '${got}', want '${want}'"
+}
+wiz_case "Claude Code on Bedrock, Enter → Sonnet 5.5"   "us.anthropic.claude-sonnet-5-5|${CC_LIST}" claude-code bedrock 0
+wiz_case "Claude Code on Bedrock, 2nd entry → Opus 5.5"  "us.anthropic.claude-opus-5-5|${CC_LIST}"   claude-code bedrock 2
+wiz_case "Claude Code on Bedrock, 3rd entry → Fable 5.2" "us.anthropic.claude-fable-5-2|${CC_LIST}"  claude-code bedrock 3
+wiz_case "Claude Code on Bedrock, -y → Sonnet 5.5, nothing asked" "us.anthropic.claude-sonnet-5-5|" claude-code bedrock 0 "" true
+wiz_case "Claude Code on Bedrock, model flag kept, nothing asked" "us.anthropic.claude-haiku-4-5-20251001-v1:0|" claude-code bedrock 0 "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+wiz_case "Claude Code with login: free text, no Bedrock ids" "|text:"               claude-code login 0
+wiz_case "Codex on Bedrock: free text, unchanged"           "openai.gpt-5.5|text:openai.gpt-5.5" codex-cli bedrock 0
+wiz_case "Codex with login: free text, unchanged"           "gpt-5.4|text:gpt-5.4"   codex-cli login 0
+wiz_case "Kiro CLI: no model step"                           "|"                      kiro-cli "" 0
 
 # Plumbing: wizard flag → CloudFormation parameter → bootstrap flag → pack config key.
 TEMPLATE="${REPO_DIR}/deploy/cloudformation/template.yaml"

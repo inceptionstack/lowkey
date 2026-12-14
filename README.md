@@ -68,7 +68,7 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 | `--method <method>` | Deploy method: `cfn` (CloudFormation) |
 | `--kirocrew-harness <name>` | `kirocrew` pack only. Code harness new chats start on: `kiro-cli` (default), `claude-code`, `codex-cli` |
 | `--kirocrew-harness-access <type>` | Model access for `claude-code` / `codex-cli`: `bedrock` (default, instance role, no stored key) or `login` (sign in on the instance) |
-| `--kirocrew-harness-model <id>` | Default model of the first agent (a per-harness default is used when omitted) |
+| `--kirocrew-harness-model <id>` | Default model of the first agent (a per-harness default is used when omitted). Claude Code on Bedrock defaults to `us.anthropic.claude-sonnet-5-5`; the wizard offers Sonnet 5.5, Opus 5.5 and Fable 5.2 |
 
 **Permission profiles:**
 

@@ -967,11 +967,27 @@ done
 _kc_flag_fail() { echo -e "\033[0;31m✗\033[0m $1" >&2; exit 1; }
 kirocrew_harness_default_model() {
   case "$1:$2" in
-    claude-code:bedrock) echo "us.anthropic.claude-sonnet-4-6" ;;
+    claude-code:bedrock) echo "us.anthropic.claude-sonnet-5-5" ;;
     codex-cli:bedrock)   echo "openai.gpt-5.5" ;;
     codex-cli:login)     echo "gpt-5.4" ;;
     *)                   echo "" ;;
   esac
+}
+# Claude Code on Bedrock: the models the wizard offers, as "Name|inference
+# profile id". The first entry is the default and must equal the default above.
+KIROCREW_CLAUDE_BEDROCK_MODELS=(
+  "Claude Sonnet 5.5|us.anthropic.claude-sonnet-5-5"
+  "Claude Opus 5.5|us.anthropic.claude-opus-5-5"
+  "Claude Fable 5.2|us.anthropic.claude-fable-5-2"
+)
+# kirocrew_claude_bedrock_model_id LABEL — the id of the list entry whose name
+# starts LABEL; the first entry's id when none does.
+kirocrew_claude_bedrock_model_id() {
+  local entry
+  for entry in "${KIROCREW_CLAUDE_BEDROCK_MODELS[@]}"; do
+    [[ "$1" == "${entry%%|*}"* ]] && { echo "${entry##*|}"; return 0; }
+  done
+  echo "${KIROCREW_CLAUDE_BEDROCK_MODELS[0]##*|}"
 }
 validate_kirocrew_harness_flags() {
   case "${KIROCREW_HARNESS}" in
@@ -2888,6 +2904,19 @@ collect_kirocrew_harness() {
     _kc_default_model="$(kirocrew_harness_default_model "${KIROCREW_HARNESS}" "${KIROCREW_HARNESS_ACCESS}")"
     if [[ "$AUTO_YES" == true ]]; then
       KIROCREW_HARNESS_MODEL="${_kc_default_model}"
+    elif [[ "${KIROCREW_HARNESS}:${KIROCREW_HARNESS_ACCESS}" == "claude-code:bedrock" ]]; then
+      # Bedrock ids only fit Bedrock access; every other case keeps free text.
+      local _kc_m_choice _kc_m_entry
+      local -a _kc_m_labels=()
+      for _kc_m_entry in "${KIROCREW_CLAUDE_BEDROCK_MODELS[@]}"; do
+        _kc_m_labels+=("${_kc_m_entry%%|*}")
+      done
+      _kc_m_labels[0]+=" (default)"
+      _gum_or_die _kc_m_choice $GUM choose \
+        --header "Default model for the first agent" \
+        --selected "${_kc_m_labels[0]}" \
+        "${_kc_m_labels[@]}" || _kc_m_choice="${_kc_m_labels[0]}"
+      KIROCREW_HARNESS_MODEL="$(kirocrew_claude_bedrock_model_id "${_kc_m_choice}")"
     else
       prompt "Default model for the first agent" \
         KIROCREW_HARNESS_MODEL "${_kc_default_model}"
