@@ -894,7 +894,8 @@ STUB
 cat > "${DT}/bin/kirocrew" <<'STUB'
 #!/bin/bash
 echo "kirocrew $*" >> "${DT}/calls"
-if [[ "$*" == "config pending list" && -s "${DT}/held" ]]; then cat "${DT}/held"; fi
+# A held config.json makes Kiro Crew refuse the save.
+[[ ! -s "${DT}/held" ]]
 STUB
 cat > "${DT}/bin/systemctl" <<'STUB'
 #!/bin/bash
@@ -908,18 +909,12 @@ STUB
 printf '#!/bin/bash\n' > "${DT}/bin/sleep"; cp "${DT}/bin/sleep" "${DT}/bin/chown"
 chmod +x "${DT}/bin/"*
 
-# dashcfg_run HELD_TEXT BODY — run the command; exit code in ${DT}/ec.
+# dashcfg_run HELD BODY — run the command; exit code in ${DT}/ec.
 dashcfg_run() {
   : > "${DT}/calls"; printf '%s' "$1" > "${DT}/held"; printf '%s' "$2" > "${DT}/body"
-  printf '{\n  "dashboard": {\n    "url": "%s"\n  }\n}\n' "${DASH_URL}" > "${DT}/crew/config.json"
   ( DT="${DT}" PATH="${DT}/bin:${PATH}" bash "${DT}/cmd.sh" >/dev/null 2>&1; echo $? > "${DT}/ec" ) || true
 }
 dash_has() { grep -qxF -- "$1" "${DT}/calls"; }
-held_text() {
-  printf 'config.json was changed outside Kiro Crew; the saved version stays in effect.\n%s\n' "$1"
-  printf '  Apply:   kirocrew config pending apply config.json abc123\n'
-  printf '  Discard: kirocrew config pending discard config.json abc123\n'
-}
 
 dashcfg_run "" "<!DOCTYPE html>"
 if dash_has "kirocrew config set dashboard.url ${DASH_URL}" && ! grep -q "pending apply" "${DT}/calls" \
@@ -934,28 +929,11 @@ else
   fail "the host check does not send the stack's exact host: $(tr '\n' ';' < "${DT}/calls")"
 fi
 
-dashcfg_run "$(held_text '  added "dashboard"')" "<!DOCTYPE html>"
-if dash_has "kirocrew config pending apply config.json abc123" && dash_has "kirocrew config set dashboard.url ${DASH_URL}"; then
-  pass "older stack: its own held dashboard edit is applied first"
+dashcfg_run "held" "<!DOCTYPE html>"
+if [[ "$(cat "${DT}/ec")" != "0" ]] && ! grep -q "pending apply" "${DT}/calls" && ! grep -q "^systemctl restart" "${DT}/calls"; then
+  pass "a refused save fails the stack; held settings are left for the owner to review"
 else
-  fail "older stack: held dashboard edit not applied: $(tr '\n' ';' < "${DT}/calls")"
-fi
-
-dashcfg_run "$(held_text '  added "dashboard"
-  changed "agent"')" "<!DOCTYPE html>"
-if ! grep -q "pending apply" "${DT}/calls"; then
-  pass "a held edit with any other change is left for the owner to review"
-else
-  fail "applied a held edit that is not only the dashboard section"
-fi
-
-dashcfg_run "$(held_text '  added "dashboard"')" "<!DOCTYPE html>"
-sed -i 's#d111example#d222other#' "${DT}/crew/config.json"
-: > "${DT}/calls"; ( DT="${DT}" PATH="${DT}/bin:${PATH}" bash "${DT}/cmd.sh" >/dev/null 2>&1 ) || true
-if ! grep -q "pending apply" "${DT}/calls"; then
-  pass "a held dashboard edit naming another host is not applied"
-else
-  fail "applied a held dashboard edit for another host"
+  fail "a refused kirocrew config set must fail the command: $(tr '\n' ';' < "${DT}/calls")"
 fi
 
 dashcfg_run "" "Host header not allowed."
