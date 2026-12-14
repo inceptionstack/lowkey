@@ -3165,9 +3165,13 @@ _cfn_print_new_events() {
       *COMPLETE)  mark="${green}✓${nc}" ;;
       *)          mark="${blue}+${nc}" ;;
     esac
-    echo -e "    ${mark} ${logical} ${dim}${rtype} ${status}${nc}"
+    # A failure's reason gets its own red line; any other reason (such as
+    # "Resource creation Initiated") trails the event, dimmed.
     if [[ -n "$reason" && ( "$status" == *FAILED* || "$status" == *ROLLBACK* ) ]]; then
+      echo -e "    ${mark} ${logical} ${dim}${rtype} ${status}${nc}"
       printf '      %b%s%b\n' "$red" "$reason" "$nc"
+    else
+      printf '    %b %s %b%s %s%s%b\n' "$mark" "$logical" "$dim" "$rtype" "$status" "${reason:+ ($reason)}" "$nc"
     fi
   done <<<"$lines"
 }
@@ -3175,7 +3179,6 @@ _cfn_print_new_events() {
 # Run `aws cloudformation deploy --stack-name $1 --region $2 <rest>` and show the
 # stack's events live while the CLI waits. The CLI still owns the wait, its
 # timeout and the verdict: this returns its exit code unchanged.
-CFN_PROGRESS_POLL_SECS="${CFN_PROGRESS_POLL_SECS:-3}"
 cfn_deploy_with_progress() {
   local stack="$1" region="$2"; shift 2
   local state stop poller rc=0
@@ -3188,7 +3191,7 @@ cfn_deploy_with_progress() {
     # Stop when told to, or when the installer itself is gone (Ctrl-C).
     while [[ ! -e "$stop" ]] && kill -0 "$$" 2>/dev/null; do
       _cfn_print_new_events "$stack" "$region" "$state"
-      sleep "$CFN_PROGRESS_POLL_SECS"
+      sleep "${CFN_PROGRESS_POLL_SECS:-3}"
     done
   ) &
   poller=$!

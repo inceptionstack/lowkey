@@ -98,7 +98,7 @@ events "e1|$S|CREATE_IN_PROGRESS|User Initiated" "e2|Vpc|AWS::EC2::VPC|CREATE_IN
 run_deploy
 assert_eq "exit code is the deploy's (0)" "0" "$RC"
 assert_eq "new events print once, in time order" \
-"    + test-stack AWS::CloudFormation::Stack CREATE_IN_PROGRESS
+"    + test-stack AWS::CloudFormation::Stack CREATE_IN_PROGRESS (User Initiated)
     + Vpc AWS::EC2::VPC CREATE_IN_PROGRESS
     ✓ Vpc AWS::EC2::VPC CREATE_COMPLETE
     ✓ test-stack AWS::CloudFormation::Stack CREATE_COMPLETE" "$(event_lines)"
@@ -127,7 +127,7 @@ events "${OLD[@]}" > "$SCEN/poll.1"
 events "${OLD[@]}" "n1|$S|UPDATE_IN_PROGRESS|User Initiated" "n2|Vpc|AWS::EC2::VPC|UPDATE_COMPLETE" > "$SCEN/poll.2"
 run_deploy
 assert_eq "only this update's events print" \
-"    + test-stack AWS::CloudFormation::Stack UPDATE_IN_PROGRESS
+"    + test-stack AWS::CloudFormation::Stack UPDATE_IN_PROGRESS (User Initiated)
     ✓ Vpc AWS::EC2::VPC UPDATE_COMPLETE" "$(event_lines)"
 assert_not_contains "old failure is not replayed" "OLD-REASON" "$OUT"
 
