@@ -3168,8 +3168,7 @@ _cfn_print_new_events() {
     # A failure's reason gets its own red line; any other reason (such as
     # "Resource creation Initiated") trails the event, dimmed.
     if [[ -n "$reason" && ( "$status" == *FAILED* || "$status" == *ROLLBACK* ) ]]; then
-      echo -e "    ${mark} ${logical} ${dim}${rtype} ${status}${nc}"
-      printf '      %b%s%b\n' "$red" "$reason" "$nc"
+      printf '    %b %s %b%s %s%b\n      %b%s%b\n' "$mark" "$logical" "$dim" "$rtype" "$status" "$nc" "$red" "$reason" "$nc"
     else
       printf '    %b %s %b%s %s%s%b\n' "$mark" "$logical" "$dim" "$rtype" "$status" "${reason:+ ($reason)}" "$nc"
     fi
@@ -3184,7 +3183,14 @@ cfn_deploy_with_progress() {
   local state stop poller rc=0
   state=$(mktemp); stop="${state}.stop"
   printf '?' > "$state"
-  _cfn_print_new_events "$stack" "$region" "$state"   # baseline, prints nothing
+  # Baseline, prints nothing. Retried so that a throttled call does not leave
+  # it to the first poll, which would skip the events recorded before it.
+  local _try
+  for _try in 1 2 3; do
+    _cfn_print_new_events "$stack" "$region" "$state"
+    [[ "$(cat "$state")" != "?" ]] && break
+    sleep 1
+  done
 
   (
     trap - ERR EXIT INT TERM; set +e

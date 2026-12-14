@@ -164,8 +164,9 @@ printf '── control characters in a reason ──\n'
 new_scenario 255 2
 printf '%s' "$NOSTACK" > "$SCEN/poll.1"
 jq -n '{StackEvents: [{EventId: "c1", LogicalResourceId: "Fn", ResourceType: "AWS::Lambda::Function",
-  ResourceStatus: "CREATE_FAILED", ResourceStatusReason: "line one\nline two\u001b[2Jtail"}]}' > "$SCEN/poll.2"
+  ResourceStatus: "CREATE_FAILED", ResourceStatusReason: "line one\nline two\u001b[2Jtail \\033[2J \\n"}]}' > "$SCEN/poll.2"
 run_deploy
+assert_contains "escape text in a reason prints as text" 'tail \033[2J \n' "$OUT"
 assert_contains "reason is flattened to one line" "line one line two [2Jtail" "$OUT"
 assert_not_contains "no escape code from a reason reaches the screen" $'\033' "$OUT"
 
