@@ -1556,6 +1556,22 @@ Resources:
 
   # --------------------------------------------------------------------------
   # KiroCrew: Post-deploy dashboard.url configuration via SSM RunCommand
+  #
+  # dashboard.url is this stack's own CloudFront host: the one extra host the
+  # dashboard accepts. The Lambda's command (kept short: inline code is capped
+  # at 4096 characters) does three things on the instance:
+  #   1. Sets it with `kirocrew config set`. Kiro Crew holds a config.json
+  #      edited by hand for review: not in effect, even after a restart, and
+  #      the dashboard then answers "Host header not allowed.".
+  #   2. First applies such a held edit when it is this stack's own, left by a
+  #      template from before this fix: the only held change is the added
+  #      dashboard section and the file holds this URL. A held file blocks
+  #      `config set`.
+  #      shortcut: reads the `config pending list` text; switch to a
+  #      machine-readable form when Kiro Crew offers one.
+  #   3. Restarts the gateway and asks it, with the link's Host, whether it
+  #      accepts that host. A refusal fails the stack, so the installer never
+  #      prints a link that cannot work.
   # --------------------------------------------------------------------------
   KiroCrewDashboardConfigRole:
     Type: AWS::IAM::Role
@@ -1628,28 +1644,35 @@ Resources:
                   return
 
               ssm = boto3.client('ssm', region_name=region)
-              # Patch config.json with dashboard.url and restart gateway
               command = f"""#!/bin/bash
           set -e
-          CONFIG_FILE="/home/ec2-user/.kiro/crew/config.json"
-          mkdir -p "$(dirname "$CONFIG_FILE")"
-          if [ -f "$CONFIG_FILE" ]; then
-            # Merge dashboard.url into existing config
-            python3 -c "
-          import json, sys
-          cfg = json.load(open('$CONFIG_FILE'))
-          cfg.setdefault('dashboard', {{}})['url'] = '{dashboard_url}'
-          json.dump(cfg, open('$CONFIG_FILE', 'w'), indent=2)
-          print('Updated dashboard.url in config.json')
-          "
+          U='{dashboard_url}'
+          C=/home/ec2-user/.kiro/crew/config.json
+          kc() {{ sudo -u ec2-user bash -lc "$1"; }}
+          if kc 'command -v kirocrew' >/dev/null 2>&1; then
+            H="$(kc 'kirocrew config pending list' 2>/dev/null | sed -n '/^config\\.json was changed/,/Discard:/p' || true)"
+            S="$(echo "$H" | sed -nE 's/.*pending apply config\\.json ([0-9a-f]+)$/\\1/p')"
+            D="$(echo "$H" | grep -E '^ +(added|changed|removed) ' | tr -s ' ' || true)"
+            if [ -n "$S" ] && [ "$D" = ' added "dashboard"' ] && grep -q "\\"url\\": \\"$U\\"" "$C"; then
+              kc "kirocrew config pending apply config.json $S"
+            fi
+            kc "kirocrew config set dashboard.url '$U'"
           else
-            echo '{{"dashboard": {{"url": "{dashboard_url}"}}}}' > "$CONFIG_FILE"
-            chown ec2-user:ec2-user "$CONFIG_FILE"
+            mkdir -p "$(dirname "$C")"
+            echo '{{"dashboard": {{"url": "{dashboard_url}"}}}}' > "$C"
+            chown ec2-user:ec2-user "$C"
           fi
-          # Restart gateway to pick up new config
-          if systemctl is-active --quiet kirocrew-gateway 2>/dev/null; then
+          if systemctl is-active --quiet kirocrew-gateway; then
             systemctl restart kirocrew-gateway
-            echo 'Restarted kirocrew-gateway'
+            for _ in $(seq 30); do
+              B="$(curl -s -m 5 -H "Host: ${{U#https://}}" 127.0.0.1:5476/ || true)"
+              [ -n "$B" ] && break
+              sleep 2
+            done
+            if [ "$B" = 'Host header not allowed.' ]; then
+              echo 'dashboard refuses its own host; see: kirocrew config pending list' >&2
+              exit 1
+            fi
           fi
           """
               try:
@@ -1694,6 +1717,9 @@ Resources:
       InstanceId: !Ref Instance
       DashboardUrl: !Sub 'https://${KiroCrewDistribution.DomainName}'
       Region: !Ref 'AWS::Region'
+      # Bump to run the command again on a stack update (2: repairs a stack
+      # whose dashboard.url was left held by the older command).
+      Revision: '2'
 
   # --------------------------------------------------------------------------
   # WebUI Authentication (Cognito) — created only for KiroCrew with auth enabled
