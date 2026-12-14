@@ -786,8 +786,11 @@ offer_state_cleanup() {
   confirm "Delete these state/template resources too?" || return
 
   for b in "${buckets[@]}"; do
-    aws s3 rb "s3://${b}" --force --region "$SCAN_REGION" 2>/dev/null || warn "Could not delete ${b}"
-    ok "Deleted bucket: ${b}"
+    if aws s3 rb "s3://${b}" --force --region "$SCAN_REGION" 2>/dev/null; then
+      ok "Deleted bucket: ${b}"
+    else
+      warn "Could not delete ${b}"
+    fi
   done
 }
 
