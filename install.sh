@@ -2567,10 +2567,8 @@ deploy_edge_stack() {
 
   local edge_stack_name="${ENV_NAME}-edge-stack"
   step "Deploy WebUI Lambda@Edge companion stack"
-  if ! aws cloudformation deploy \
+  if ! cfn_deploy_with_progress "$edge_stack_name" us-east-1 \
     --template-file "${CLONE_DIR}/deploy/cloudformation/edge-stack.yaml" \
-    --stack-name "$edge_stack_name" \
-    --region us-east-1 \
     --capabilities CAPABILITY_NAMED_IAM \
     --parameter-overrides \
       "EnvironmentName=${ENV_NAME}" "PackName=${PACK_NAME}" \
@@ -3109,12 +3107,10 @@ deploy_cfn_stack() {
   # aws cloudformation deploy is idempotent: it creates a missing stack and
   # updates an existing one. --no-fail-on-empty-changeset makes reruns safe.
   # shellcheck disable=SC2046
-  aws cloudformation deploy \
-    --stack-name "$STACK_NAME" \
+  cfn_deploy_with_progress "$STACK_NAME" "$DEPLOY_REGION" \
     --template-file "$template" \
     --s3-bucket "$bucket" \
     --s3-prefix lowkey/deploy \
-    --region "$DEPLOY_REGION" \
     --capabilities $capabilities \
     --parameter-overrides $(format_cfn_deploy_params) \
     --no-fail-on-empty-changeset \
@@ -3128,68 +3124,81 @@ deploy_cfn_stack() {
     --query 'Stacks[0].Outputs[?OutputKey==`PublicIp`].OutputValue' --output text)
 }
 
-wait_for_cfn_stack() {
-  local start_time=$SECONDS
-  local seen_events=""
-  local max_wait=1800  # 30 minutes
+# Print the stack's events that are newer than the one named in $3 (a state
+# file), oldest first, each once. State "?" means "baseline not known yet":
+# the newest event is adopted without printing, so an update never replays
+# events of earlier stack operations. An empty state prints everything (new stack).
+# A failed poll (throttling, network) prints nothing and is retried by the caller.
+_cfn_print_new_events() {
+  local stack="$1" region="$2" state_file="$3" last json newest lines
+  last=$(cat "$state_file" 2>/dev/null) || return 0
+  if ! json=$(command aws --no-cli-pager cloudformation describe-stack-events \
+      --stack-name "$stack" --region "$region" --max-items 100 --output json \
+      --cli-connect-timeout 5 --cli-read-timeout 10 2>&1); then
+    # No stack yet: everything it will ever record belongs to this deploy.
+    [[ "$last" == "?" && "$json" == *"does not exist"* ]] && : > "$state_file"
+    return 0
+  fi
+  newest=$(jq -r '.StackEvents[0].EventId // empty' <<<"$json" 2>/dev/null) || return 0
+  [[ -n "$newest" && "$newest" != "$last" ]] || return 0
+  printf '%s' "$newest" > "$state_file"
+  [[ "$last" == "?" ]] && return 0
 
-  while true; do
-    local elapsed=$(( SECONDS - start_time ))
-    if [[ $elapsed -ge $max_wait ]]; then
-      warn "Timed out after 30 minutes. Check the CloudFormation console for status."
-      break
-    fi
+  # shortcut: only the newest 100 events are read per poll; raise --max-items
+  # if a template ever records more than 100 events between two polls.
+  lines=$(jq -r --arg last "$last" '
+    .StackEvents as $e
+    | ($e | map(.EventId) | index($last)) as $i
+    | (if $i == null then $e else $e[:$i] end) | reverse | .[]
+    | [.LogicalResourceId, .ResourceType, .ResourceStatus, (.ResourceStatusReason // "")]
+    | map(gsub("[[:cntrl:]]+"; " ")) | join("\u001f")' <<<"$json" 2>/dev/null) || return 0
 
-    # Fetch recent stack events (newest first), show unseen ones
-    local events_json
-    events_json=$(aws cloudformation describe-stack-events \
-      --stack-name "$STACK_NAME" --region "$DEPLOY_REGION" \
-      --query 'StackEvents[0:20].[EventId,LogicalResourceId,ResourceStatus,ResourceStatusReason]' \
-      --output json 2>/dev/null) || true
-
-    if [[ -n "$events_json" ]]; then
-      # Process events in reverse (oldest first) so they appear chronologically
-      local count
-      count=$(echo "$events_json" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
-      for (( i=count-1; i>=0; i-- )); do
-        local event_id resource status reason
-        event_id=$(echo "$events_json" | python3 -c "import sys,json; e=json.load(sys.stdin)[$i]; print(e[0])" 2>/dev/null)
-        [[ -z "$event_id" ]] && continue
-        # Skip already-seen events
-        if [[ "$seen_events" == *"$event_id"* ]]; then continue; fi
-        seen_events+=" $event_id"
-
-        resource=$(echo "$events_json" | python3 -c "import sys,json; e=json.load(sys.stdin)[$i]; print(e[1])" 2>/dev/null)
-        status=$(echo "$events_json" | python3 -c "import sys,json; e=json.load(sys.stdin)[$i]; print(e[2])" 2>/dev/null)
-        reason=$(echo "$events_json" | python3 -c "import sys,json; e=json.load(sys.stdin)[$i]; print(e[3] or '')" 2>/dev/null)
-
-        case "$status" in
-          *COMPLETE)      echo -e "  ${GREEN}✓${NC} ${resource} ${DIM}${status}${NC}" ;;
-          *IN_PROGRESS)   echo -e "  ${BLUE}+${NC} ${resource} ${DIM}${status}${NC}" ;;
-          *FAILED*|*ROLLBACK*)
-            echo -e "  ${RED}✗${NC} ${resource} ${status}"
-            [[ -n "$reason" ]] && echo -e "    ${RED}${reason}${NC}"
-            ;;
-        esac
-      done
-    fi
-
-    # Check overall stack status
-    local stack_status rc=0
-    stack_status=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$DEPLOY_REGION" \
-      --query 'Stacks[0].StackStatus' --output text 2>&1) || rc=$?
-    if [[ $rc -ne 0 ]]; then
-      echo ""; fail "Stack no longer exists or is inaccessible: $stack_status"
-    fi
-
-    local elapsed_str; elapsed_str=$(elapsed_fmt $elapsed)
-    case "$stack_status" in
-      CREATE_COMPLETE)     echo ""; ok "Stack created! ${DIM}(${elapsed_str})${NC}"; break ;;
-      *FAILED*|*ROLLBACK_COMPLETE) echo ""; fail "Stack failed: $stack_status" ;;
+  # Plain lines when stdout is not a terminal (pipe, CI, log file).
+  local red="" green="" yellow="" blue="" dim="" nc=""
+  if [[ -t 1 ]]; then red=$RED; green=$GREEN; yellow=$YELLOW; blue=$BLUE; dim=$DIM; nc=$NC; fi
+  local logical rtype status reason mark
+  while IFS=$'\x1f' read -r logical rtype status reason; do
+    [[ -n "$logical" ]] || continue
+    case "$status" in
+      *FAILED*)   mark="${red}✗${nc}" ;;
+      *ROLLBACK*) mark="${yellow}⚠${nc}" ;;
+      *COMPLETE)  mark="${green}✓${nc}" ;;
+      *)          mark="${blue}+${nc}" ;;
     esac
+    echo -e "    ${mark} ${logical} ${dim}${rtype} ${status}${nc}"
+    if [[ -n "$reason" && ( "$status" == *FAILED* || "$status" == *ROLLBACK* ) ]]; then
+      printf '      %b%s%b\n' "$red" "$reason" "$nc"
+    fi
+  done <<<"$lines"
+}
 
-    sleep 10
-  done
+# Run `aws cloudformation deploy --stack-name $1 --region $2 <rest>` and show the
+# stack's events live while the CLI waits. The CLI still owns the wait, its
+# timeout and the verdict: this returns its exit code unchanged.
+CFN_PROGRESS_POLL_SECS="${CFN_PROGRESS_POLL_SECS:-3}"
+cfn_deploy_with_progress() {
+  local stack="$1" region="$2"; shift 2
+  local state stop poller rc=0
+  state=$(mktemp); stop="${state}.stop"
+  printf '?' > "$state"
+  _cfn_print_new_events "$stack" "$region" "$state"   # baseline, prints nothing
+
+  (
+    trap - ERR EXIT INT TERM; set +e
+    # Stop when told to, or when the installer itself is gone (Ctrl-C).
+    while [[ ! -e "$stop" ]] && kill -0 "$$" 2>/dev/null; do
+      _cfn_print_new_events "$stack" "$region" "$state"
+      sleep "$CFN_PROGRESS_POLL_SECS"
+    done
+  ) &
+  poller=$!
+
+  aws cloudformation deploy --stack-name "$stack" --region "$region" "$@" || rc=$?
+
+  : > "$stop"; wait "$poller" 2>/dev/null || true
+  _cfn_print_new_events "$stack" "$region" "$state"   # events since the last poll
+  rm -f "$state" "$stop"
+  return "$rc"
 }
 
 PACK_NAME="openclaw"  # Default pack; overridden by collect_config
