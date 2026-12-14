@@ -57,6 +57,7 @@ provides:
   commands:
     - kiro-cli
     - kirocrew
+    - gh
   services:
     - kirocrew-gateway
 

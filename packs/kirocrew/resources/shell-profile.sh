@@ -28,6 +28,7 @@ PACK_BANNER_COMMANDS='
   kirocrew token --ttl 2h          → Generate dashboard login token
   kiro-cli                         → Kiro CLI (single agent, direct)
   kiro-cli --no-interactive "p"    → One-shot headless
+  gh auth login                    → Sign in the GitHub CLI (installed, not signed in)
 '
 
 # Interactive-shell helper: source ~/.kiro/env for KIRO_API_KEY if present.
