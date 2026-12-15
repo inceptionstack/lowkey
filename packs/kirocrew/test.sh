@@ -1360,6 +1360,91 @@ rm -rf "${RT}"
 # 'npx skills add' writes ./.agents, ./.claude and skills-lock.json into its
 # working directory. Packs start in "/" under cloud-init and SSM, so the step
 # must give it a directory of its own and copy the skills to the target.
+# ── Tool links in ~/.local/bin (pack_link_tool, common.sh) ───────────────────
+# ~/.local/bin is first on PATH in the pack. On a second run `command -v node`
+# is the link the first run made, and linking it again pointed it at itself.
+header "tool links: first run, re-run, self-link, tool missing"
+LT="$(mktemp -d)"
+mkdir -p "${LT}/real" "${LT}/link"
+printf '#!/bin/sh\necho v26.0.0\n' > "${LT}/real/node"; chmod +x "${LT}/real/node"
+# link_unit PATH — run pack_link_tool node ${LT}/link with that PATH; prints its exit code.
+link_unit() {
+  PATH="$1" /bin/bash -c 'set -uo pipefail; source "$1"; pack_link_tool node "$2"; echo "rc=$?"' _ "${COMMON_SH}" "${LT}/link" 2>&1
+}
+link_ok() { [[ "$(readlink "${LT}/link/node")" == "${LT}/real/node" && "$("${LT}/link/node" 2>&1)" == "v26.0.0" ]]; }
+LPATH="${LT}/link:${LT}/real:/usr/bin:/bin"
+
+if [[ "$(link_unit "${LPATH}")" == "rc=0" ]] && link_ok; then
+  pass "first run: the link points at the real node and runs"
+else
+  fail "first run did not link node: $(ls -la "${LT}/link" | tr '\n' ' ')"
+fi
+if [[ "$(link_unit "${LPATH}")" == "rc=0" && "$(link_unit "${LPATH}")" == "rc=0" ]] && link_ok; then
+  pass "second and third run, link already there and first on PATH: still points at the real node"
+else
+  fail "re-run broke the link: node -> $(readlink "${LT}/link/node")"
+fi
+ln -sfn "${LT}/link/node" "${LT}/link/node"
+if [[ "$(link_unit "${LPATH}")" == "rc=0" ]] && link_ok; then
+  pass "link points at itself (left by an earlier broken re-run): repaired"
+else
+  fail "self-link was not repaired: node -> $(readlink "${LT}/link/node")"
+fi
+ln -sfn "${LT}/gone/node" "${LT}/link/node"
+if [[ "$(link_unit "${LPATH}")" == "rc=0" ]] && link_ok; then
+  pass "dangling link: repaired"
+else
+  fail "dangling link was not repaired: node -> $(readlink "${LT}/link/node")"
+fi
+if [[ "$(link_unit "${LT}/link:/usr/bin:/bin")" == "rc=0" ]] && link_ok; then
+  pass "node only reachable through the link: the working link is kept"
+else
+  fail "a working link was dropped: $(ls -la "${LT}/link" | tr '\n' ' ')"
+fi
+ln -sfn "${LT}/link/node" "${LT}/link/node"
+if [[ "$(link_unit "${LT}/link:/usr/bin:/bin")" == "rc=1" && ! -L "${LT}/link/node" && ! -e "${LT}/link/node" ]]; then
+  pass "node missing: exit 1, and a self-link is removed, not left to break PATH"
+else
+  fail "missing node was not handled: $(ls -la "${LT}/link" | tr '\n' ' ')"
+fi
+if [[ "$(link_unit "${LT}/link:/usr/bin:/bin")" == "rc=1" && ! -e "${LT}/link/node" ]]; then
+  pass "node missing, no link: exit 1, nothing made"
+else
+  fail "missing node made something: $(ls -la "${LT}/link" | tr '\n' ' ')"
+fi
+printf '#!/bin/sh\necho own\n' > "${LT}/link/node"; chmod +x "${LT}/link/node"
+if [[ "$(link_unit "${LPATH}")" == "rc=0" && ! -L "${LT}/link/node" && "$("${LT}/link/node")" == "own" ]]; then
+  pass "a real file at the link's place is left alone"
+else
+  fail "a real file was replaced by a link"
+fi
+rm -rf "${LT}"
+
+if ! grep -nE 'ln -s[a-z]* .*command -v|ln -s[a-z]* "\$\{_(node|pw)_bin\}"' "${INSTALL}" "${PACK_DIR}/harness.sh" \
+   && grep -q 'pack_link_tool node "${_PW_LINK_DIR}"' "${INSTALL}" \
+   && grep -q 'pack_link_tool playwright-cli "${_PW_LINK_DIR}"' "${INSTALL}" \
+   && grep -q 'pack_link_tool "${name}" "${HOME}/.local/bin"' "${PACK_DIR}/harness.sh"; then
+  pass "install.sh and harness.sh make their ~/.local/bin links through pack_link_tool only"
+else
+  fail "a ~/.local/bin link is still made from a plain 'command -v'"
+fi
+# The early repair, run as the pack runs it: a self-link and a dangling link go,
+# a working link stays.
+EARLY="$(sed -n '/^for _broken_link in/,/^done$/p' "${INSTALL}")"
+ET="$(mktemp -d)"; mkdir -p "${ET}/.local/bin"
+ln -s "${ET}/.local/bin/node" "${ET}/.local/bin/node"
+ln -s "${ET}/gone" "${ET}/.local/bin/playwright-cli"
+ln -s /bin/sh "${ET}/.local/bin/sh"
+early_out="$(HOME="${ET}" /bin/bash -c 'set -euo pipefail; warn() { echo "warn: $1"; }; eval "$1"' _ "${EARLY}" 2>&1)" || early_out="failed: ${early_out}"
+if [[ -n "${EARLY}" && ! -L "${ET}/.local/bin/node" && ! -L "${ET}/.local/bin/playwright-cli" && -L "${ET}/.local/bin/sh" ]] \
+   && [[ "$(grep -c '^warn: Removed broken link' <<< "${early_out}")" == "2" ]] \
+   && [[ "$(grep -n '^for _broken_link in' "${INSTALL}" | cut -d: -f1)" -lt "$(grep -n '^  kiro_cli_install' "${INSTALL}" | head -1 | cut -d: -f1)" ]]; then
+  pass "a broken node or playwright-cli link is removed before the first step that needs node"
+else
+  fail "the early repair of ~/.local/bin/node is missing, wrong or too late: ${early_out}"
+fi
+rm -rf "${ET}"
+
 header "skills step: working directory, user, re-run, HOME unset, failing npx"
 ST="$(mktemp -d)"
 # skills_unit NPX GIT TARGET [env args...] — run the step from ${ST}/start with
