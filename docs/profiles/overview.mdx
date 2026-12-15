@@ -15,7 +15,7 @@ Every Lowkey install picks exactly one **profile**. The profile determines:
 | | **builder** | **account_assistant** | **personal_assistant** |
 |---|---|---|---|
 | IAM | AdministratorAccess | ReadOnlyAccess + targeted writes | Bedrock only |
-| Instance (simple) | `t4g.xlarge` | `t4g.medium` | `t4g.medium` |
+| Instance (simple) | `t4g.xlarge` (choose up to `m7g.16xlarge`) | `t4g.medium` | `t4g.medium` |
 | Security Hub | ✅ on | ✅ on | ❌ off |
 | GuardDuty | ✅ on | ✅ on | ❌ off |
 | Inspector | ✅ on | ✅ on | ❌ off |
@@ -48,4 +48,4 @@ If you pick an incompatible combination, the installer refuses the install and s
 
 ## Overriding defaults
 
-Advanced mode lets you pick any instance type, toggle any security service, supply your own VPC/subnet, etc. See [install.sh CLI reference](/reference/cli) for the full flag list.
+Advanced mode lets you pick the instance type (builder: up to `m7g.16xlarge`; the assistants: up to `t4g.xlarge`), toggle any security service, supply your own VPC/subnet, etc. See [install.sh CLI reference](/reference/cli) for the full flag list.

@@ -16,7 +16,7 @@ The builder profile is for agents that need to *create* AWS resources: VPCs, Lam
 | Setting | Value |
 |---|---|
 | IAM policy | `arn:aws:iam::aws:policy/AdministratorAccess` |
-| Instance type | `t4g.xlarge` (4 vCPU, 16 GiB, arm64) |
+| Instance type | `t4g.xlarge` (4 vCPU, 16 GiB, arm64) — or [choose a bigger one](#instance-sizes) |
 | Root volume | 40 GB |
 | Data volume | 80 GB (OpenClaw) / 0 GB (stateless packs) |
 | Security Hub | ✅ enabled |
@@ -25,6 +25,36 @@ The builder profile is for agents that need to *create* AWS resources: VPCs, Lam
 | Access Analyzer | ✅ enabled |
 | Config recorder | ✅ enabled |
 | SSH access | disabled (SSM only) |
+
+## Instance sizes
+
+Builder is the only profile that can go big. The installer shows this list, with the monthly cost of each size, before you choose (in simple and advanced mode). The default stays `t4g.xlarge`.
+
+| Instance type | vCPU | Memory | Est. cost | Good for |
+|---|---|---|---|---|
+| `t4g.medium` | 2 | 4 GiB | ~$25/mo | light use |
+| `t4g.large` | 2 | 8 GiB | ~$49/mo | regular use |
+| `t4g.xlarge` | 4 | 16 GiB | ~$98/mo | recommended (default) |
+| `t4g.2xlarge` | 8 | 32 GiB | ~$196/mo | heavier builds |
+| `m7g.2xlarge` | 8 | 32 GiB | ~$238/mo | no burst limits |
+| `m7g.4xlarge` | 16 | 64 GiB | ~$477/mo | a few agents at once |
+| `m7g.8xlarge` | 32 | 128 GiB | ~$953/mo | many agents |
+| `m7g.12xlarge` | 48 | 192 GiB | ~$1,430/mo | a big agent team |
+| `m7g.16xlarge` | 64 | 256 GiB | ~$1,906/mo | monster: lots of agents |
+
+- Prices are us-east-1 on-demand estimates for running 24/7, compute only. Stop the instance when you do not need it and you stop paying for compute.
+- All sizes are arm64 Graviton. `t4g` is burstable; `m7g` gives full CPU all the time, which is what you want for several agents working at once.
+- Any size above about $300 a month asks for one explicit yes that names the monthly cost.
+- Before deploying, the installer checks that the size is offered in your region and that your account's on-demand vCPU quota ("Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances") covers it. New accounts often allow fewer than 64 vCPUs: request an increase in Service Quotas first.
+- A pack that needs a bigger machine than you asked for still gets its minimum.
+
+Non-interactive: pass `--instance-type`. With `-y` the flag is the consent, so there is no cost prompt (the cost is still printed).
+
+```bash
+curl -sfL install.lowkey.run | bash -s -- -y \
+  --pack openclaw --profile builder \
+  --instance-type m7g.4xlarge
+```
 
 ## Install examples
 

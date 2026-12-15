@@ -13,7 +13,9 @@ Simple mode (`--simple`, or the default when you pass `-y`) asks you for only tw
 | `account_assistant` | `t4g.medium` (2 vCPU, 4 GiB) |
 | `personal_assistant` | `t4g.medium` |
 
-All instances are arm64 Graviton by default.
+All instances are arm64 Graviton.
+
+With the `builder` profile, an interactive simple install also lets you choose a bigger machine, up to `m7g.16xlarge` (64 vCPU, 256 GiB), and shows the monthly cost of each before you choose. See [builder instance sizes](/profiles/builder#instance-sizes). With `-y` there is no prompt: you get the default above unless you pass `--instance-type <type>`. A pack that needs more than the profile default (for example `openclaw` needs `t4g.xlarge`) is bumped to its minimum.
 
 ## Security services
 
