@@ -1356,6 +1356,139 @@ else
 fi
 rm -rf "${RT}"
 
+# ── AWS Agent Toolkit skills step (install_aws_toolkit_skills, common.sh) ────
+# 'npx skills add' writes ./.agents, ./.claude and skills-lock.json into its
+# working directory. Packs start in "/" under cloud-init and SSM, so the step
+# must give it a directory of its own and copy the skills to the target.
+header "skills step: working directory, user, re-run, HOME unset, failing npx"
+ST="$(mktemp -d)"
+# skills_unit NPX GIT TARGET [env args...] — run the step from ${ST}/start with
+# npx and git stubbed. NPX: ok | fail | none. GIT: ok | fail.
+# The npx stub records its working directory, user, HOME and arguments.
+skills_unit() {
+  local npx_mode="$1" git_mode="$2" target="$3"; shift 3
+  rm -rf "${ST}/bin" "${ST}/npx.ran" "${ST}/git.ran" "${ST}/out" "${ST}/start"
+  mkdir -p "${ST}/bin" "${ST}/start"
+  if [[ "${npx_mode}" != "none" ]]; then
+    cat > "${ST}/bin/npx" <<NPX
+#!/usr/bin/env bash
+{ echo "cwd=\$(pwd)"; echo "user=\$(id -un)"; echo "home=\${HOME:-}"; echo "args=\$*"; } > "${ST}/npx.ran"
+echo "npm warn exec The following package was not found and will be installed: skills"
+if [[ "${npx_mode}" == "fail" ]]; then
+  for i in \$(seq 1 3000); do echo "EACCES: permission denied, mkdir '/.agents'" >&2; done
+  exit 243
+fi
+mkdir -p .agents/skills/alpha .agents/skills/beta/references .claude/skills
+echo "alpha from npx" > .agents/skills/alpha/SKILL.md
+echo "beta from npx"  > .agents/skills/beta/SKILL.md
+echo "ref" > .agents/skills/beta/references/notes.md
+ln -s ../../.agents/skills/alpha .claude/skills/alpha
+echo '{}' > skills-lock.json
+NPX
+    chmod +x "${ST}/bin/npx"
+  fi
+  cat > "${ST}/bin/git" <<GIT
+#!/usr/bin/env bash
+echo "git \$*" >> "${ST}/git.ran"
+[[ "${git_mode}" == "ok" ]] || exit 128
+if [[ "\$1" == "clone" ]]; then
+  dest="\${@: -1}"
+  mkdir -p "\${dest}/skills/core-skills/alpha" "\${dest}/skills/specialized-skills/data/gamma"
+  echo "alpha from git" > "\${dest}/skills/core-skills/alpha/SKILL.md"
+  echo "gamma from git" > "\${dest}/skills/specialized-skills/data/gamma/SKILL.md"
+fi
+GIT
+  chmod +x "${ST}/bin/git"
+  (cd "${ST}/start" && env "$@" PATH="${ST}/bin:/usr/bin:/bin" bash -c \
+    'set -euo pipefail; source "$1"; install_aws_toolkit_skills "$2"' _ "${COMMON_SH}" "${target}") > "${ST}/out" 2>&1
+}
+skills_out() { { cat "${ST}/out" "${ST}/npx.ran" "${ST}/git.ran" 2>/dev/null || true; } | head -12 | tr '\n' ';'; }
+ran() { sed -n "s/^$1=//p" "${ST}/npx.ran" 2>/dev/null; }
+
+T1="${ST}/home/.kiro/skills"
+if skills_unit ok ok "${T1}" HOME="${ST}/home" \
+   && [[ "$(cat "${T1}/alpha/SKILL.md")" == "alpha from npx" && -f "${T1}/beta/references/notes.md" ]]; then
+  pass "skills land in <target>/<skill-name>/SKILL.md"
+else
+  fail "skills did not land in the target: $(skills_out)"
+fi
+if [[ "$(ran cwd)" == "${T1}".staging.* && "$(ran cwd)" != "${ST}/start" ]]; then
+  pass "npx runs in a staging directory beside the target, not in the caller's directory"
+else
+  fail "npx ran in the wrong directory: $(ran cwd)"
+fi
+if [[ -z "$(ls -A "${ST}/start")" ]] && ! compgen -G "${T1}.staging.*" > /dev/null \
+   && [[ ! -e "${T1}/.agents" && ! -e "${T1}/skills-lock.json" ]]; then
+  pass "nothing is left in the caller's directory, and the staging directory is removed"
+else
+  fail "the step left files behind: start=[$(ls -A "${ST}/start" | tr '\n' ' ')] $(ls -d "${T1}".staging.* 2>/dev/null)"
+fi
+if [[ "$(ran user)" == "$(id -un)" ]] && ! sed -n '/^install_aws_toolkit_skills()/,/^}/p' "${COMMON_SH}" | grep -q 'sudo'; then
+  pass "npx runs as the pack's own user, without sudo"
+else
+  fail "npx ran as $(ran user), or the step uses sudo"
+fi
+if [[ "$(ran args)" == "--yes skills add aws/agent-toolkit-for-aws/skills --yes" ]] && [[ ! -e "${ST}/git.ran" ]]; then
+  pass "same source as before (aws/agent-toolkit-for-aws/skills); no git clone when npx works"
+else
+  fail "npx arguments changed, or git ran as well: $(skills_out)"
+fi
+
+# Target already there: an old copy of a toolkit skill, the user's own skill,
+# and the folder tree earlier versions of this step left behind.
+mkdir -p "${T1}/mine" "${T1}/core-skills/alpha"
+echo "stale" > "${T1}/alpha/old-file.md"; echo "mine" > "${T1}/mine/SKILL.md"
+echo "nested" > "${T1}/core-skills/alpha/SKILL.md"
+if skills_unit ok ok "${T1}" HOME="${ST}/home" && skills_unit ok ok "${T1}" HOME="${ST}/home" \
+   && [[ "$(cat "${T1}/alpha/SKILL.md")" == "alpha from npx" && ! -e "${T1}/alpha/old-file.md" ]] \
+   && [[ "$(cat "${T1}/mine/SKILL.md")" == "mine" && ! -e "${T1}/core-skills" ]]; then
+  pass "target already exists: toolkit skills replaced, other skills kept, old nested tree removed"
+else
+  fail "re-run over an existing target went wrong: $(ls -R "${T1}" | head -20 | tr '\n' ' ') $(skills_out)"
+fi
+
+# HOME unset, as cloud-init can leave it. npm and git need a HOME.
+if skills_unit ok ok "${ST}/nohome/skills" -u HOME && [[ -f "${ST}/nohome/skills/alpha/SKILL.md" ]] \
+   && [[ -n "$(ran home)" && "$(ran home)" == "$(getent passwd "$(id -u)" | cut -d: -f6)" ]]; then
+  pass "HOME unset: npx gets the user's home from the passwd entry, skills still land in the target"
+else
+  fail "HOME unset was not handled: home=[$(ran home)] $(skills_out)"
+fi
+if skills_unit ok ok ".kiro/skills" -u HOME && [[ ! -e "${ST}/npx.ran" && -z "$(ls -A "${ST}/start")" ]] \
+   && [[ "$(grep -c 'skipping' "${ST}/out")" == "1" ]]; then
+  pass "a target that is not an absolute path (HOME was empty in the caller): one warning, nothing written, exit 0"
+else
+  fail "relative target was not refused cleanly: $(skills_out)"
+fi
+
+# npx fails with thousands of lines: one warning, then the git clone fallback.
+T2="${ST}/home2/skills"
+if skills_unit fail ok "${T2}" HOME="${ST}/home2" \
+   && [[ "$(grep -c 'npx skills add failed (exit 243' "${ST}/out")" == "1" ]] \
+   && [[ "$(grep -c 'EACCES' "${ST}/out")" -le 1 && "$(wc -l < "${ST}/out")" -lt 10 ]]; then
+  pass "failing npx: reported once with its exit code and last line, not thousands of lines"
+else
+  fail "failing npx was not reported once: $(wc -l < "${ST}/out") lines; $(skills_out)"
+fi
+if [[ "$(cat "${T2}/alpha/SKILL.md" 2>/dev/null)" == "alpha from git" && -f "${T2}/gamma/SKILL.md" && ! -e "${T2}/core-skills" ]]; then
+  pass "git clone fallback lands skills in the same flat layout"
+else
+  fail "fallback layout is wrong: $(ls -R "${T2}" 2>/dev/null | head -12 | tr '\n' ' ')"
+fi
+if skills_unit none ok "${ST}/home3/skills" HOME="${ST}/home3" && [[ -f "${ST}/home3/skills/gamma/SKILL.md" ]]; then
+  pass "no npx on the box: git clone fallback, exit 0"
+else
+  fail "missing npx broke the step: $(skills_out)"
+fi
+if skills_unit fail fail "${ST}/home4/skills" HOME="${ST}/home4" \
+   && [[ "$(grep -c 'git clone failed' "${ST}/out")" == "1" && -z "$(ls -A "${ST}/home4/skills")" ]] \
+   && ! compgen -G "${ST}/home4/skills.staging.*" > /dev/null; then
+  pass "npx and git both fail: two warnings, empty target, exit 0 (the pack goes on)"
+else
+  fail "double failure was not handled: $(skills_out)"
+fi
+rm -rf "${ST}"
+
 header "registry consistency"
 
 if grep -q "^  kirocrew:" "${REPO_DIR}/packs/registry.yaml" 2>/dev/null; then
