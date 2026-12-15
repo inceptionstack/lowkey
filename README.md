@@ -69,6 +69,7 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 | `--kirocrew-harness <name>` | `kirocrew` pack only. Code harness new chats start on: `kiro-cli` (default), `claude-code`, `codex-cli` |
 | `--kirocrew-harness-access <type>` | Model access for `claude-code` / `codex-cli`: `bedrock` (default, instance role, no stored key) or `login` (sign in on the instance) |
 | `--kirocrew-harness-model <id>` | Default model of the first agent (a per-harness default is used when omitted). Claude Code on Bedrock defaults to `us.anthropic.claude-sonnet-5-5`; the wizard offers Sonnet 5.5, Opus 5.5 and Fable 5.2 |
+| `--security-services <on\|off>` | `builder` and `account_assistant` turn on five account-wide AWS security services (Security Hub, GuardDuty, Inspector, IAM Access Analyzer, AWS Config recorder; about $13 per month for a small account). `off` leaves all of them as they are. Default: the wizard asks; `-y` keeps them on and prints the warning |
 
 **Permission profiles:**
 
@@ -480,7 +481,7 @@ Full details, wire-level schema, and source references: **[Telemetry & Privacy](
 | EC2 m7g.16xlarge (24/7), 64 vCPU / 256GB, the monster for many agents (builder only) | \~$1,906               |
 | EBS volumes (40GB + 80GB) | \~$10                  |
 | Bedrock (moderate use, sonnet 4.6) (recommended: opus 4.6 for main tasks, sonnet 4.6 for subagents) assuming you're building every day. | $300–$2000 (or much more if you're very active on opus 4.6)             |
-| Security services | \~$5 (individually toggleable) |
+| Security services (account-wide, optional: the installer asks first; `--security-services off`) | \~$13 |
 |           |                        |
 |           |                        |
 
