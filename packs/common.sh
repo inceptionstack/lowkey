@@ -359,6 +359,35 @@ _toolkit_skills_copy() {
   [[ "${n}" -gt 0 ]]
 }
 
+# ── pack_link_tool ────────────────────────────────────────────────────────────
+# Link a tool into a directory that is itself on PATH (e.g. ~/.local/bin).
+# Usage: pack_link_tool <name> <dir>
+# The tool is looked up with <dir> left out of PATH. On a second run <dir> is
+# first on PATH, so a plain `command -v` returns the link the first run made,
+# and `ln -sfn` would then point that link at itself.
+# A real file at <dir>/<name> is left alone.
+# Returns 0 when <dir>/<name> runs afterwards. Returns 1 when the tool is not
+# found; a link that is broken or points at itself is then removed.
+pack_link_tool() {
+  local name="$1" dir="${2%/}" link src="" path_without_dir
+  link="${dir}/${name}"
+  if [[ -e "${link}" && ! -L "${link}" ]]; then
+    [[ -x "${link}" ]]; return
+  fi
+  path_without_dir="$(printf '%s' "${PATH}" | tr ':' '\n' | grep -vxF -e "${dir}" -e "${dir}/" | paste -sd: - || true)"
+  if [[ -n "${path_without_dir}" ]]; then
+    src="$(PATH="${path_without_dir}" command -v "${name}" 2>/dev/null || true)"
+  fi
+  if [[ "${src}" == /* ]]; then
+    mkdir -p "${dir}" && ln -sfn "${src}" "${link}"
+    return
+  fi
+  # Not found elsewhere: keep a link that still works, drop one that does not.
+  [[ -x "${link}" ]] && return 0
+  [[ ! -L "${link}" ]] || rm -f "${link}"
+  return 1
+}
+
 # ── install_aws_mcp_proxy ─────────────────────────────────────────────────────
 # Install and wire mcp-proxy-for-aws (official AWS MCP server successor).
 # Writes ~/.kiro/agents/aws-mcp.json (kiro format) or ~/.config/mcp/aws.json.
