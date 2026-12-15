@@ -866,6 +866,9 @@ done
 aws_calls=$(cat "$AWS_LOG")
 assert_contains "usage: CloudWatch vCPU metric in the deploy region" \
   "cloudwatch get-metric-statistics --namespace AWS/Usage --metric-name ResourceCount --dimensions Name=Service,Value=EC2 Name=Type,Value=Resource Name=Resource,Value=vCPU Name=Class,Value=Standard/OnDemand" "$aws_calls"
+assert_contains "usage: newest CloudWatch datapoint of the last 10 minutes, not the peak" \
+  "--period 60 --statistics Maximum --region eu-west-1 --query sort_by(Datapoints, &Timestamp)[-1].Maximum" "$aws_calls"
+assert_not_contains "usage: no max() over the window" "max(Datapoints" "$aws_calls"
 assert_contains "usage: running and pending instances" "ec2 describe-instances --region eu-west-1 --filters Name=instance-state-name,Values=pending,running" "$aws_calls"
 assert_contains "usage: vCPUs of each counted type, once" "--instance-types m7g.16xlarge m7i.2xlarge t4g.2xlarge t4g.xlarge --query" "$aws_calls"
 

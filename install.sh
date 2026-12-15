@@ -2239,8 +2239,10 @@ pick_env_name() {
 # Print the on-demand Standard vCPUs already in use in a region; return 1
 # when no source could be read. Two read-only sources, the larger one wins:
 #   - CloudWatch AWS/Usage ResourceCount, the usage metric AWS attaches to the
-#     quota (what the Service Quotas console shows). It can lag a launch by a
-#     few minutes and has no datapoint at all when nothing runs.
+#     quota (what the Service Quotas console shows): its newest datapoint of
+#     the last 10 minutes, not the peak, so instances stopped earlier to free
+#     quota are not held against the install. Datapoints land about every 5
+#     minutes, so it can lag a launch or a stop; none at all when nothing runs.
 #   - the vCPUs of pending + running instances (describe-instances), counting
 #     on-demand only (no spot, capacity blocks or dedicated hosts) and only
 #     the Standard families.
@@ -2251,8 +2253,8 @@ instance_vcpus_in_use() {
   cw=$(aws cloudwatch get-metric-statistics --namespace AWS/Usage --metric-name ResourceCount \
       --dimensions Name=Service,Value=EC2 Name=Type,Value=Resource Name=Resource,Value=vCPU \
         Name=Class,Value=Standard/OnDemand \
-      --start-time $((now - 900)) --end-time "$now" --period 300 --statistics Maximum \
-      --region "$region" --query 'max(Datapoints[].Maximum)' --output text 2>/dev/null || echo "")
+      --start-time $((now - 600)) --end-time "$now" --period 60 --statistics Maximum \
+      --region "$region" --query 'sort_by(Datapoints, &Timestamp)[-1].Maximum' --output text 2>/dev/null || echo "")
   cw="${cw%%.*}"
   [[ "$cw" =~ ^[0-9]+$ ]] || cw=""
 
