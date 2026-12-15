@@ -71,6 +71,8 @@ source "$FUNCTIONS"
 
 TYPES=()
 for row in "${INSTANCE_SIZES[@]}"; do TYPES+=("${row%%|*}"); done
+ALL_LABELS=()
+for t in "${TYPES[@]}"; do ALL_LABELS+=("$(instance_size_label "$t")"); done
 LAST_TYPE="${TYPES[$((${#TYPES[@]} - 1))]}"
 
 # ============================================================================
@@ -391,15 +393,51 @@ warn() { echo "WARN $1" >> "$MSG_LOG"; }
 fail() { echo "FAIL $1" >> "$MSG_LOG"; exit 1; }
 RED=""; DIM=""; NC=""
 GUM="gum-not-installed"
-# Scripted answers: PICK_ANSWERS = types to pick in order ("" = Escape),
-# CONFIRM_ANSWERS = yes/no in order.
+# Scripted answers: PICK_ANSWERS = types to pick in order ("" = Escape,
+# ENTER = press Enter without moving the cursor), CONFIRM_ANSWERS = yes/no in order.
+MAX_PICKER_CALLS=10   # a scenario that keeps looping fails instead of hanging
+
+# The row real gum's cursor starts on: gum reads --selected as a comma-separated
+# list ("\," is a literal comma) and starts on the first option that is in it;
+# when nothing matches, the cursor is on the first row.
+# Usage: gum_cursor_row <the arguments after "$GUM">
+gum_cursor_row() {
+  local selected="" opts=() piece opt
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      choose) shift ;;
+      --header) shift 2 ;;
+      --selected) selected="$2"; shift 2 ;;
+      *) opts+=("$1"); shift ;;
+    esac
+  done
+  selected="${selected//\\,/$'\x01'}"
+  local pieces=()
+  IFS=',' read -r -a pieces <<< "$selected"
+  for opt in "${opts[@]}"; do
+    for piece in "${pieces[@]}"; do
+      if [[ "${piece//$'\x01'/,}" == "$opt" ]]; then echo "$opt"; return 0; fi
+    done
+  done
+  echo "${opts[0]:-}"
+}
+
 _gum_or_die() {
   local __var="$1"; shift
   printf '%s\n' "$*" >> "$GUM_LOG"
   local n; n=$(cat "${WORK}/pick-n" 2>/dev/null || echo 0)
   echo $((n + 1)) > "${WORK}/pick-n"
+  if [[ "$n" -ge "$MAX_PICKER_CALLS" ]]; then
+    echo "FAIL fake gum: the picker was shown more than ${MAX_PICKER_CALLS} times" >> "$MSG_LOG"
+    exit 1
+  fi
   local want="${PICK_ANSWERS[$n]:-}"
   if [[ -z "$want" ]]; then printf -v "$__var" '%s' ""; return 1; fi
+  if [[ "$want" == "ENTER" ]]; then
+    shift   # drop "$GUM"
+    printf -v "$__var" '%s' "$(gum_cursor_row "$@")"
+    return 0
+  fi
   # Answer with the offered row that starts with the wanted type, as gum would
   local arg
   for arg in "$@"; do
@@ -429,7 +467,7 @@ run_choose() {
 reset_state() {
   _PACK_REGISTRY="$REGISTRY"
   PACK_NAME="hermes"; PROFILE_NAME="builder"
-  AUTO_YES=false; PRESELECT_INSTANCE_TYPE=""; _PREV_INSTANCE_TYPE=""
+  AUTO_YES=false; PRESELECT_INSTANCE_TYPE=""; _PREV_INSTANCE_TYPE=""; DEPLOY_REGION=""
   PICK_ANSWERS=(); CONFIRM_ANSWERS=()
 }
 gum_calls() { grep -c . "$GUM_LOG" || true; }
@@ -473,8 +511,38 @@ picker_args=$(cat "$GUM_LOG")
 for t in "${TYPES[@]}"; do
   assert_contains "builder picker offers $t with its cost" "$(instance_size_label "$t")" "$picker_args"
 done
-assert_contains "builder picker starts on the default" "--selected $(instance_size_label t4g.xlarge)" "$picker_args"
+assert_contains "builder picker starts on the default" "--selected $(instance_size_selected_arg t4g.xlarge)" "$picker_args"
 assert_eq "cheap size asks for no confirm" "0" "$(grep -c '^CONFIRM' "$MSG_LOG" || true)"
+
+# The cursor must really start on the default. gum splits --selected on
+# commas, and every label has some, so they have to be escaped.
+for t in "${TYPES[@]}"; do
+  sel=$(instance_size_selected_arg "$t")
+  if [[ "$sel" =~ (^|[^\\]), ]]; then
+    fail_test "--selected value for $t has an unescaped comma: $sel"
+  else
+    pass "--selected value for $t has no unescaped comma"
+  fi
+  assert_eq "--selected value for $t is its label once gum unescapes it" "$(instance_size_label "$t")" "${sel//\\,/,}"
+  assert_eq "gum's cursor starts on $t when it is the default" "$(instance_size_label "$t")" \
+    "$(gum_cursor_row choose --header "Instance size" --selected "$sel" "${ALL_LABELS[@]}")"
+done
+assert_eq "fake gum: an unescaped label leaves the cursor on the first row (as real gum does)" \
+  "$(instance_size_label t4g.medium)" \
+  "$(gum_cursor_row choose --header "Instance size" --selected "$(instance_size_label t4g.xlarge)" "${ALL_LABELS[@]}")"
+
+reset_state; PICK_ANSWERS=(ENTER)
+assert_eq "simple interactive: builder presses Enter → the default t4g.xlarge" "rc=0 type=t4g.xlarge" "$(run_choose simple)"
+for pack in codex-cli kiro-cli hermes roundhouse kirocrew claude-code openclaw; do
+  reset_state; PACK_NAME="$pack"; PICK_ANSWERS=(ENTER)
+  assert_eq "simple interactive: builder + ${pack}, Enter → t4g.xlarge" "rc=0 type=t4g.xlarge" "$(run_choose simple)"
+done
+reset_state; PROFILE_NAME="account_assistant"; PICK_ANSWERS=(ENTER)
+assert_eq "advanced: account_assistant presses Enter → t4g.medium" "rc=0 type=t4g.medium" "$(run_choose advanced)"
+reset_state; PROFILE_NAME="account_assistant"; PACK_NAME="claude-code"; PICK_ANSWERS=(ENTER)
+assert_eq "advanced: account_assistant + claude-code, Enter → the pack minimum" "rc=0 type=t4g.large" "$(run_choose advanced)"
+reset_state; PICK_ANSWERS=(m7g.16xlarge ENTER); CONFIRM_ANSWERS=(no)
+assert_eq "monster + no, then Enter → back on the default" "rc=0 type=t4g.xlarge" "$(run_choose simple)"
 
 reset_state; PICK_ANSWERS=("")
 assert_eq "Escape in the picker keeps the default" "rc=0 type=t4g.xlarge" "$(run_choose simple)"
@@ -493,7 +561,7 @@ assert_eq "a pick that is not offered falls back to the default" "rc=0 type=t4g.
 reset_state; PROFILE_NAME="account_assistant"; PICK_ANSWERS=(t4g.large)
 assert_eq "advanced: account_assistant picks t4g.large" "rc=0 type=t4g.large" "$(run_choose advanced)"
 picker_args=$(cat "$GUM_LOG")
-assert_contains "advanced assistant picker starts on t4g.medium" "--selected $(instance_size_label t4g.medium)" "$picker_args"
+assert_contains "advanced assistant picker starts on t4g.medium" "--selected $(instance_size_selected_arg t4g.medium)" "$picker_args"
 for t in t4g.2xlarge m7g.2xlarge m7g.4xlarge m7g.8xlarge m7g.12xlarge m7g.16xlarge; do
   assert_not_contains "advanced assistant picker does not offer $t" "$t" "$picker_args"
 done
@@ -562,10 +630,103 @@ assert_eq "interactive + cheap flag: no confirm, no picker" "0/0" "$(grep -c '^C
 # Back from "Change settings": the picker starts on the size chosen before
 reset_state; _PREV_INSTANCE_TYPE="m7g.2xlarge"; PICK_ANSWERS=("")
 assert_eq "previous choice is the picker default" "rc=0 type=m7g.2xlarge" "$(run_choose advanced)"
+reset_state; _PREV_INSTANCE_TYPE="m7g.2xlarge"; PICK_ANSWERS=(ENTER)
+assert_eq "Enter keeps the previous choice (the cursor starts on it)" "rc=0 type=m7g.2xlarge" "$(run_choose advanced)"
+reset_state; _PREV_INSTANCE_TYPE="m7g.16xlarge"; PICK_ANSWERS=(ENTER); CONFIRM_ANSWERS=(yes)
+assert_eq "Enter keeps a previous monster choice (after its confirm)" "rc=0 type=m7g.16xlarge" "$(run_choose advanced)"
+reset_state; _PREV_INSTANCE_TYPE="m7g.16xlarge"; PICK_ANSWERS=(); CONFIRM_ANSWERS=()
+assert_eq "a picker that never settles fails instead of hanging" "rc=1 type=" "$(run_choose advanced)"
+assert_contains "the fake picker says why it stopped" "the picker was shown more than" "$(cat "$MSG_LOG")"
 reset_state; _PREV_INSTANCE_TYPE="m7g.2xlarge"; PROFILE_NAME="account_assistant"; PICK_ANSWERS=("")
 assert_eq "previous choice the profile cannot have is dropped" "rc=0 type=t4g.medium" "$(run_choose advanced)"
 reset_state; _PREV_INSTANCE_TYPE="t4g.medium"; PACK_NAME="openclaw"; PICK_ANSWERS=("")
 assert_eq "previous choice below the pack minimum is dropped" "rc=0 type=t4g.xlarge" "$(run_choose advanced)"
+
+# Deploy region other than the one the prices are for
+assert_eq "no region note for us-east-1" "" "$(instance_price_region_note us-east-1)"
+assert_eq "no region note when the region is not known" "" "$(instance_price_region_note "")"
+assert_contains "region note names the region" "You are deploying to sa-east-1" "$(instance_price_region_note sa-east-1)"
+assert_contains "region note says how much dearer it can be" "up to about 60% higher" "$(instance_price_region_note sa-east-1)"
+assert_eq "the table's prices are for us-east-1" "us-east-1" "$INSTANCE_PRICE_REGION"
+for t in "${TYPES[@]}"; do
+  if instance_size_builder_only "$t"; then
+    instance_size_needs_confirm "$t" sa-east-1 \
+      && pass "outside us-east-1 builder-only $t asks for a confirm" \
+      || fail_test "outside us-east-1 builder-only $t should ask for a confirm"
+  else
+    instance_size_needs_confirm "$t" sa-east-1 \
+      && fail_test "outside us-east-1 small $t should not ask for a confirm" \
+      || pass "outside us-east-1 small $t asks for no confirm"
+  fi
+  usd=$(instance_size_field "$t" 4)
+  expect_confirm=no; [[ "$usd" -gt 300 ]] && expect_confirm=yes
+  for region in us-east-1 ""; do
+    got=no; instance_size_needs_confirm "$t" "$region" && got=yes
+    assert_eq "region '${region}': $t confirm = ${expect_confirm}" "$expect_confirm" "$got"
+  done
+done
+
+reset_state; DEPLOY_REGION="sa-east-1"; PICK_ANSWERS=(t4g.2xlarge); CONFIRM_ANSWERS=(yes)
+assert_eq "sa-east-1: t4g.2xlarge + yes" "rc=0 type=t4g.2xlarge" "$(run_choose advanced)"
+assert_contains "sa-east-1: a size under \$300 in us-east-1 still asks" 'CONFIRM Use t4g.2xlarge at about $196 a month?' "$(cat "$MSG_LOG")"
+assert_contains "sa-east-1: the confirm comes with the region warning" "WARN You are deploying to sa-east-1" "$(cat "$MSG_LOG")"
+assert_contains "sa-east-1: the confirm still says whose price it is" "us-east-1 on-demand estimate" "$(cat "$MSG_LOG")"
+
+reset_state; DEPLOY_REGION="sa-east-1"; PICK_ANSWERS=(t4g.xlarge)
+assert_eq "sa-east-1: the default size asks nothing" "rc=0 type=t4g.xlarge" "$(run_choose advanced)"
+assert_eq "sa-east-1: no confirm for the default size" "0" "$(grep -c '^CONFIRM' "$MSG_LOG" || true)"
+assert_contains "sa-east-1: the picker warns about the region" "WARN You are deploying to sa-east-1" "$(cat "$MSG_LOG")"
+
+reset_state; DEPLOY_REGION="sa-east-1"; AUTO_YES=true; PRESELECT_INSTANCE_TYPE="m7g.16xlarge"
+assert_eq "sa-east-1: -y + flag" "rc=0 type=m7g.16xlarge" "$(run_choose simple)"
+assert_eq "sa-east-1: -y + flag asks nothing" "0" "$(grep -c '^CONFIRM' "$MSG_LOG" || true)"
+assert_contains "sa-east-1: -y + flag prints the cost" '$1,906 a month' "$(cat "$MSG_LOG")"
+assert_contains "sa-east-1: -y + flag prints the region warning" "WARN You are deploying to sa-east-1" "$(cat "$MSG_LOG")"
+
+reset_state; DEPLOY_REGION="sa-east-1"; AUTO_YES=true; PRESELECT_INSTANCE_TYPE="t4g.2xlarge"
+run_choose simple >/dev/null
+assert_contains "sa-east-1: -y + a builder-only flag under \$300 prints the cost too" '$196 a month' "$(cat "$MSG_LOG")"
+
+for region in us-east-1 ""; do
+  reset_state; DEPLOY_REGION="$region"; PICK_ANSWERS=(m7g.16xlarge); CONFIRM_ANSWERS=(yes)
+  run_choose simple >/dev/null
+  assert_not_contains "region '${region}': no region warning" "You are deploying to" "$(cat "$MSG_LOG")"
+  reset_state; DEPLOY_REGION="$region"; PICK_ANSWERS=(t4g.2xlarge)
+  assert_eq "region '${region}': t4g.2xlarge asks nothing" "rc=0 type=t4g.2xlarge/0" \
+    "$(run_choose simple)/$(grep -c '^CONFIRM' "$MSG_LOG" || true)"
+done
+
+# t4g bills extra for sustained CPU: the wording must not suggest it is throttled
+assert_contains "burst note names t4g" "t4g sizes are burstable" "$INSTANCE_BURST_NOTE"
+assert_contains "burst note says it bills extra" "bills extra" "$INSTANCE_BURST_NOTE"
+assert_contains "burst note gives the rate" '$0.04 per vCPU-hour' "$INSTANCE_BURST_NOTE"
+assert_contains "price note says what is not included" "EBS storage, Bedrock and data transfer are extra" "$INSTANCE_PRICE_NOTE"
+assert_contains "t4g.2xlarge is tagged burstable" "burstable" "$(instance_size_field t4g.2xlarge 5)"
+assert_contains "m7g.2xlarge is tagged flat price" "flat price" "$(instance_size_field m7g.2xlarge 5)"
+for t in "${TYPES[@]}"; do
+  assert_not_contains "$t tag does not suggest t4g is throttled" "burst limit" "$(instance_size_field "$t" 5)"
+done
+assert_eq "the template leaves t4g in its default (unlimited) credit mode, as the burst note assumes" "0" \
+  "$(grep -c 'CreditSpecification' "$TEMPLATE" || true)"
+
+# No registry (the download failed): pack minimums are unknown
+reset_state; _PACK_REGISTRY=""; PACK_NAME="openclaw"; PICK_ANSWERS=(t4g.medium)
+out=$(run_choose simple)
+assert_eq "no registry: builder cannot go below the default" "rc=0 type=t4g.xlarge" "$out"
+assert_not_contains "no registry: t4g.medium is not offered to builder" "t4g.medium " "$(cat "$GUM_LOG")"
+assert_not_contains "no registry: t4g.large is not offered to builder" "t4g.large " "$(cat "$GUM_LOG")"
+assert_contains "no registry: says the minimum is unknown" "WARN Could not read the pack registry, so the minimum size for openclaw is unknown" "$(cat "$MSG_LOG")"
+reset_state; _PACK_REGISTRY="${WORK}/no-such-registry.json"; PACK_NAME="openclaw"; PICK_ANSWERS=(ENTER)
+assert_eq "registry file missing: Enter → t4g.xlarge" "rc=0 type=t4g.xlarge" "$(run_choose simple)"
+reset_state; _PACK_REGISTRY=""; PICK_ANSWERS=(m7g.2xlarge)
+assert_eq "no registry: bigger sizes stay choosable" "rc=0 type=m7g.2xlarge" "$(run_choose simple)"
+reset_state; _PACK_REGISTRY=""; PROFILE_NAME="account_assistant"; PICK_ANSWERS=(t4g.large)
+assert_eq "no registry: assistants keep their small sizes" "rc=0 type=t4g.large" "$(run_choose advanced)"
+reset_state; _PACK_REGISTRY=""; AUTO_YES=true
+assert_eq "no registry + -y: the default, no prompt" "rc=0 type=t4g.xlarge/0" "$(run_choose simple)/$(gum_calls)"
+reset_state; PICK_ANSWERS=(t4g.medium)
+run_choose simple >/dev/null
+assert_not_contains "with a registry there is no unknown-minimum warning" "Could not read the pack registry" "$(cat "$MSG_LOG")"
 
 # ============================================================================
 header "check_instance_capacity (fake aws)"
@@ -599,7 +760,8 @@ reset_capacity() {
 
 reset_capacity
 assert_eq "offered + enough quota passes" "rc=0" "$(run_capacity)"
-assert_contains "passing check reports the quota" "needs 64 of 1152 on-demand vCPUs" "$(cat "$MSG_LOG")"
+assert_contains "passing check reports the quota limit" "needs 64 vCPUs; the on-demand limit is 1152" "$(cat "$MSG_LOG")"
+assert_contains "passing check does not read like a headroom check" "instances already running count against it" "$(cat "$MSG_LOG")"
 assert_contains "offering is checked in the deploy region" "Name=instance-type,Values=m7g.16xlarge --region eu-west-1" "$(cat "$AWS_LOG")"
 assert_contains "quota is read with the right code in the deploy region" \
   "service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A --region eu-west-1" "$(cat "$AWS_LOG")"
@@ -652,8 +814,29 @@ assert_contains "falls back to REGION when DEPLOY_REGION is empty" "--region us-
 # ============================================================================
 header "install.sh flag parsing, wiring and docs"
 # ============================================================================
-# These exit while the flags are parsed: no gum, no AWS, no network.
-run_install() { out=$(bash "$INSTALL_SH" "$@" 2>&1 < /dev/null); rc=$?; }
+# These must exit while the flags are parsed. If that ever regresses, the run
+# must not turn into a real install, so every call:
+#   - passes --test (the installer stops before any AWS work and exits 0)
+#   - has telemetry off (a failing run would post an install-failed beacon)
+#   - sees failing stubs for aws, curl, wget and gum, no AWS credentials and
+#     an empty HOME
+STUB_BIN="${WORK}/stub-bin"
+STUB_LOG="${WORK}/stub-calls"
+mkdir -p "$STUB_BIN" "${WORK}/home"
+: > "$STUB_LOG"
+for cmd in aws curl wget gum; do
+  printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 97\n' "$cmd" "$STUB_LOG" > "${STUB_BIN}/${cmd}"
+  chmod +x "${STUB_BIN}/${cmd}"
+done
+run_install() {
+  out=$(env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+          -u AWS_PROFILE -u AWS_DEFAULT_PROFILE -u AWS_WEB_IDENTITY_TOKEN_FILE -u AWS_ROLE_ARN \
+          -u AWS_CONTAINER_CREDENTIALS_RELATIVE_URI -u AWS_CONTAINER_CREDENTIALS_FULL_URI \
+          PATH="${STUB_BIN}:${PATH}" HOME="${WORK}/home" LOWKEY_TELEMETRY=0 DO_NOT_TRACK=1 \
+          AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true \
+          bash "$INSTALL_SH" --test "$@" 2>&1 < /dev/null)
+  rc=$?
+}
 
 run_install --instance-type
 assert_eq "--instance-type with no value exits 1" "1" "$rc"
@@ -661,6 +844,7 @@ assert_contains "--instance-type with no value says so" "--instance-type require
 
 run_install --instance-type --profile builder
 assert_eq "--instance-type followed by a flag exits 1" "1" "$rc"
+assert_contains "--instance-type followed by a flag says so" "--instance-type requires a value" "$out"
 
 run_install -y --instance-type m7i.16xlarge
 assert_eq "unknown --instance-type exits 1" "1" "$rc"
@@ -675,6 +859,7 @@ assert_contains "builder-only size + personal_assistant says why" "only offered 
 
 run_install --instance-type m7g.4xlarge --profile account_assistant
 assert_eq "builder-only size + account_assistant exits 1 (flag order does not matter)" "1" "$rc"
+assert_contains "builder-only size + account_assistant says why" "only offered with --profile builder" "$out"
 
 run_install --help
 assert_eq "--help exits 0" "0" "$rc"
@@ -683,7 +868,32 @@ for t in "${TYPES[@]}"; do
   assert_contains "--help lists $t" "$t" "$out"
 done
 
+assert_eq "the flag checks reach no aws, curl, wget or gum" "" "$(cat "$STUB_LOG")"
+
+# An unknown --profile is not blamed on the size (choose_profile reports it later)
+run_install --instance-type m7g.16xlarge --profile nonsense
+assert_not_contains "unknown --profile + big size: no misleading size message" "only offered with --profile builder" "$out"
+assert_not_contains "unknown --profile + big size: the size is not called unknown" "Unknown instance type" "$out"
+run_install --instance-type m7i.large --profile nonsense
+assert_eq "unknown --profile + unknown size still exits 1" "1" "$rc"
+assert_contains "unknown --profile + unknown size names the size" "Unknown instance type 'm7i.large'" "$out"
+# (the installer's own failure report asks for "aws --version"; nothing else may run)
+assert_eq "no run made a real aws call" "" "$(grep '^aws ' "$STUB_LOG" | grep -v '^aws --version$' || true)"
+
+# The harness itself: run_install can never install for real
+run_install_src=$(sed -n '/^run_install() {/,/^}/p' "${BASH_SOURCE[0]}")
+assert_contains "run_install always passes --test" 'bash "$INSTALL_SH" --test "$@"' "$run_install_src"
+assert_contains "run_install turns telemetry off" "LOWKEY_TELEMETRY=0" "$run_install_src"
+assert_contains "run_install puts the failing stubs first on PATH" 'PATH="${STUB_BIN}:${PATH}"' "$run_install_src"
+assert_eq "the aws stub fails" "97" "$("${STUB_BIN}/aws" sts get-caller-identity >/dev/null 2>&1; echo $?)"
+: > "$STUB_LOG"
+
 install_src=$(cat "$INSTALL_SH")
+assert_contains "review summary labels the cost as a us-east-1 estimate" "us-east-1 on-demand estimate for 24/7, compute only" \
+  "$(sed -n '/^show_summary() {/,/^}/p' "$INSTALL_SH")"
+assert_contains "review summary warns about a dearer deploy region" 'price_region_note=$(instance_price_region_note "${DEPLOY_REGION:-}")' \
+  "$(sed -n '/^show_summary() {/,/^}/p' "$INSTALL_SH")"
+assert_contains "the burst note is printed by the picker" 'INSTANCE_BURST_NOTE' "$(sed -n '/^pick_instance_size() {/,/^}/p' "$INSTALL_SH")"
 assert_contains "simple flow uses the shared chooser" "choose_instance_type simple" "$(sed -n '/^collect_config_simple() {/,/^}/p' "$INSTALL_SH")"
 assert_contains "advanced flow uses the shared chooser" "choose_instance_type advanced" "$(sed -n '/^collect_config() {/,/^}/p' "$INSTALL_SH")"
 assert_contains "capacity check runs before the review" "check_instance_capacity" "$(sed -n '/^run_config_and_review() {/,/^}/p' "$INSTALL_SH")"
@@ -718,6 +928,12 @@ for t in "${TYPES[@]}"; do
   fi
   assert_contains "docs/reference/cloudformation.mdx lists $t" "\`${t}\`" "$cfn_doc"
 done
+assert_contains "docs/profiles/builder.mdx says t4g bills extra for sustained CPU" '$0.04 per vCPU-hour' "$builder_doc"
+assert_contains "docs/profiles/builder.mdx says what compute-only leaves out" "EBS storage, data transfer, Bedrock usage and the security services are extra" "$builder_doc"
+assert_contains "docs/profiles/builder.mdx says other regions cost more" "up to about 60% more" "$builder_doc"
+assert_contains "README.md says t4g bills extra for sustained CPU" '$0.04 per vCPU-hour' "$readme"
+assert_not_contains "docs/profiles/builder.mdx has no 'no burst limits' wording" "no burst limits" "$builder_doc"
+assert_not_contains "README.md has no 'no burst limits' wording" "no burst limits" "$readme"
 assert_contains "docs/reference/cli.mdx documents the flag" '`--instance-type <type>`' "$cli_doc"
 assert_contains "docs/reference/simple-mode-defaults.mdx mentions the flag" "--instance-type" \
   "$(cat "${REPO_ROOT}/docs/reference/simple-mode-defaults.mdx")"

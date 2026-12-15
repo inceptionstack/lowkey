@@ -35,15 +35,16 @@ Builder is the only profile that can go big. The installer shows this list, with
 | `t4g.medium` | 2 | 4 GiB | ~$25/mo | light use |
 | `t4g.large` | 2 | 8 GiB | ~$49/mo | regular use |
 | `t4g.xlarge` | 4 | 16 GiB | ~$98/mo | recommended (default) |
-| `t4g.2xlarge` | 8 | 32 GiB | ~$196/mo | heavier builds |
-| `m7g.2xlarge` | 8 | 32 GiB | ~$238/mo | no burst limits |
+| `t4g.2xlarge` | 8 | 32 GiB | ~$196/mo | heavier builds (burstable) |
+| `m7g.2xlarge` | 8 | 32 GiB | ~$238/mo | steady CPU at a flat price |
 | `m7g.4xlarge` | 16 | 64 GiB | ~$477/mo | a few agents at once |
 | `m7g.8xlarge` | 32 | 128 GiB | ~$953/mo | many agents |
 | `m7g.12xlarge` | 48 | 192 GiB | ~$1,430/mo | a big agent team |
 | `m7g.16xlarge` | 64 | 256 GiB | ~$1,906/mo | monster: lots of agents |
 
-- Prices are us-east-1 on-demand estimates for running 24/7, compute only. Stop the instance when you do not need it and you stop paying for compute.
-- All sizes are arm64 Graviton. `t4g` is burstable; `m7g` gives full CPU all the time, which is what you want for several agents working at once.
+- Prices are us-east-1 on-demand estimates for running 24/7, compute only. Stop the instance when you do not need it and you stop paying for compute. EBS storage, data transfer, Bedrock usage and the security services are extra (see the README cost table).
+- Other regions cost more, up to about 60% more (sa-east-1). When you deploy outside us-east-1 the installer says so, and asks for a yes on every builder-only size.
+- All sizes are arm64 Graviton. `t4g` is burstable and is not throttled: sustained CPU above its baseline is billed extra (about $0.04 per vCPU-hour), so a busy `t4g.2xlarge` can cost more than an `m7g.2xlarge`. `m7g` gives full CPU all the time at a flat price, which is what you want for several agents working at once.
 - Any size above about $300 a month asks for one explicit yes that names the monthly cost.
 - Before deploying, the installer checks that the size is offered in your region and that your account's on-demand vCPU quota ("Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances") covers it. New accounts often allow fewer than 64 vCPUs: request an increase in Service Quotas first.
 - A pack that needs a bigger machine than you asked for still gets its minimum.

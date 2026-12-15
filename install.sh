@@ -1007,8 +1007,8 @@ INSTANCE_SIZES=(
   "t4g.medium|2|4|25|light use|all"
   "t4g.large|2|8|49|regular use|all"
   "t4g.xlarge|4|16|98|recommended|all"
-  "t4g.2xlarge|8|32|196|heavier builds|builder"
-  "m7g.2xlarge|8|32|238|no burst limits|builder"
+  "t4g.2xlarge|8|32|196|heavier builds (burstable)|builder"
+  "m7g.2xlarge|8|32|238|steady CPU at a flat price|builder"
   "m7g.4xlarge|16|64|477|a few agents at once|builder"
   "m7g.8xlarge|32|128|953|many agents|builder"
   "m7g.12xlarge|48|192|1430|a big agent team|builder"
@@ -1017,7 +1017,10 @@ INSTANCE_SIZES=(
 INSTANCE_SIZE_DEFAULT="t4g.xlarge"      # builder default, and the fallback
 INSTANCE_SIZE_ASSISTANT="t4g.medium"    # account_assistant / personal_assistant default
 INSTANCE_SPEND_CONFIRM_USD=300          # sizes above this ask for an explicit yes
-INSTANCE_PRICE_NOTE="Prices: us-east-1 on-demand estimates for running 24/7, compute only."
+INSTANCE_PRICE_REGION="us-east-1"       # the region the table's prices are for
+INSTANCE_PRICE_NOTE="Prices: us-east-1 on-demand estimates for running 24/7, compute only (EBS storage, Bedrock and data transfer are extra)."
+# The template sets no CreditSpecification, so t4g runs in AWS's default "unlimited" mode
+INSTANCE_BURST_NOTE="t4g sizes are burstable: sustained CPU above their baseline bills extra (about \$0.04 per vCPU-hour). m7g has a flat price."
 INSTANCE_VCPU_QUOTA_CODE="L-1216C47A"   # Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances
 
 # Field N (1-based, see the row layout above) of a type's row. Returns 1 for an unknown type.
@@ -1136,11 +1139,32 @@ instance_size_validate() {
   return 0
 }
 
-# True when a type costs enough per month to need an explicit yes
+# One line for a deploy region the table's prices are not for ("" for us-east-1
+# or an unknown region). Other regions cost up to about 60% more (sa-east-1).
+instance_price_region_note() {
+  local region="${1:-}"
+  if [[ -n "$region" && "$region" != "$INSTANCE_PRICE_REGION" ]]; then
+    echo "You are deploying to ${region}: prices there differ from ${INSTANCE_PRICE_REGION} and can be up to about 60% higher."
+  fi
+}
+
+# True when a type costs enough per month to need an explicit yes. Outside the
+# price region the estimate is too low, so every builder-only size asks.
+# Usage: instance_size_needs_confirm <type> [deploy region]
 instance_size_needs_confirm() {
-  local usd
+  local usd region="${2:-}"
   usd=$(instance_size_field "$1" 4) || return 1
-  [[ "$usd" -gt "$INSTANCE_SPEND_CONFIRM_USD" ]]
+  [[ "$usd" -gt "$INSTANCE_SPEND_CONFIRM_USD" ]] && return 0
+  [[ -n "$region" && "$region" != "$INSTANCE_PRICE_REGION" ]] && instance_size_builder_only "$1"
+}
+
+# The value for gum's --selected. gum reads it as a comma-separated list, so
+# the commas in a label ("4 vCPU,  16GB", "~$1,906/mo") must be escaped or the
+# cursor stays on the first row.
+instance_size_selected_arg() {
+  local label
+  label=$(instance_size_label "$1") || return 1
+  echo "${label//,/\\,}"
 }
 
 # Does a vCPU quota cover a machine? 0 = yes, 1 = no, 2 = quota unreadable.
@@ -1155,7 +1179,12 @@ instance_quota_covers() {
 # --instance-type: refuse an unknown size (or one the asked profile cannot have)
 # before anything else runs
 if [[ -n "${PRESELECT_INSTANCE_TYPE}" ]]; then
-  if ! _isz_err=$(instance_size_validate "${PRESELECT_INSTANCE_TYPE}" "${PRESELECT_PROFILE}"); then
+  # An unknown --profile is left to choose_profile, which names the valid ones
+  _isz_profile=""
+  case "${PRESELECT_PROFILE}" in
+    builder|account_assistant|personal_assistant) _isz_profile="${PRESELECT_PROFILE}" ;;
+  esac
+  if ! _isz_err=$(instance_size_validate "${PRESELECT_INSTANCE_TYPE}" "${_isz_profile}"); then
     echo -e "\033[0;31m✗\033[0m ${_isz_err}" >&2
     exit 1
   fi
@@ -2215,7 +2244,7 @@ check_instance_capacity() {
     --query 'Quota.Value' --output text 2>/dev/null || echo "")
   instance_quota_covers "$need" "$quota" || rc=$?
   case "$rc" in
-    0) ok "vCPU quota: ${INSTANCE_TYPE} needs ${need} of ${quota%%.*} on-demand vCPUs" ;;
+    0) ok "vCPU quota: ${INSTANCE_TYPE} needs ${need} vCPUs; the on-demand limit is ${quota%%.*} (instances already running count against it)" ;;
     2) warn "Could not read the EC2 on-demand vCPU quota in ${check_region} (non-fatal) — continuing" ;;
     *)
       local quota_url="https://${check_region}.console.aws.amazon.com/servicequotas/home/services/ec2/quotas/${INSTANCE_VCPU_QUOTA_CODE}"
@@ -2748,10 +2777,12 @@ pack_min_instance_type() {
 
 # One explicit yes for an expensive size; the question names the monthly cost
 confirm_instance_spend() {
-  local type="$1" usd
+  local type="$1" usd region_note
   usd=$(format_usd "$(instance_size_field "$type" 4)")
+  region_note=$(instance_price_region_note "${DEPLOY_REGION:-}")
   echo ""
   warn "${type} costs about \$${usd} a month if it runs 24/7 (us-east-1 on-demand estimate, compute only)."
+  [[ -z "$region_note" ]] || warn "$region_note"
   confirm "Use ${type} at about \$${usd} a month?" "default_no"
 }
 
@@ -2759,19 +2790,22 @@ confirm_instance_spend() {
 # Usage: pick_instance_size <profile> <pack minimum or ""> <default type>
 pick_instance_size() {
   local profile="$1" floor="$2" default="$3"
-  local labels=() type size_choice
+  local labels=() type size_choice region_note
+  region_note=$(instance_price_region_note "${DEPLOY_REGION:-}")
   while IFS= read -r type; do
     labels+=("$(instance_size_label "$type")")
   done < <(instance_size_choices "$profile" "$floor")
 
   echo -e "  ${DIM}${INSTANCE_PRICE_NOTE}${NC}"
+  echo -e "  ${DIM}${INSTANCE_BURST_NOTE}${NC}"
+  [[ -z "$region_note" ]] || warn "$region_note"
   while true; do
     _gum_or_die size_choice $GUM choose --header "Instance size" \
-      --selected "$(instance_size_label "$default")" "${labels[@]}" || size_choice=""
+      --selected "$(instance_size_selected_arg "$default")" "${labels[@]}" || size_choice=""
     INSTANCE_TYPE="${size_choice%%  *}"
     instance_size_is_valid "$INSTANCE_TYPE" || INSTANCE_TYPE="$default"
     # Spend guard: saying no goes back to the picker
-    if instance_size_needs_confirm "$INSTANCE_TYPE" && ! confirm_instance_spend "$INSTANCE_TYPE"; then
+    if instance_size_needs_confirm "$INSTANCE_TYPE" "${DEPLOY_REGION:-}" && ! confirm_instance_spend "$INSTANCE_TYPE"; then
       continue
     fi
     break
@@ -2785,9 +2819,10 @@ pick_instance_size() {
 #   simple mode          only builder gets the picker; the assistants keep their default
 #   advanced mode        every profile gets a picker; only builder sees the big sizes
 choose_instance_type() {
-  local mode="$1" floor default bumped
+  local mode="$1" floor default bumped picker_floor region_note
   floor=$(pack_min_instance_type)
   default=$(instance_size_default_for_profile "${PROFILE_NAME:-}")
+  region_note=$(instance_price_region_note "${DEPLOY_REGION:-}")
   bumped=$(instance_size_apply_floor "$default" "$floor")
   if [[ "$bumped" != "$default" ]]; then
     info "${PACK_NAME} requires ${floor} minimum — upgrading from profile default"
@@ -2802,10 +2837,11 @@ choose_instance_type() {
       info "${PACK_NAME} requires ${floor} minimum — upgrading from --instance-type ${PRESELECT_INSTANCE_TYPE}"
     fi
     ok "Instance size pre-selected: $(instance_size_summary "$INSTANCE_TYPE")"
-    instance_size_needs_confirm "$INSTANCE_TYPE" || return 0
+    instance_size_needs_confirm "$INSTANCE_TYPE" "${DEPLOY_REGION:-}" || return 0
     if [[ "$AUTO_YES" == true ]]; then
       # The flag is the consent; still say what it costs
       warn "${INSTANCE_TYPE} costs about \$$(format_usd "$(instance_size_field "$INSTANCE_TYPE" 4)") a month if it runs 24/7 (us-east-1 on-demand estimate, compute only)."
+      [[ -z "$region_note" ]] || warn "$region_note"
       return 0
     fi
     confirm_instance_spend "$INSTANCE_TYPE" && return 0
@@ -2815,12 +2851,20 @@ choose_instance_type() {
     return 0
   fi
 
+  # No registry (download failed): the pack minimum is unknown, so the picker
+  # does not go below the profile default
+  picker_floor="$floor"
+  if [[ -z "$_PACK_REGISTRY" || ! -f "$_PACK_REGISTRY" ]]; then
+    picker_floor="$default"
+    warn "Could not read the pack registry, so the minimum size for ${PACK_NAME} is unknown — not offering sizes below ${default}"
+  fi
+
   # Back from "Change settings": start on the size picked before
   if [[ -n "$_PREV_INSTANCE_TYPE" ]] \
-     && grep -Fxq "$_PREV_INSTANCE_TYPE" <<< "$(instance_size_choices "${PROFILE_NAME:-}" "$floor")"; then
+     && grep -Fxq "$_PREV_INSTANCE_TYPE" <<< "$(instance_size_choices "${PROFILE_NAME:-}" "$picker_floor")"; then
     default="$_PREV_INSTANCE_TYPE"
   fi
-  pick_instance_size "${PROFILE_NAME:-}" "$floor" "$default"
+  pick_instance_size "${PROFILE_NAME:-}" "$picker_floor" "$default"
 }
 
 # ============================================================================
@@ -3319,6 +3363,10 @@ show_summary() {
   fi
   summary+="Profile       ${PROFILE_NAME}\n"
   summary+="Instance      $(instance_size_summary "$INSTANCE_TYPE")\n"
+  summary+="              us-east-1 on-demand estimate for 24/7, compute only\n"
+  local price_region_note
+  price_region_note=$(instance_price_region_note "${DEPLOY_REGION:-}")
+  [[ -z "$price_region_note" ]] || summary+="              ⚠ ${price_region_note}\n"
   summary+="Region        ${DEPLOY_REGION}\n"
   if [[ "${BEDROCK_ACCESS_OK:-unknown}" == "false" ]]; then
     if [[ "$BEDROCK_REGION" != "$DEPLOY_REGION" ]]; then
