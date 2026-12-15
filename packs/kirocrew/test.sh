@@ -1290,6 +1290,30 @@ if grep -q '\[\[ "${KIROCREW_REPLACED}" == "true" \]\] && gw_action=restart' "${
 else
   fail "gateway service start/restart choice not found in install.sh"
 fi
+
+header "second run: embedding model preload (model already present)"
+STEP14="$(sed -n '/^# ── Step 14:/,/^# ── Step 14b:/p' "${INSTALL}" | sed '$d')"
+# preload_unit — run step 14 with kirocrew stubbed; prints every kirocrew call.
+preload_unit() {
+  ( set -euo pipefail
+    HOME="${RT}/home"; GATEWAY_PORT=5476
+    step() { :; }; ok() { :; }; log() { :; }; warn() { :; }; sleep() { :; }
+    kirocrew() { echo "kirocrew $*"; }; timeout() { shift; "$@"; }
+    eval "${STEP14}" )
+}
+rm -rf "${RT}/home"; mkdir -p "${RT}/home/.kiro/crew/models"
+truncate -s 501M "${RT}/home/.kiro/crew/models/model.bin"   # sparse: takes no disk space
+if [[ -n "${STEP14}" && -z "$(preload_unit)" ]]; then
+  pass "embedding model already present: no gateway is started for a preload"
+else
+  fail "embedding model present, but the preload step ran: $(preload_unit | tr '\n' ';')"
+fi
+rm -rf "${RT}/home"
+if [[ "$(preload_unit)" == *"kirocrew gateway"* ]]; then
+  pass "no embedding model yet: the preload still runs (first install)"
+else
+  fail "first install: the preload step did not run"
+fi
 rm -rf "${RT}"
 
 header "registry consistency"

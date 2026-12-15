@@ -765,8 +765,12 @@ KIROCREW_DATA_HOME="${KIROCREW_HOME:-${HOME}/.kiro/crew}"
 KIROCREW_MODELS_DIR="${KIROCREW_DATA_HOME}/models"
 mkdir -p "${KIROCREW_MODELS_DIR}"
 
+# A re-run of the pack: the model is already here. The fallback below would
+# start a second gateway on the same data home beside the running service.
+if find "${KIROCREW_MODELS_DIR}" -type f -size +500M 2>/dev/null | grep -q .; then
+  ok "Embedding model already present — preload skipped"
 # Approach A: Try dedicated download command (if kirocrew supports it)
-if kirocrew gateway --help 2>/dev/null | grep -q "download-model"; then
+elif kirocrew gateway --help 2>/dev/null | grep -q "download-model"; then
   log "Using kirocrew gateway --download-model-only"
   if kirocrew gateway --download-model-only 2>&1 | while IFS= read -r line; do log "  model: ${line}"; done; then
     ok "Embedding model preloaded via --download-model-only"
