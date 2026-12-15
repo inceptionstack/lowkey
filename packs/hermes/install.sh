@@ -63,7 +63,9 @@ require_cmd curl
 # ── Install Hermes ─────────────────────────────────────────────────────────────
 # Pin to tested version for reproducibility — update deliberately
 HERMES_VERSION="v2026.7.7.2"
-HERMES_COMMIT="b7751df34688835a108e0d630f3495fc11f3df79"
+# The commit the release tag points at (not the tag object's own id: a raw
+# file URL answers 404 for that).
+HERMES_COMMIT="9de9c25f620ff7f1ce0fd5457d596052d5159596"
 
 step "Installing Hermes Agent ${HERMES_VERSION}"
 
@@ -72,7 +74,10 @@ if command -v hermes &>/dev/null; then
   log "hermes already installed (${HERMES_EXISTING}) — upgrading to ${HERMES_VERSION}"
 fi
 
-curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh \
+# The installer script comes from the same commit as the code it installs.
+# Upstream's newest script expects files the pinned tree does not have
+# ("No module named 'pm'"), so a script from main breaks the pinned install.
+curl -fsSL "https://raw.githubusercontent.com/NousResearch/hermes-agent/${HERMES_COMMIT}/scripts/install.sh" \
   | bash -s -- --skip-setup --commit "${HERMES_COMMIT}"
 
 # Add local bin to PATH for current session
