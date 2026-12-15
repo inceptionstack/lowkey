@@ -112,8 +112,14 @@ step() {
   local n total
   n=$(cat "$counter_file" 2>/dev/null || echo 0)
   n=$((n + 1))
-  echo "$n" > "$counter_file"
+  echo "$n" > "$counter_file" 2>/dev/null || true
   total=$(cat "$total_file" 2>/dev/null || echo "?")
+  # Never show a step number above the total: pack_banner sets the total, and
+  # this covers a step it could not count.
+  if [[ "$total" =~ ^[0-9]+$ ]] && (( n > total )); then
+    total="$n"
+    echo "$total" > "$total_file" 2>/dev/null || true
+  fi
   printf "\n${_CLR_BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${_CLR_NC}\n"
   printf "${_CLR_BOLD}  [%s/%s] %s${_CLR_NC}\n" "$n" "$total" "$1"
   printf "${_CLR_BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${_CLR_NC}\n\n"
@@ -155,6 +161,101 @@ pack_config_get() {
   echo "$default"
 }
 
+# ── Step counter ──────────────────────────────────────────────────────────────
+# _pack_steps_begin SCRIPT — make the total in /tmp/loki-step-total cover the
+# steps of SCRIPT (a pack's install.sh), so step() never counts past it.
+#   run by deploy/bootstrap.sh: it counted this pack's top-level `step` lines;
+#                               add the indented ones it did not count
+#   run by another pack:        add all of this pack's steps
+#                               (the caller sets LOWKEY_PARENT_PACK)
+#   run by hand:                start again at 0. The counter the bootstrap
+#                               left in /tmp is still there, and a re-run used
+#                               to count on from it ("[52/36]").
+# Steps inside an `if` are counted too, so the last step can be below the total.
+_pack_steps_begin() {
+  local script="$1" counter_file="/tmp/loki-step-counter" total_file="/tmp/loki-step-total"
+  local all=0 nested=0 total
+  [[ -f "${script}" ]] || return 0
+  all="$(grep -cE '^[[:space:]]*step ' "${script}" 2>/dev/null || true)"
+  nested="$(grep -cE '^[[:space:]]+step ' "${script}" 2>/dev/null || true)"
+  total="$(cat "${total_file}" 2>/dev/null || echo 0)"
+  [[ "${total}" =~ ^[0-9]+$ ]] || total=0
+  if [[ -n "${LOWKEY_PARENT_PACK:-}" ]]; then
+    total=$((total + ${all:-0}))
+  elif [[ -f "${PACK_CONFIG:-/tmp/loki-pack-config.json}" ]]; then
+    total=$((total + ${nested:-0}))
+  else
+    total="${all:-0}"
+    echo 0 > "${counter_file}" 2>/dev/null || true
+  fi
+  echo "${total}" > "${total_file}" 2>/dev/null || true
+}
+
+# ── Remembered install options ────────────────────────────────────────────────
+# deploy/bootstrap.sh hands a pack its options in PACK_CONFIG and deletes that
+# file when the install ends (it can hold secrets). A pack run again by hand
+# then saw no options and fell back to its defaults: another region, another
+# model, and for kirocrew another harness.
+#
+# So a pack saves the options it ran with, and a later run reads them for every
+# option it was not given:
+#   option on the command line  >  PACK_CONFIG  >  remembered  >  pack default
+#
+# The file is ~/.lowkey/packs/<pack>/install-options.json, owned by the user
+# the pack runs as, mode 600 in a 700 directory. It holds no secret: a pack
+# passes only names, ids and choices, and a key that looks like a secret is
+# refused here as well.
+
+# pack_options_file PACK — path of PACK's remembered options.
+pack_options_file() {
+  printf '%s\n' "${HOME}/.lowkey/packs/$1/install-options.json"
+}
+
+# pack_option_remembered PACK KEY — the remembered value, or nothing.
+pack_option_remembered() {
+  local file; file="$(pack_options_file "$1")"
+  [[ -f "${file}" ]] && command -v jq &>/dev/null || return 0
+  jq -r --arg k "$2" '.[$k] | select(type == "string")' "${file}" 2>/dev/null || true
+}
+
+# pack_option_get PACK KEY [DEFAULT] — KEY from this run's PACK_CONFIG, else
+# the remembered value, else DEFAULT.
+pack_option_get() {
+  local val; val="$(pack_config_get "$2" "")"
+  [[ -n "${val}" ]] || val="$(pack_option_remembered "$1" "$2")"
+  printf '%s\n' "${val:-${3:-}}"
+}
+
+# pack_options_save PACK KEY VALUE [KEY VALUE]... — replace PACK's remembered
+# options with the pairs given. Empty values are left out. Never fails the
+# install: a box that cannot save them behaves as it did before.
+pack_options_save() {
+  local pack="$1" file dir tmp json='{}'; shift
+  file="$(pack_options_file "${pack}")"; dir="$(dirname "${file}")"
+  if ! command -v jq &>/dev/null; then
+    warn "jq not found — install options not remembered for a later run"
+    return 0
+  fi
+  while (( $# >= 2 )); do
+    case "$1" in
+      from-secret) ;;   # the name of a secret, not its value
+      *key*|*token*|*password*|*secret*)
+        warn "install option '$1' looks like a secret — not remembered"; shift 2; continue ;;
+    esac
+    [[ -z "$2" ]] || json="$(jq -c --arg k "$1" --arg v "$2" '. + {($k): $v}' <<<"${json}")"
+    shift 2
+  done
+  if ( umask 077
+       mkdir -p "${dir}" && tmp="$(mktemp "${file}.XXXXXX")" \
+         && printf '%s\n' "${json}" > "${tmp}" && mv -f "${tmp}" "${file}" ) 2>/dev/null; then
+    chmod 700 "${dir}" 2>/dev/null || true
+    chmod 600 "${file}" 2>/dev/null || true
+  else
+    warn "Could not write ${file} — install options not remembered for a later run"
+  fi
+  return 0
+}
+
 # check_bedrockify_health PORT
 # Verify bedrockify is running and healthy on the given port.
 # Fails with a clear message if not reachable.
@@ -172,6 +273,7 @@ check_bedrockify_health() {
 pack_banner() {
   local name="$1"
   local action="${2:-INSTALLING}"
+  _pack_steps_begin "${BASH_SOURCE[1]:-}"
   printf "\n${_CLR_CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${_CLR_NC}\n"
   printf "${_CLR_CYAN}  [PACK:%s] %s${_CLR_NC}\n" "$name" "$action"
   printf "${_CLR_CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${_CLR_NC}\n\n"

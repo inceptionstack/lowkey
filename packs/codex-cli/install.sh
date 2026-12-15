@@ -27,8 +27,9 @@ source "${SCRIPT_DIR}/../common.sh"
 CODEX_CLI_VERSION="${CODEX_CLI_VERSION:-latest}"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
-PACK_ARG_REGION="$(pack_config_get region "us-east-1")"
-PACK_ARG_MODEL="$(pack_config_get model "gpt-5.4")"
+# pack_option_get: not given on this run → as on the last run (common.sh).
+PACK_ARG_REGION="$(pack_option_get codex-cli region "us-east-1")"
+PACK_ARG_MODEL="$(pack_option_get codex-cli model "gpt-5.4")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -330,5 +331,6 @@ else
   warn "loki-skills clone failed (optional)"
 fi
 install_aws_toolkit_skills "${PACK_SKILLS_DIR}"
+pack_options_save codex-cli region "${REGION}" model "${MODEL}"
 write_done_marker "codex-cli"
 printf "\n[PACK:codex-cli] INSTALLED — codex CLI ready (model: %s)\n" "${MODEL}"

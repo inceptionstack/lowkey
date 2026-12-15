@@ -26,7 +26,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../common.sh"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
-PACK_ARG_REGION="$(pack_config_get region "us-east-1")"
+# pack_option_get: not given on this run → as on the last run (common.sh).
+PACK_ARG_REGION="$(pack_option_get kiro-cli region "us-east-1")"
 PACK_ARG_FROM_SECRET="$(pack_config_get from-secret "")"
 # Hidden legacy flag: accepted but discouraged (argv-leak risk).
 PACK_ARG_API_KEY="$(pack_config_get kiro-api-key "")"
@@ -350,6 +351,7 @@ fi
 install_aws_toolkit_skills "${PACK_SKILLS_DIR}"
 
 # ── Done ──────────────────────────────────────────────────────────────────────
+pack_options_save kiro-cli region "${REGION}"
 write_done_marker "kiro-cli"
 if [[ -n "${PACK_ARG_API_KEY}" ]]; then
   printf "\n[PACK:kiro-cli] INSTALLED — %s, headless mode READY (KIRO_API_KEY set)\n" "${KIROCLI_VERSION}"
