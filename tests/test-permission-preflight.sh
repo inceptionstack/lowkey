@@ -26,6 +26,13 @@ assert_contains() {
     || fail_test "$description (missing: $needle)"
 }
 
+assert_not_contains() {
+  local description="$1" needle="$2" haystack="$3"
+  [[ "$haystack" != *"$needle"* ]] \
+    && pass "$description" \
+    || fail_test "$description (unexpected: $needle)"
+}
+
 FUNCTIONS="${TMPDIR}/functions.sh"
 sed -n '/^resolve_policy_source_arn() {/,/^}/p' "$INSTALL_SH" > "$FUNCTIONS"
 sed -n '/^check_permissions() {/,/^}/p' "$INSTALL_SH" >> "$FUNCTIONS"
@@ -147,6 +154,47 @@ test_check_permissions_includes_capacity_check_reads() {
   done
 }
 test_check_permissions_includes_capacity_check_reads
+
+test_denied_capacity_read_only_warns() {
+  local warn_log="${TMPDIR}/read-warn" confirm_log="${TMPDIR}/read-confirm" ok_log="${TMPDIR}/read-ok"
+  : > "$warn_log"; : > "$confirm_log"; : > "$ok_log"
+  CALLER_ARN='arn:aws:iam::123456789012:role/platform/Deployer'
+  info() { :; }
+  warn() { printf '%s\n' "$*" >> "$warn_log"; }
+  ok() { printf '%s\n' "$*" >> "$ok_log"; }
+  confirm_or_abort() { printf '%s\n' "$*" >> "$confirm_log"; }
+  aws() {
+    [[ "$1 $2" == "iam simulate-principal-policy" ]] || return 99
+    printf 'cloudwatch:GetMetricStatistics\tec2:DescribeInstances\n'
+  }
+
+  check_permissions >/dev/null
+  assert_contains "denied capacity read is named in a warning" \
+    "may not be able to read: cloudwatch:GetMetricStatistics ec2:DescribeInstances (non-fatal" "$(cat "$warn_log")"
+  assert_eq "denied capacity read alone asks nothing" "" "$(cat "$confirm_log")"
+  assert_eq "denied capacity read alone still verifies the deploy permissions" "Permissions verified" "$(cat "$ok_log")"
+}
+test_denied_capacity_read_only_warns
+
+test_denied_deploy_action_still_asks() {
+  local warn_log="${TMPDIR}/mixed-warn" confirm_log="${TMPDIR}/mixed-confirm"
+  : > "$warn_log"; : > "$confirm_log"
+  CALLER_ARN='arn:aws:iam::123456789012:role/platform/Deployer'
+  info() { :; }
+  warn() { printf '%s\n' "$*" >> "$warn_log"; }
+  ok() { :; }
+  confirm_or_abort() { printf '%s\n' "$*" >> "$confirm_log"; }
+  aws() {
+    [[ "$1 $2" == "iam simulate-principal-policy" ]] || return 99
+    printf 'iam:CreateRole\tcloudwatch:GetMetricStatistics\n'
+  }
+
+  check_permissions >/dev/null
+  assert_contains "denied deploy action is named as missing" "Some permissions may be missing: iam:CreateRole" "$(cat "$warn_log")"
+  assert_not_contains "missing-permission warning leaves out the capacity reads" "missing: iam:CreateRole cloudwatch" "$(cat "$warn_log")"
+  assert_eq "denied deploy action still asks" "Continue anyway?" "$(cat "$confirm_log")"
+}
+test_denied_deploy_action_still_asks
 
 test_check_permissions_verifies_direct_iam_role() {
   CALLER_ARN='arn:aws:iam::123456789012:role/platform/Admin'

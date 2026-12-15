@@ -2374,18 +2374,33 @@ check_permissions() {
     return 0
   fi
 
+  # Reads the instance capacity check makes. It goes on without them, so a
+  # denied one is a warning here, never a reason to stop.
+  local -a capacity_reads=("servicequotas:GetServiceQuota" "ec2:DescribeInstanceTypeOfferings"
+    "ec2:DescribeInstances" "ec2:DescribeInstanceTypes" "cloudwatch:GetMetricStatistics")
   if ! denied_actions=$(aws iam simulate-principal-policy \
       --policy-source-arn "$policy_source_arn" \
       --action-names "cloudformation:CreateStack" "iam:CreateRole" "ec2:CreateVpc" \
         "ec2:CreateVpcBlockPublicAccessExclusion" "ec2:DescribeVpcBlockPublicAccessExclusions" \
         "ec2:ModifyVpcBlockPublicAccessExclusion" "ec2:DeleteVpcBlockPublicAccessExclusion" \
-        "servicequotas:GetServiceQuota" "ec2:DescribeInstanceTypeOfferings" \
-        "ec2:DescribeInstances" "ec2:DescribeInstanceTypes" "cloudwatch:GetMetricStatistics" \
+        "${capacity_reads[@]}" \
       --query 'EvaluationResults[?EvalDecision!=`allowed`].EvalActionName' \
       --output text 2>&1); then
     warn "Could not verify deployment permissions: ${denied_actions}"
     confirm_or_abort "Continue without verified permissions?"
     return 0
+  fi
+
+  local action denied_required="" denied_reads=""
+  for action in $denied_actions; do
+    case " ${capacity_reads[*]} " in
+      *" ${action} "*) denied_reads+="${denied_reads:+ }${action}" ;;
+      *) denied_required+="${denied_required:+ }${action}" ;;
+    esac
+  done
+  denied_actions="$denied_required"
+  if [[ -n "$denied_reads" ]]; then
+    warn "The instance size check may not be able to read: ${denied_reads} (non-fatal; it checks with what it can read)"
   fi
 
   if [[ -n "$denied_actions" ]]; then
