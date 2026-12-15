@@ -15,6 +15,8 @@
 #   3. the pack default
 # An option given on this run always wins, so `--harness kiro-cli` still moves
 # a box back to Kiro CLI, and `--harness-model` still changes the model.
+# A harness or model changed in Kiro Crew's own settings since the install is
+# kept as well: a run that was not given one does not put the old one back.
 #
 # Not remembered, on purpose:
 #   kiro-api-key, telegram-bot-token   secrets
@@ -77,6 +79,12 @@ kirocrew_model_in_effect() {
   return 0
 }
 
+# kirocrew_backend_in_effect CFG_DIR — Kiro Crew's agent.acp_backend as it
+# reports it (claude, codex, kas, ...), or nothing when it cannot be read.
+kirocrew_backend_in_effect() {
+  PATH="${HOME}/.local/bin:${PATH}" KIROCREW_HOME="$1" kirocrew config get agent.acp_backend 2>/dev/null | head -1 || true
+}
+
 # kirocrew_options_resolve — fill every PACK_ARG_* that is still empty after
 # PACK_CONFIG and the command line were read. Sets KIROCREW_OPTIONS_KEPT to a
 # short list of what was kept from the box, for the log.
@@ -134,6 +142,24 @@ kirocrew_options_resolve() {
       was_model="$(kirocrew_model_in_effect "${cfg_dir}")"
     else
       was_model="$(pack_option_remembered "${pack}" harness-model)"
+    fi
+  fi
+
+  # Kiro Crew's own settings win over what the pack remembers: the harness and
+  # the model can be changed there (Settings → Agent Harness) after the
+  # install, and a run that was not told otherwise must not undo that.
+  local now_backend now_model
+  if [[ -n "${was_harness}" ]]; then
+    now_backend="$(kirocrew_backend_in_effect "${cfg_dir}")"
+    if [[ -n "${now_backend}" && "${now_backend}" != "$(kirocrew_harness_backend "${was_harness}")" ]]; then
+      [[ -n "${PACK_ARG_HARNESS}" ]] \
+        || KIROCREW_OPTIONS_KEPT+=" harness=(Kiro Crew's own setting '${now_backend}', changed since the pack set ${was_harness})"
+      was_harness=""; was_access=""; was_model=""
+    else
+      # Only where the pack set a model: with none (login access) the model
+      # is Kiro Crew's to keep, and the pack sets none.
+      now_model="$(kirocrew_model_in_effect "${cfg_dir}")"
+      [[ -z "${was_model}" ]] || was_model="${now_model:-${was_model}}"
     fi
   fi
 

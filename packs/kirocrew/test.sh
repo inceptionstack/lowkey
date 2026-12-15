@@ -940,8 +940,10 @@ box_run() {
     # Kiro Crew: remembers agent.model, records every other call.
     kirocrew() {
       if [[ "$*" == "config get agent.model" ]]; then cat "${HOME}/crew-model" 2>/dev/null || echo auto; return 0; fi
+      if [[ "$*" == "config get agent.acp_backend" ]]; then cat "${HOME}/crew-backend" 2>/dev/null || true; return 0; fi
       echo "kirocrew $*" >> "${CALLS}"
       if [[ "${1:-} ${2:-} ${3:-}" == "config set agent.model" ]]; then echo "$4" > "${HOME}/crew-model"; fi
+      if [[ "${1:-} ${2:-} ${3:-}" == "config set agent.acp_backend" ]]; then echo "${4:-kas}" > "${HOME}/crew-backend"; fi
     }
     kirocrew_harness_install() { echo "install $*" >> "${CALLS}"; }
     eval "real_$(declare -f kirocrew_region_in_effect)"
@@ -1115,6 +1117,32 @@ else
   fail "region given on a re-run was not kept: $(box_dump)"
 fi
 
+# Kiro Crew's own settings, changed by the owner after the install, are not undone.
+box_new
+box_run 'PACK_ARG_HARNESS=claude-code; PACK_ARG_REGION=us-west-2'
+echo us.anthropic.claude-opus-5-5 > "${RT}/home/crew-model"     # Settings: another model
+box_run ''
+if box_has "install claude-code bedrock us.anthropic.claude-opus-5-5 us-west-2" \
+   && box_has "kirocrew config set agent.model us.anthropic.claude-opus-5-5" \
+   && ! grep -q 'claude-sonnet-5-5' "${RT}/calls" && [[ "$(jq -r '.["harness-model"]' "${OPTS_FILE}")" == "us.anthropic.claude-opus-5-5" ]]; then
+  pass "model changed in Kiro Crew's settings since the install: a bare re-run keeps it"
+else
+  fail "bare re-run put the installed model back over the owner's choice: $(box_dump)"
+fi
+echo kas > "${RT}/home/crew-backend"                            # Settings: back to Kiro CLI
+box_run ''
+if ! grep -q '^kirocrew \|^install ' "${RT}/calls" && grep -q "kept=\[region=us-west-2 harness=(Kiro Crew's own setting 'kas'" "${RT}/calls"; then
+  pass "harness changed in Kiro Crew's settings since the install: a bare re-run leaves it alone"
+else
+  fail "bare re-run put the installed harness back over the owner's choice: $(box_dump)"
+fi
+box_run 'PACK_ARG_HARNESS=claude-code'
+if box_has "install claude-code bedrock us.anthropic.claude-sonnet-5-5 us-west-2" && box_has "kirocrew config set agent.acp_backend claude"; then
+  pass "and a harness named on the run still wins over that setting"
+else
+  fail "--harness claude-code after a settings change: $(box_dump)"
+fi
+
 # Boxes installed before options were remembered: no file. What is in effect
 # on the box is kept: harness marker, access, Kiro Crew's agent.model, region.
 old_box() {   # HARNESS MODEL REGION — a box as the pack left it before this fix
@@ -1122,6 +1150,7 @@ old_box() {   # HARNESS MODEL REGION — a box as the pack left it before this f
   mkdir -p "${RT}/home/.kiro/crew" "${RT}/home/.kiro/settings" "${RT}/home/.claude" "${RT}/home/.codex"
   [[ "$1" == "kiro-cli" ]] || echo "$1" > "${RT}/home/.kiro/crew/.lowkey-harness"
   echo "$2" > "${RT}/home/crew-model"
+  case "$1" in claude-code) echo claude ;; codex-cli) echo codex ;; *) echo kas ;; esac > "${RT}/home/crew-backend"
   printf 'export AWS_PROFILE="${AWS_PROFILE:-default}"\nexport AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-%s}"\n' "$3" > "${RT}/etc/loki-aws.sh"
   # What a bare re-run from before the fix left behind: the wrong region.
   printf '{"mcpServers":{"aws":{"args":["x","https://aws-mcp.us-east-1.api.aws/mcp","--metadata","AWS_REGION=us-east-1"]}}}\n' > "${RT}/home/.kiro/settings/mcp.json"
@@ -1173,7 +1202,7 @@ fi
 # Options remembered as Kiro CLI, then a pack from before the fix moved the box
 # to Claude Code (marker, no update to the remembered options): the marker wins.
 box_new; box_run ''
-mkdir -p "${RT}/home/.kiro/crew" "${RT}/home/.claude"; echo claude-code > "${RT}/home/.kiro/crew/.lowkey-harness"
+mkdir -p "${RT}/home/.kiro/crew" "${RT}/home/.claude"; echo claude-code > "${RT}/home/.kiro/crew/.lowkey-harness"; echo claude > "${RT}/home/crew-backend"
 echo us.anthropic.claude-sonnet-5-5 > "${RT}/home/crew-model"; echo '{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}' > "${RT}/home/.claude/settings.json"
 box_run ''
 if box_has "install claude-code bedrock us.anthropic.claude-sonnet-5-5 us-east-1" && ! box_has "kirocrew config set agent.acp_backend " \
