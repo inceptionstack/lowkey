@@ -353,7 +353,7 @@ install_aws_mcp_proxy "${REGION}" "${HOME}/.kiro/settings/mcp.json"
 # profile in ~/.aws/config, `aws` stops with "The config profile (default)
 # could not be found". Also repairs a box installed before bootstrap wrote it.
 step "AWS CLI default profile"
-if pack_aws_default_profile "${REGION}"; then
+if pack_aws_default_profile; then
   ok "~/.aws/config has a default profile (instance role, no keys)"
 else
   warn "Could not write ~/.aws/config (non-fatal) — aws needs AWS_PROFILE unset in a login shell"

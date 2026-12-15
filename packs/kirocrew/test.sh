@@ -1610,10 +1610,11 @@ aws_in() {
   esac
   env -i HOME="$2" PATH="${AT}/bin:/usr/bin:/bin" /bin/bash -c 'for f in $1; do source "$f"; done; aws sts get-caller-identity' _ "${files}" 2>&1
 }
-# aws_profile_unit HOME REGION — run the helper; prints its exit code.
+# aws_profile_unit HOME — run the helper; prints its exit code.
 aws_profile_unit() {
-  HOME="$1" /bin/bash -c 'set -uo pipefail; source "$1"; pack_aws_default_profile "$2"; echo "rc=$?"' _ "${COMMON_SH}" "$2" 2>&1
+  HOME="$1" /bin/bash -c 'set -uo pipefail; source "$1"; pack_aws_default_profile; echo "rc=$?"' _ "${COMMON_SH}" 2>&1
 }
+AWS_ADDED=$'# LowKey: the profile AWS_PROFILE=default names. No keys: the instance role is used.\n[default]'
 AWS_NOT_FOUND="The config profile (default) could not be found"
 AWS_WORKS="instance-role region=us-west-2"
 
@@ -1632,11 +1633,10 @@ else
   fail "old box not reproduced: login=$(aws_in login "${AT}/old") non-login=$(aws_in non-login "${AT}/old") service=$(aws_in service "${AT}/old")"
 fi
 
-if [[ "$(aws_profile_unit "${AT}/old" us-west-2)" == "rc=0" \
-   && "$(cat "${AT}/old/.aws/config")" == $'[default]\nregion = us-west-2\noutput = json' \
+if [[ "$(aws_profile_unit "${AT}/old")" == "rc=0" && "$(cat "${AT}/old/.aws/config")" == "${AWS_ADDED}" \
    && "$(stat -c '%a' "${AT}/old/.aws/config")" == "600" && "$(stat -c '%a' "${AT}/old/.aws")" == "700" \
    && "$(ls -A "${AT}/old/.aws")" == "config" ]]; then
-  pass "pack run on that box: ~/.aws/config gets [default] with the region, mode 600, and nothing else is written"
+  pass "pack run on that box: ~/.aws/config gets an empty [default], mode 600, and nothing else is written"
 else
   fail "helper wrote: $(ls -lA "${AT}/old/.aws" 2>&1 | tr '\n' ' ') $(tr '\n' ' ' < "${AT}/old/.aws/config" 2>&1)"
 fi
@@ -1646,13 +1646,18 @@ else
   fail "~/.aws holds a credential setting"
 fi
 aws_all_ok=1
-for kind in login non-login service; do
+for kind in login non-login; do
   [[ "$(aws_in "${kind}" "${AT}/old")" == "${AWS_WORKS}" ]] || { aws_all_ok=0; fail "${kind} after the pack run: $(aws_in "${kind}" "${AT}/old")"; }
 done
-[[ "${aws_all_ok}" == "1" ]] && pass "after the pack run: aws works in a login shell, a non-login shell and the service environment"
+[[ "${aws_all_ok}" == "1" ]] && pass "after the pack run: aws works in a login shell and a non-login shell, region from the shell files"
+if [[ "$(aws_in service "${AT}/old")" == "instance-role region=" ]]; then
+  pass "after the pack run: the service environment works as before, and the file gives it no region of its own"
+else
+  fail "service environment after the pack run: $(aws_in service "${AT}/old")"
+fi
 
 AWS_CFG_SUM="$(sha256sum "${AT}/old/.aws/config")"
-if [[ "$(aws_profile_unit "${AT}/old" eu-west-1)" == "rc=0" && "$(aws_profile_unit "${AT}/old" eu-west-1)" == "rc=0" \
+if [[ "$(aws_profile_unit "${AT}/old")" == "rc=0" && "$(aws_profile_unit "${AT}/old")" == "rc=0" \
    && "$(sha256sum "${AT}/old/.aws/config")" == "${AWS_CFG_SUM}" ]]; then
   pass "second and third run: the file is byte-for-byte the same (an existing [default] is never rewritten)"
 else
@@ -1660,8 +1665,8 @@ else
 fi
 
 mkdir -p "${AT}/own/.aws"; printf '[profile work]\nregion = eu-central-1' > "${AT}/own/.aws/config"
-if [[ "$(aws_profile_unit "${AT}/own" us-west-2)" == "rc=0" \
-   && "$(cat "${AT}/own/.aws/config")" == $'[profile work]\nregion = eu-central-1\n[default]\nregion = us-west-2\noutput = json' \
+if [[ "$(aws_profile_unit "${AT}/own")" == "rc=0" \
+   && "$(cat "${AT}/own/.aws/config")" == $'[profile work]\nregion = eu-central-1\n'"${AWS_ADDED}" \
    && "$(aws_in login "${AT}/own")" == "${AWS_WORKS}" ]]; then
   pass "config with the owner's own profile and no [default]: [default] is added, their profile is kept"
 else
@@ -1669,19 +1674,26 @@ else
 fi
 
 # bootstrap's own step, cut out and run for the profile that used to be skipped.
-mkdir -p "${AT}/fresh"
+mkdir -p "${AT}/fresh" "${AT}/builder/.aws"
+printf '[default]\nregion = eu-west-1\noutput = json\n' > "${AT}/builder/.aws/config"
+AWS_CFG_SUM="$(sha256sum "${AT}/builder/.aws/config")"
+if [[ "$(aws_profile_unit "${AT}/builder")" == "rc=0" && "$(sha256sum "${AT}/builder/.aws/config")" == "${AWS_CFG_SUM}" ]]; then
+  pass "box that already has [default] (builder, account_assistant, a fresh install): the pack run does not touch the file"
+else
+  fail "an existing [default] was changed: $(tr '\n' ' ' < "${AT}/builder/.aws/config")"
+fi
 awk '/^# ---- AWS CLI default profile ----$/ {on=1} /^# ---- Enable linger/ {on=0} on' "${BOOTSTRAP}" > "${AT}/aws-step.sh"
 if [[ -s "${AT}/aws-step.sh" ]] \
    && OC_HOME="${AT}/fresh" REGION=us-west-2 PROFILE_NAME=personal_assistant /bin/bash -c 'set -euo pipefail; step() { :; }; ok() { :; }; info() { :; }; chown() { :; }; source "$1"' _ "${AT}/aws-step.sh" >/dev/null 2>&1 \
    && [[ "$(cat "${AT}/fresh/.aws/config")" == $'[default]\nregion = us-west-2\noutput = json' ]] \
    && [[ "$(stat -c '%a' "${AT}/fresh/.aws/config")" == "600" && "$(ls -A "${AT}/fresh/.aws")" == "config" ]] \
    && [[ "$(aws_in login "${AT}/fresh")" == "${AWS_WORKS}" ]]; then
-  pass "fresh install, personal_assistant: bootstrap writes the same ~/.aws/config and a login shell works"
+  pass "fresh install, personal_assistant: bootstrap writes ~/.aws/config with the stack's region and a login shell works"
 else
   fail "bootstrap's AWS CLI step did not write a default profile for personal_assistant"
 fi
-if grep -qF 'pack_aws_default_profile "${REGION}"' "${INSTALL}"; then
-  pass "install.sh calls pack_aws_default_profile with the pack's region"
+if grep -qE '^if pack_aws_default_profile; then' "${INSTALL}"; then
+  pass "install.sh calls pack_aws_default_profile"
 else
   fail "install.sh does not call pack_aws_default_profile"
 fi
