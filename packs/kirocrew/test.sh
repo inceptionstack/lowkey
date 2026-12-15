@@ -1692,10 +1692,27 @@ if [[ -s "${AT}/aws-step.sh" ]] \
 else
   fail "bootstrap's AWS CLI step did not write a default profile for personal_assistant"
 fi
-if grep -qE '^if pack_aws_default_profile; then' "${INSTALL}"; then
-  pass "install.sh calls pack_aws_default_profile"
+# bootstrap's step run again, and on a box whose config holds the owner's profile.
+aws_bootstrap_step() {  # aws_bootstrap_step HOME
+  OC_HOME="$1" REGION=us-west-2 PROFILE_NAME=personal_assistant /bin/bash -c 'set -euo pipefail; step() { :; }; ok() { :; }; info() { :; }; chown() { :; }; source "$1"' _ "${AT}/aws-step.sh" >/dev/null 2>&1
+}
+AWS_CFG_SUM="$(sha256sum "${AT}/fresh/.aws/config")"
+mkdir -p "${AT}/sso/.aws"; printf '[profile work]\nsso_region = eu-central-1\n' > "${AT}/sso/.aws/config"
+if aws_bootstrap_step "${AT}/fresh" && [[ "$(sha256sum "${AT}/fresh/.aws/config")" == "${AWS_CFG_SUM}" ]] \
+   && aws_bootstrap_step "${AT}/sso" \
+   && [[ "$(cat "${AT}/sso/.aws/config")" == $'[profile work]\nsso_region = eu-central-1\n[default]\nregion = us-west-2\noutput = json' ]]; then
+  pass "bootstrap run again: the file is unchanged, and a config with the owner's own profile keeps it"
 else
-  fail "install.sh does not call pack_aws_default_profile"
+  fail "bootstrap's AWS CLI step rewrote an existing config: $(tr '\n' ' ' < "${AT}/sso/.aws/config")"
+fi
+# The repair has to come before the pack's first `aws` call (--from-secret),
+# or a re-run from a login shell on an old box stops before it is repaired.
+aws_fix_line="$(grep -nE '^if pack_aws_default_profile; then' "${INSTALL}" | head -1 | cut -d: -f1)"
+aws_first_call="$(grep -nE '(^|[^[:alnum:]_"-])aws [a-z0-9-]+ [a-z]' "${INSTALL}" | grep -v '^[0-9]*:[[:space:]]*#' | head -1 | cut -d: -f1)"
+if [[ -n "${aws_fix_line}" && -n "${aws_first_call}" && "${aws_fix_line}" -lt "${aws_first_call}" ]]; then
+  pass "install.sh calls pack_aws_default_profile before its first aws call"
+else
+  fail "install.sh must call pack_aws_default_profile before its first aws call (helper line ${aws_fix_line:-none}, first aws call line ${aws_first_call:-none})"
 fi
 rm -rf "${AT}"
 

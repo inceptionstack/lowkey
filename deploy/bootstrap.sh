@@ -714,14 +714,19 @@ ok "Workspace ready"
 # region only, no keys: credentials come from the instance role.
 step "AWS CLI Config"
 mkdir -p "${OC_HOME}/.aws"
-cat > "${OC_HOME}/.aws/config" <<AWSCFG
+if grep -qE '^\[default\]' "${OC_HOME}/.aws/config" 2>/dev/null; then
+  info "AWS CLI default profile already there, left as it is"
+else
+  # Append: a config file with the owner's own profiles is kept.
+  cat >> "${OC_HOME}/.aws/config" <<AWSCFG
 [default]
 region = ${REGION}
 output = json
 AWSCFG
+  ok "AWS CLI default profile set (region=${REGION})"
+fi
 chmod 600 "${OC_HOME}/.aws/config"
 chown -R ec2-user:ec2-user "${OC_HOME}/.aws"
-ok "AWS CLI default profile set (region=${REGION})"
 
 # ---- Enable linger for ec2-user (allows user systemd services to survive logout) ----
 step "Enable Linger"
