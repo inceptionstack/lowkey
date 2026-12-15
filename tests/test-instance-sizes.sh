@@ -758,6 +758,7 @@ fake_vcpus() {
   case "$1" in
     m7i.2xlarge|trn1.2xlarge) echo 8 ;;
     c7i.8xlarge) echo 32 ;;
+    m9fake.*) echo 2 ;;
     *) instance_size_field "$1" 2 ;;
   esac
 }
@@ -912,6 +913,16 @@ FAKE_INSTANCES='m7g.16xlarge\ton-demand\tdefault\nzz9.nope\ton-demand\tdefault'
 run_capacity >/dev/null
 assert_contains "a type with no vCPU answer makes the list unreadable, not a smaller sum" \
   "WARN Could not read the vCPUs already in use" "$(cat "$MSG_LOG")"
+
+# 150 distinct types: describe-instance-types is called in batches of at most 100
+many_types=""
+for n in $(seq 1 150); do many_types+="m9fake.x${n}\\ton-demand\\tdefault\\n"; done
+reset_capacity; FAKE_QUOTA="364.0"; FAKE_CW="error"; FAKE_INSTANCES="${many_types%\\n}"; AUTO_YES=true
+assert_eq "150 distinct types: 300 in use, 64 left, fits" "rc=0" "$(run_capacity)"
+assert_contains "150 distinct types: summed across batches" "in use 300, limit 364, left 64" "$(cat "$MSG_LOG")"
+assert_eq "150 distinct types: two describe-instance-types calls" "2" "$(grep -c 'describe-instance-types' "$AWS_LOG")"
+batch_sizes=$(grep 'describe-instance-types' "$AWS_LOG" | while read -r line; do printf '%s ' "$(grep -o 'm9fake\.x[0-9]*' <<< "$line" | wc -l | tr -d ' ')"; done)
+assert_eq "150 distinct types: batches of 100 and 50" "100 50 " "$batch_sizes"
 
 for mode_yes in false true; do
   reset_capacity; AUTO_YES=$mode_yes; FAKE_QUOTA="64.0"; FAKE_CW="error"; FAKE_INSTANCES="error"

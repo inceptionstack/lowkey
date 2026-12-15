@@ -2267,15 +2267,24 @@ instance_vcpus_in_use() {
     if [[ ${#types[@]} -eq 0 ]]; then
       listed=0
     else
-      # shortcut: one describe-instance-types call takes up to 100 distinct
-      # types; split the list if an account ever runs more.
+      # describe-instance-types takes at most 100 types per call
       local -a uniq_types=()
+      local i batch read_ok=true
       while IFS= read -r type; do uniq_types+=("$type"); done < <(printf '%s\n' "${types[@]}" | sort -u)
-      if vcpus=$(aws ec2 describe-instance-types --region "$region" --instance-types "${uniq_types[@]}" \
-          --query 'InstanceTypes[].[InstanceType, VCpuInfo.DefaultVCpus]' --output text 2>/dev/null); then
+      vcpus=""
+      for ((i = 0; i < ${#uniq_types[@]}; i += 100)); do
+        if batch=$(aws ec2 describe-instance-types --region "$region" --instance-types "${uniq_types[@]:i:100}" \
+            --query 'InstanceTypes[].[InstanceType, VCpuInfo.DefaultVCpus]' --output text 2>/dev/null); then
+          vcpus+="${batch}"$'\n'
+        else
+          read_ok=false
+          break
+        fi
+      done
+      if [[ "$read_ok" == true ]]; then
         listed=$(awk 'NR == FNR { v[$1] = $2; next } { if (!($1 in v) || v[$1] !~ /^[0-9]+$/) { bad = 1 } else { n += v[$1] } }
                       END { if (bad) print "x"; else print n + 0 }' \
-          <(printf '%s\n' "$vcpus") <(printf '%s\n' "${types[@]}"))
+          <(printf '%s' "$vcpus") <(printf '%s\n' "${types[@]}"))
       else
         listed=""
       fi
