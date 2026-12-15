@@ -1182,6 +1182,116 @@ else
 fi
 rm -rf "${DT}"
 
+# ── Second run of the pack (repeat-safe steps) ───────────────────────────────
+header "second run: Kiro CLI step (tool already present, no terminal)"
+COMMON_SH="${REPO_DIR}/packs/common.sh"
+RT="$(mktemp -d)"
+
+# kiro_cli_unit HAVE LATEST — run kiro_cli_install with no terminal (setsid),
+#   HAVE:   version the fake kiro-cli on PATH reports ("" = not installed)
+#   LATEST: version the fake release manifest names ("" = cannot be read)
+# The fake installer behaves like the upstream one: with a kiro-cli present it
+# exits 1 unless it gets --force or a terminal. ${RT}/ran records its args.
+kiro_cli_unit() {
+  rm -rf "${RT}/bin" "${RT}/ran" "${RT}/out"; mkdir -p "${RT}/bin"
+  if [[ -n "$1" ]]; then
+    printf '#!/bin/sh\necho "kiro-cli %s"\n' "$1" > "${RT}/bin/kiro-cli"; chmod +x "${RT}/bin/kiro-cli"
+  fi
+  cat > "${RT}/bin/curl" <<CURL
+#!/usr/bin/env bash
+out=""; while [[ \$# -gt 0 ]]; do [[ "\$1" == "-o" ]] && out="\$2"; shift; done
+if [[ -n "\${out}" ]]; then
+  cat > "\${out}" <<'INSTALLER'
+echo "installer \$*" >> "${RT}/ran"
+if [ -x "${RT}/bin/kiro-cli" ] && [ "\$1" != "--force" ] && ! { : < /dev/tty; } 2>/dev/null; then
+  echo "No terminal to confirm replacing the existing Kiro CLI installation." >&2; exit 1
+fi
+INSTALLER
+elif [[ -n "$2" ]]; then
+  printf '{\n  "version": "%s",\n  "packages": []\n}\n' "$2"
+else
+  exit 22
+fi
+CURL
+  chmod +x "${RT}/bin/curl"
+  PATH="${RT}/bin:/usr/bin:/bin" setsid bash -c 'set -euo pipefail; source "$1"; kiro_cli_install bash' _ "${COMMON_SH}" > "${RT}/out" 2>&1
+}
+
+if kiro_cli_unit "3.10.3" "3.10.3" && [[ ! -e "${RT}/ran" ]] && grep -q "not reinstalled" "${RT}/out"; then
+  pass "Kiro CLI already at the latest version, no terminal: exit 0, installer not run"
+else
+  fail "Kiro CLI at latest was not skipped: $(cat "${RT}/out" "${RT}/ran" 2>/dev/null | tr '\n' ';')"
+fi
+
+if kiro_cli_unit "3.9.0" "3.10.3" && grep -qxF "installer --force" "${RT}/ran"; then
+  pass "Kiro CLI below the latest version, no terminal: upgraded with --force, exit 0"
+else
+  fail "older Kiro CLI was not upgraded with --force: $(cat "${RT}/out" "${RT}/ran" 2>/dev/null | tr '\n' ';')"
+fi
+
+if kiro_cli_unit "3.10.3" "3.9.0" && [[ ! -e "${RT}/ran" ]]; then
+  pass "Kiro CLI newer than the channel's latest is never downgraded"
+else
+  fail "newer Kiro CLI was replaced: $(cat "${RT}/out" "${RT}/ran" 2>/dev/null | tr '\n' ';')"
+fi
+
+if kiro_cli_unit "3.10.3" "" && [[ ! -e "${RT}/ran" ]] && grep -q "keeping the installed one" "${RT}/out"; then
+  pass "Kiro CLI present, latest version unreadable: kept, exit 0"
+else
+  fail "unreadable latest version did not keep the install: $(cat "${RT}/out" "${RT}/ran" 2>/dev/null | tr '\n' ';')"
+fi
+
+if kiro_cli_unit "" "3.10.3" && grep -q "^installer" "${RT}/ran"; then
+  pass "no Kiro CLI on the box: the upstream installer runs (first install)"
+else
+  fail "first install did not run the installer: $(cat "${RT}/out" 2>/dev/null | tr '\n' ';')"
+fi
+
+for f in "${INSTALL}" "${REPO_DIR}/packs/kiro-cli/install.sh"; do
+  if grep -q '^ *kiro_cli_install ' "${f}" && ! grep -q 'bash /tmp/install-kiro-cli.sh' "${f}"; then
+    pass "$(basename "$(dirname "${f}")")/install.sh installs Kiro CLI through kiro_cli_install only"
+  else
+    fail "$(basename "$(dirname "${f}")")/install.sh still runs the upstream Kiro CLI installer directly"
+  fi
+done
+
+header "second run: Kiro Crew step (pinned version already present)"
+STEP9="$(sed -n '/^# ── Step 9:/,/^# Refresh PATH$/p' "${INSTALL}" | sed '$d')"
+# crew_step_unit HAVE WANT — run step 9 with kirocrew/curl/sh stubbed; prints
+# the installer call (if any) and the final KIROCREW_REPLACED.
+crew_step_unit() {
+  ( set -euo pipefail
+    HOME="${RT}"; CHANNEL=stable; KIROCREW_VERSION="$2"; KIROCREW_HOME_OVERRIDE=""; KIROCREW_PY=""
+    step() { :; }; ok() { :; }; log() { :; }; fail() { echo "FAIL $*"; exit 1; }
+    curl() { :; }; rm() { :; }; sh() { echo "installer ${*:2}"; }
+    if [[ -n "$1" ]]; then eval "kirocrew() { echo \"kirocrew $1\"; }"
+    else command() { [[ "$2" != kirocrew ]] && builtin command "$@"; }; fi  # hide a real one
+    eval "${STEP9}"
+    echo "replaced=${KIROCREW_REPLACED}" )
+}
+if [[ -n "${STEP9}" && "$(crew_step_unit 0.15.0 0.15.0 | tr '\n' ';')" == "replaced=false;" ]]; then
+  pass "pinned Kiro Crew already installed: upstream installer not run"
+else
+  fail "pinned Kiro Crew already installed, but: $(crew_step_unit 0.15.0 0.15.0 | tr '\n' ';')"
+fi
+if [[ "$(crew_step_unit 0.14.2 0.15.0 | tr '\n' ';')" == "installer --channel stable --version 0.15.0;replaced=true;" ]]; then
+  pass "Kiro Crew below the pin: upgraded, gateway marked for restart"
+else
+  fail "Kiro Crew below the pin: $(crew_step_unit 0.14.2 0.15.0 | tr '\n' ';')"
+fi
+if [[ "$(crew_step_unit "" 0.15.0 | tr '\n' ';')" == "installer --channel stable --version 0.15.0;replaced=false;" ]]; then
+  pass "no Kiro Crew on the box: installer runs, no restart asked (first install)"
+else
+  fail "first Kiro Crew install: $(crew_step_unit "" 0.15.0 | tr '\n' ';')"
+fi
+if grep -q '\[\[ "${KIROCREW_REPLACED}" == "true" \]\] && gw_action=restart' "${INSTALL}" \
+   && grep -q 'sudo systemctl "${gw_action}" kirocrew-gateway.service' "${INSTALL}"; then
+  pass "gateway service is restarted after an upgrade, started otherwise"
+else
+  fail "gateway service start/restart choice not found in install.sh"
+fi
+rm -rf "${RT}"
+
 header "registry consistency"
 
 if grep -q "^  kirocrew:" "${REPO_DIR}/packs/registry.yaml" 2>/dev/null; then

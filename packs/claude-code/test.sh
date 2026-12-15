@@ -558,6 +558,34 @@ else
   fail "install.sh does not use mkdir -p"
 fi
 
+# A second run: the pinned version is already here → the installer is not run.
+# The install step is cut out of install.sh and run with claude/curl/bash stubbed.
+CC_STEP="$(sed -n '/^step "Installing Claude Code"/,/^if ! command -v claude/p' "${INSTALL}" | sed '1d;$d')"
+cc_step_unit() {  # HAVE WANT → prints the commands the step ran
+  ( set -euo pipefail
+    HOME="$(mktemp -d)"; CC_VERSION="$2"
+    ok() { :; }; log() { :; }
+    curl() { echo "curl"; }; bash() { echo "installer ${*:2}"; }; rm() { :; }
+    if [[ -n "$1" ]]; then eval "claude() { echo \"$1 (Claude Code)\"; }"
+    else command() { [[ "$2" != claude ]] && builtin command "$@"; }; fi  # hide a real one
+    eval "${CC_STEP}" )
+}
+if [[ -n "${CC_STEP}" && -z "$(cc_step_unit 2.1.332 2.1.332)" ]]; then
+  pass "pinned Claude Code already installed: installer not run"
+else
+  fail "pinned Claude Code already installed, but the step ran: $(cc_step_unit 2.1.332 2.1.332 | tr '\n' ';')"
+fi
+if [[ "$(cc_step_unit 2.1.100 2.1.332 | tr '\n' ';')" == "curl;installer 2.1.332;" ]]; then
+  pass "Claude Code below the pin: installer runs with the pinned version"
+else
+  fail "Claude Code below the pin was not upgraded: $(cc_step_unit 2.1.100 2.1.332 | tr '\n' ';')"
+fi
+if [[ "$(cc_step_unit "" 2.1.332 | tr '\n' ';')" == "curl;installer 2.1.332;" ]]; then
+  pass "no Claude Code on the box: installer runs (first install)"
+else
+  fail "first install did not run the installer: $(cc_step_unit "" 2.1.332 | tr '\n' ';')"
+fi
+
 # ── Test: claude command available (LIVE — skippable) ─────────────────────────
 header "Test: claude command (live environment)"
 

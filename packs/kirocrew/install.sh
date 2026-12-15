@@ -613,23 +613,42 @@ if [[ -n "${KIROCREW_PY}" && "${KIROCREW_PY}" != "python3" ]]; then
   log "Prepended ${KIROCREW_PY} as python3 in PATH for upstream installer"
 fi
 
-log "Running: curl -fsSL ${KIROCREW_INSTALLER_URL} | sh -s -- ${KIROCREW_INSTALLER_ARGS[*]}"
+# A re-run of the pack with the pinned version already here installs nothing:
+# the upstream installer would rebuild the tree the running gateway was loaded
+# from. KIROCREW_REPLACED: an existing install was replaced by another
+# version, so step 16 must restart the gateway service, not only start it.
+KIROCREW_REPLACED=false
+KIROCREW_HAVE=""
+if command -v kirocrew &>/dev/null; then
+  KIROCREW_HAVE="$(kirocrew --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+[^ ]*' | head -1 || true)"
+fi
 
-# Download to temp file first (avoid truncated-script execution on network failure)
-curl -fsSL "${KIROCREW_INSTALLER_URL}" -o /tmp/install-kirocrew.sh || {
-  fail "Failed to download KiroCrew installer. Possible causes:
+if [[ -n "${KIROCREW_HAVE}" && "${KIROCREW_HAVE}" == "${KIROCREW_VERSION}" ]]; then
+  ok "KiroCrew ${KIROCREW_HAVE} already installed — not reinstalled"
+else
+  if [[ -n "${KIROCREW_HAVE}" ]]; then
+    KIROCREW_REPLACED=true
+    log "KiroCrew ${KIROCREW_HAVE} installed, wanted ${KIROCREW_VERSION:-latest} — replacing"
+  fi
+
+  log "Running: curl -fsSL ${KIROCREW_INSTALLER_URL} | sh -s -- ${KIROCREW_INSTALLER_ARGS[*]}"
+
+  # Download to temp file first (avoid truncated-script execution on network failure)
+  curl -fsSL "${KIROCREW_INSTALLER_URL}" -o /tmp/install-kirocrew.sh || {
+    fail "Failed to download KiroCrew installer. Possible causes:
   - Network: check DNS/proxy/firewall for download.crew.kiro.dev
   - CDN: the installer URL may be temporarily unavailable"
-}
+  }
 
-if ! sh /tmp/install-kirocrew.sh "${KIROCREW_INSTALLER_ARGS[@]}"; then
-  rm -f /tmp/install-kirocrew.sh
-  fail "KiroCrew installer failed. Possible causes:
+  if ! sh /tmp/install-kirocrew.sh "${KIROCREW_INSTALLER_ARGS[@]}"; then
+    rm -f /tmp/install-kirocrew.sh
+    fail "KiroCrew installer failed. Possible causes:
   - Python: KiroCrew v0.15.0 requires 3.12+; the official installer provisions managed CPython 3.12 by default, or use a supported system interpreter
   - OpenSSL: required for signature verification
   - Channel: '${CHANNEL}' may not have a published release yet"
+  fi
+  rm -f /tmp/install-kirocrew.sh
 fi
-rm -f /tmp/install-kirocrew.sh
 
 # Refresh PATH
 export PATH="${HOME}/.local/bin:${PATH}"
@@ -993,7 +1012,11 @@ if [[ "${START_GATEWAY}" == "true" ]]; then
 
     sudo systemctl daemon-reload
     sudo systemctl enable kirocrew-gateway.service
-    if sudo systemctl start kirocrew-gateway.service; then
+    # "start" does nothing to a running service; after an upgrade the gateway
+    # has to be restarted to run the new version.
+    gw_action=start
+    [[ "${KIROCREW_REPLACED}" == "true" ]] && gw_action=restart
+    if sudo systemctl "${gw_action}" kirocrew-gateway.service; then
       # Verify
       sleep 2
       if systemctl is-active --quiet kirocrew-gateway.service; then
