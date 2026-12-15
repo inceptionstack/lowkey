@@ -388,6 +388,28 @@ pack_link_tool() {
   return 1
 }
 
+# ── pack_aws_default_profile ──────────────────────────────────────────────────
+# Make sure ~/.aws/config has a [default] profile.
+# Usage: pack_aws_default_profile
+# deploy/bootstrap.sh exports AWS_PROFILE=default in /etc/profile.d/loki-aws.sh
+# and ~/.bashrc (OpenClaw's SDK check wants the variable set). With it set, the
+# AWS CLI and botocore refuse to run unless the config file has that profile:
+# "The config profile (default) could not be found".
+# The profile added here is empty on purpose. No keys: credentials still come
+# from the EC2 instance role. No region: a pack run by hand may not know the
+# stack's region, so the region keeps coming from where it came from before
+# (AWS_DEFAULT_REGION in the shell files, else the instance metadata).
+# A [default] profile that is already there is left as it is, and
+# ~/.aws/credentials is never read or written.
+pack_aws_default_profile() {
+  local cfg="${HOME}/.aws/config"
+  grep -qE '^\[default\]' "${cfg}" 2>/dev/null && return 0
+  ( umask 077
+    mkdir -p "${HOME}/.aws"
+    [[ ! -s "${cfg}" ]] || printf '\n' >> "${cfg}"
+    printf '# LowKey: the profile AWS_PROFILE=default names. No keys: the instance role is used.\n[default]\n' >> "${cfg}" )
+}
+
 # ── install_aws_mcp_proxy ─────────────────────────────────────────────────────
 # Install and wire mcp-proxy-for-aws (official AWS MCP server successor).
 # Writes ~/.kiro/agents/aws-mcp.json (kiro format) or ~/.config/mcp/aws.json.

@@ -219,6 +219,17 @@ if [[ -n "${PACK_ARG_API_KEY}" ]]; then
   warn "/proc/<pid>/cmdline. Consider rotating and switching to --from-secret."
 fi
 
+# AWS CLI default profile, before the first `aws` call below.
+# Login shells export AWS_PROFILE=default (deploy/bootstrap.sh). Without that
+# profile in ~/.aws/config, `aws` stops with "The config profile (default)
+# could not be found". This also repairs a box installed before bootstrap
+# wrote the file for every profile.
+if pack_aws_default_profile; then
+  ok "~/.aws/config has a default profile (instance role, no keys)"
+else
+  warn "Could not write ~/.aws/config (non-fatal) — aws needs AWS_PROFILE unset in a login shell"
+fi
+
 # Resolve --from-secret → KIRO_API_KEY
 if [[ -n "${PACK_ARG_FROM_SECRET}" ]]; then
   log "Resolving Kiro API key from Secrets Manager: ${PACK_ARG_FROM_SECRET}"
