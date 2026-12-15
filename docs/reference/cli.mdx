@@ -82,6 +82,18 @@ curl -sfL install.lowkey.run | bash -s -- -y \
 Advanced mode still honors `-y` for prompts that have a clear default; it only asks for the ones that genuinely need a decision.
 </Info>
 
+## Reusing a VPC
+
+Every `-y` install creates its own VPC. To put a deployment in an existing VPC, name it:
+
+```bash
+curl -sfL install.lowkey.run | bash -s -- -y \
+  --pack openclaw --profile builder \
+  --vpc-id vpc-0abc123
+```
+
+The installer stops if that VPC is not usable now: see [VPC defaults](/reference/simple-mode-defaults#vpc).
+
 ## Connect via SSM
 
 Once the stack is `CREATE_COMPLETE`:
