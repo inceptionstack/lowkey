@@ -280,40 +280,83 @@ run_optional_sidecar() {
 # Prefers 'npx skills add' (official method). Falls back to sparse git clone.
 # Best-effort: never fails the parent installer.
 # Duplicate loki-skills are overwritten by the toolkit (newer, preferred).
+#
+# 'skills add' has no target option: it writes ./.agents, ./.claude and
+# skills-lock.json into its working directory. cloud-init and SSM start a pack
+# in "/", where the pack's user cannot write. So it runs in a private staging
+# directory beside the target, and each skill is then copied to
+# <target_dir>/<skill-name>/SKILL.md, the one layout every agent reads.
 install_aws_toolkit_skills() {
   local target_dir="$1"
   local toolkit_repo="aws/agent-toolkit-for-aws"
   local toolkit_skills_path="skills"
 
-  mkdir -p "${target_dir}"
+  # cloud-init can start a pack with HOME unset; npm and git both need one.
+  local home="${HOME:-}"
+  [[ -n "${home}" ]] || home="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6 || true)"
 
+  local stage=""
+  if [[ "${target_dir}" != /* || -z "${home}" ]] || ! mkdir -p "${target_dir}" 2>/dev/null \
+     || ! stage="$(mktemp -d "${target_dir%/}.staging.XXXXXX" 2>/dev/null)"; then
+    warn "AWS Agent Toolkit skills: cannot write ${target_dir:-<empty path>} as $(id -un) — skipping (non-fatal)"
+    return 0
+  fi
+
+  local installed=0
   if command -v npx &>/dev/null; then
     log "Installing AWS Agent Toolkit skills via npx → ${target_dir}"
-    SKILLS_DIR="${target_dir}" npx --yes skills add "${toolkit_repo}/${toolkit_skills_path}" --yes \
-      2>&1 | grep -v "^npm warn" || true
-    if [[ -d "${target_dir}/core-skills" || -d "${target_dir}/specialized-skills" ]]; then
+    local rc=0
+    (cd "${stage}" && HOME="${home}" npx --yes skills add "${toolkit_repo}/${toolkit_skills_path}" --yes) \
+      > "${stage}/npx.log" 2>&1 || rc=$?
+    if [[ "${rc}" -eq 0 ]] && _toolkit_skills_copy "${stage}/.agents/skills" "${target_dir}"; then
+      installed=1
       ok "AWS Agent Toolkit skills installed → ${target_dir}"
-      return 0
+    else
+      # One line, not the tool's whole output.
+      local why
+      why="$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "${stage}/npx.log" | grep -v '^npm \(warn\|notice\)' | grep '[[:alnum:]]' | tail -1 | cut -c1-200 || true)"
+      warn "npx skills add failed (exit ${rc}${why:+: ${why}}) — falling back to git clone"
     fi
-    warn "npx skills add returned but skills dirs not found — falling back to git clone"
   fi
 
   # Fallback: sparse git clone of skills subtree
-  local tmp_clone; tmp_clone="$(mktemp -d)"
-  if git clone --depth=1 --filter=blob:none --sparse \
-      "https://github.com/${toolkit_repo}.git" "${tmp_clone}" 2>/dev/null; then
-    git -C "${tmp_clone}" sparse-checkout set "${toolkit_skills_path}" 2>/dev/null
-    if [[ -d "${tmp_clone}/${toolkit_skills_path}" ]]; then
-      cp -r "${tmp_clone}/${toolkit_skills_path}/." "${target_dir}/"
-      ok "AWS Agent Toolkit skills installed (git clone fallback) → ${target_dir}"
+  if [[ "${installed}" -eq 0 ]]; then
+    if HOME="${home}" git clone --depth=1 --filter=blob:none --sparse \
+        "https://github.com/${toolkit_repo}.git" "${stage}/clone" 2>/dev/null \
+       && HOME="${home}" git -C "${stage}/clone" sparse-checkout set "${toolkit_skills_path}" 2>/dev/null; then
+      if _toolkit_skills_copy "${stage}/clone/${toolkit_skills_path}" "${target_dir}"; then
+        installed=1
+        ok "AWS Agent Toolkit skills installed (git clone fallback) → ${target_dir}"
+      else
+        warn "AWS Agent Toolkit skills: sparse checkout empty — skipping"
+      fi
     else
-      warn "AWS Agent Toolkit skills: sparse checkout empty — skipping"
+      warn "AWS Agent Toolkit skills: git clone failed — skipping (non-fatal)"
     fi
-  else
-    warn "AWS Agent Toolkit skills: git clone failed — skipping (non-fatal)"
   fi
-  rm -rf "${tmp_clone}"
+
+  # Earlier versions of this step left the toolkit's own folder tree here
+  # (<target>/core-skills/<skill>/...), which no agent reads.
+  if [[ "${installed}" -eq 1 ]]; then
+    rm -rf "${target_dir}/core-skills" "${target_dir}/specialized-skills"
+  fi
+  rm -rf "${stage}"
   return 0
+}
+
+# Copy every skill under <src> (a directory that holds SKILL.md, at any depth)
+# to <target>/<skill-name>, replacing a skill of the same name.
+# Returns 1 when <src> holds no skill.
+_toolkit_skills_copy() {
+  local src="$1" target="$2" skill_md dir name n=0
+  [[ -d "${src}" ]] || return 1
+  while IFS= read -r skill_md; do
+    dir="$(dirname "${skill_md}")"; name="$(basename "${dir}")"
+    rm -rf "${target:?}/${name}"
+    cp -R "${dir}" "${target}/${name}" || return 1
+    n=$((n+1))
+  done < <(find "${src}" -name SKILL.md -type f | sort)
+  [[ "${n}" -gt 0 ]]
 }
 
 # ── install_aws_mcp_proxy ─────────────────────────────────────────────────────
