@@ -138,6 +138,13 @@ function requestTarget(request) {
   return (request.uri || '/') + (request.querystring ? `?${request.querystring}` : '');
 }
 
+// Browsers label every request with Sec-Fetch-Mode. No label (curl, an old
+// browser) is treated as a page load, as before.
+function isPageLoad(request) {
+  const mode = request.headers['sec-fetch-mode'];
+  return !mode || !mode[0] || mode[0].value === 'navigate';
+}
+
 function readReturnCookie(request) {
   for (const header of request.headers.cookie || []) {
     for (const part of String(header.value).split(';')) {
@@ -218,6 +225,11 @@ async function route(auth, cognitoDomain, event) {
   const location = (result.headers.location || [{}])[0].value || '';
   const target = safeReturnTarget(requestTarget(request), host);
   if (location.startsWith(`https://${cognitoDomain}/`)) {
+    // Only a page load starts a sign-in. A background request (fetch, image,
+    // websocket) from a signed-out page gets a plain 401: its redirect could
+    // not be followed anyway, and its cookies would replace the nonce and the
+    // return target of a sign-in that is under way in the same browser.
+    if (!isPageLoad(request)) return plain('401', 'Unauthorized', 'Sign-in required.');
     // Off to the Cognito sign-in page: remember where the browser was going.
     const value = Buffer.from(target, 'utf8').toString('base64url');
     addCookie(result, `${RETURN_COOKIE}=${value}; ${RETURN_COOKIE_ATTRS}; Max-Age=${RETURN_COOKIE_MAX_AGE_S}`);

@@ -54,8 +54,9 @@ function newAuth({ validIdTokens = ['id.jwt'] } = {}) {
   return auth;
 }
 
-function event(uri, qs = '', cookies = '', host = HOST) {
+function event(uri, qs = '', cookies = '', host = HOST, fetchMode = '') {
   const headers = { host: [{ key: 'Host', value: host }] };
+  if (fetchMode) headers['sec-fetch-mode'] = [{ key: 'Sec-Fetch-Mode', value: fetchMode }];
   if (cookies) headers.cookie = [{ key: 'Cookie', value: cookies }];
   return { Records: [{ cf: { config: {}, request: { method: 'GET', uri, querystring: qs, headers } } }] };
 }
@@ -248,6 +249,29 @@ test('nothing skips Cognito: signed out never gets the request forwarded', async
     assert.equal(res.status, '302', uri);
     assert.equal(new URL(location(res)).host, COGNITO, uri);
   }
+});
+
+test('signed out, background request: 401, and a sign-in under way is not disturbed', async () => {
+  const auth = newAuth();
+  // A page load starts the sign-in.
+  const toCognito = await route(auth, COGNITO, event('/', 'token=tok-123', '', HOST, 'navigate'));
+  assert.equal(toCognito.status, '302');
+  const state = new URL(location(toCognito)).searchParams.get('state');
+  // Meanwhile another tab of the dashboard polls its API, signed out.
+  for (const mode of ['cors', 'no-cors', 'same-origin', 'websocket']) {
+    const ev = event('/api/sessions', 'poll=1', '', HOST, mode);
+    const res = await route(auth, COGNITO, ev);
+    assert.notEqual(res, ev.Records[0].cf.request, mode);
+    assert.equal(res.status, '401', mode);
+    assert.ok(!res.headers['set-cookie'], mode);
+    assert.ok(!res.headers.location, mode);
+  }
+  // The sign-in still ends on the page that was asked for.
+  const landed = await route(auth, COGNITO, event('/auth/callback', `code=abc&state=${state}`, jar(toCognito), HOST, 'navigate'));
+  assert.equal(location(landed), `https://${HOST}/?token=tok-123`);
+  // Signed in, background requests are forwarded as before.
+  const ev = event('/api/sessions', '', sessionCookies(), HOST, 'cors');
+  assert.equal(await route(auth, COGNITO, ev), ev.Records[0].cf.request);
 });
 
 test('logout is left to the library', async () => {
