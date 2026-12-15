@@ -144,11 +144,8 @@ kirocrew_harness_npm_global() {
 # kirocrew_harness_link_bin NAME — put an npm-global command where the
 # kirocrew-gateway unit's PATH finds it (~/.local/bin).
 kirocrew_harness_link_bin() {
-  local name="$1" src
-  src="$(command -v "${name}" 2>/dev/null || true)"
-  [[ -n "${src}" ]] || fail "${name} not found on PATH after install"
-  mkdir -p "${HOME}/.local/bin"
-  [[ "${src}" == "${HOME}/.local/bin/${name}" ]] || ln -sfn "${src}" "${HOME}/.local/bin/${name}"
+  local name="$1"
+  pack_link_tool "${name}" "${HOME}/.local/bin" || fail "${name} not found on PATH after install"
 }
 
 # kirocrew_harness_install HARNESS ACCESS MODEL REGION — install the harness
