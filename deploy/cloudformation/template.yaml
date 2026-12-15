@@ -38,7 +38,7 @@ Metadata:
           - CodexModel
           - RequestQuotaIncreases
       - Label:
-          default: "🛡️ Security Services"
+          default: "🛡️ Security Services (account-wide, about $13 per month in total; set all five to false to leave them off)"
         Parameters:
           - EnableSecurityHub
           - EnableGuardDuty

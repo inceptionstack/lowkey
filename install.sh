@@ -792,6 +792,7 @@ TEST_MODE=false
 AUTO_RENAME_ACCOUNT=false
 DISABLE_ACCOUNT_RENAME=false
 REQUEST_VPC_QUOTA_INCREASE=false  # --request-vpc-quota-increase: -y may file a VPC quota increase
+SECURITY_SERVICES=""  # --security-services on|off. Empty = the wizard asks, and -y keeps them on
 WEBUI_EMAIL=""
 WEBUI_NO_AUTH=false
 REQUESTED_VPC_ID=""  # --vpc-id: reuse this VPC instead of creating one
@@ -906,6 +907,12 @@ while [[ $# -gt 0 ]]; do
     --auto-rename-account-enabled) AUTO_RENAME_ACCOUNT=true; shift ;;
     --disable-account-rename)      DISABLE_ACCOUNT_RENAME=true; shift ;;
     --request-vpc-quota-increase)  REQUEST_VPC_QUOTA_INCREASE=true; shift ;;
+    --security-services)
+      if [[ $# -lt 2 || ! "$2" =~ ^(on|off)$ ]]; then
+        echo -e "\033[0;31m✗\033[0m --security-services requires on or off (e.g. --security-services off)" >&2
+        exit 1
+      fi
+      SECURITY_SERVICES="$2"; shift 2 ;;
     --help|-h)
       cat <<'USAGE'
 Usage: install.sh [OPTIONS]
@@ -971,6 +978,12 @@ Options:
                                  the quota is full or nearly full. Without it,
                                  -y never changes an account quota and stops
                                  when no VPC can be created
+  --security-services <on|off>   builder and account_assistant turn on Security
+                                 Hub, GuardDuty, Inspector, IAM Access Analyzer
+                                 and an AWS Config recorder for the whole
+                                 account (about $13 per month, small account).
+                                 off = leave all of them as they are. Default:
+                                 the wizard asks; -y keeps them on
   -h, --help                     Show this help and exit
 
 Examples:
@@ -3034,14 +3047,7 @@ collect_config_simple() {
   # Environment name: auto-generate
   pick_env_name "$PACK_NAME" "$DEPLOY_REGION"
   LOKI_WATERMARK="$ENV_NAME"
-  case "$PROFILE_NAME" in
-    personal_assistant)
-      SECURITY_HUB="false"; GUARDDUTY="false"; INSPECTOR="false"
-      ACCESS_ANALYZER="false"; CONFIG_RECORDER="false" ;;
-    *)
-      SECURITY_HUB="true"; GUARDDUTY="true"; INSPECTOR="true"
-      ACCESS_ANALYZER="true"; CONFIG_RECORDER="true" ;;
-  esac
+  choose_security_services simple
 
   # WebUI auth: ask during config wizard (before summary)
   if [[ "$PACK_NAME" == "kirocrew" ]]; then
@@ -3228,17 +3234,70 @@ collect_config() {
   fi
 }
 
-collect_security_config() {
-  echo ""
-  echo -e "  ${BOLD}Security services${NC} (~\$5/mo total):"
-  echo ""
+# The stack's SecurityEnablement Lambda turns these on for the whole account
+# (it always works in us-east-1), and a stack delete leaves them on.
+SECURITY_SERVICES_LIST="Security Hub, GuardDuty, Inspector, IAM Access Analyzer, AWS Config recorder"
+# Rough monthly cost of all five for a small, new account in us-east-1. The
+# working is in docs/reference/security-services.mdx: change both together.
+SECURITY_SERVICES_MONTHLY_USD=13
+SECURITY_ALLOW_LABEL="I'll allow it (recommended, costs about \$${SECURITY_SERVICES_MONTHLY_USD} per month)"
+SECURITY_NONE_LABEL="No security services enabled please"
+SECURITY_PICK_LABEL="Let me choose which ones"
 
-  if confirm "Enable all security services?" "default_yes"; then
-    SECURITY_HUB="true"; GUARDDUTY="true"; INSPECTOR="true"
-    ACCESS_ANALYZER="true"; CONFIG_RECORDER="true"
-    ok "All security services enabled"
+set_security_services() {
+  SECURITY_HUB="$1"; GUARDDUTY="$1"; INSPECTOR="$1"
+  ACCESS_ANALYZER="$1"; CONFIG_RECORDER="$1"
+}
+
+# Warn, then let the person choose, before anything is turned on.
+#   $1 = simple | advanced (advanced also offers the per-service picker)
+# --security-services on|off answers for the person; -y without it keeps them on.
+choose_security_services() {
+  local mode="${1:-simple}"
+  if [[ "${PROFILE_NAME:-}" == "personal_assistant" ]]; then
+    set_security_services false   # the template never runs them for this profile
     return
   fi
+
+  echo ""
+  warn "This install turns on AWS security services for your whole AWS account, not only for this agent:"
+  echo "    ${SECURITY_SERVICES_LIST}"
+  echo "    They are account-wide (region us-east-1), cost about \$${SECURITY_SERVICES_MONTHLY_USD} per month for a small"
+  echo "    account, and stay on after uninstall. A service that is already on is not changed."
+
+  if [[ "$SECURITY_SERVICES" == "off" ]]; then
+    set_security_services false
+    ok "No security services enabled (--security-services off)"
+    return
+  fi
+  if [[ "$SECURITY_SERVICES" == "on" || "$AUTO_YES" == true ]]; then
+    set_security_services true
+    if [[ "$SECURITY_SERVICES" == "on" ]]; then
+      ok "Security services will be enabled (--security-services on)"
+    else
+      info "Headless mode: security services will be enabled (recommended). Pass --security-services off to leave them off."
+    fi
+    return
+  fi
+
+  local options=("$SECURITY_ALLOW_LABEL" "$SECURITY_NONE_LABEL") choice
+  [[ "$mode" != "advanced" ]] || options+=("$SECURITY_PICK_LABEL")
+  # The first option is where the cursor starts, so Enter allows.
+  _gum_or_die choice $GUM choose --header "Turn on account-wide security services?" \
+    "${options[@]}" || choice="$SECURITY_ALLOW_LABEL"
+  case "$choice" in
+    "$SECURITY_NONE_LABEL")
+      set_security_services false
+      ok "No security services enabled"
+      return ;;
+    "$SECURITY_PICK_LABEL") return 1 ;;
+  esac
+  set_security_services true
+  ok "All security services enabled"
+}
+
+collect_security_config() {
+  choose_security_services advanced && return
 
   # Multi-select: user picks which to enable
   echo ""
