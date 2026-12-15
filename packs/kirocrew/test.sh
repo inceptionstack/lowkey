@@ -1170,6 +1170,18 @@ if ! grep -q '^kirocrew \|^install ' "${RT}/calls" && box_has "result harness=ki
 else
   fail "old Kiro CLI box: $(box_dump)"
 fi
+# Options remembered as Kiro CLI, then a pack from before the fix moved the box
+# to Claude Code (marker, no update to the remembered options): the marker wins.
+box_new; box_run ''
+mkdir -p "${RT}/home/.kiro/crew" "${RT}/home/.claude"; echo claude-code > "${RT}/home/.kiro/crew/.lowkey-harness"
+echo us.anthropic.claude-sonnet-5-5 > "${RT}/home/crew-model"; echo '{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}' > "${RT}/home/.claude/settings.json"
+box_run ''
+if box_has "install claude-code bedrock us.anthropic.claude-sonnet-5-5 us-east-1" && ! box_has "kirocrew config set agent.acp_backend " \
+   && [[ "$(box_marker)" == "claude-code" && "$(jq -r .harness "${OPTS_FILE}")" == "claude-code" ]]; then
+  pass "remembered Kiro CLI but the box was moved since by an older pack: the marker wins, the box is kept"
+else
+  fail "marker did not win over a remembered kiro-cli: $(box_dump)"
+fi
 # The marker file with something else in it is not a harness.
 old_box kiro-cli auto us-east-1; echo 'not-a-harness' > "${RT}/home/.kiro/crew/.lowkey-harness"
 box_run ''

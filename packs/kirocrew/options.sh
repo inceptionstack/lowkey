@@ -119,8 +119,11 @@ kirocrew_options_resolve() {
     [[ -z "${PACK_ARG_FROM_SECRET}" ]] || FROM_SECRET_REMEMBERED=true
   fi
 
-  # Harness: what the box runs now. Empty means Kiro CLI, never moved.
+  # Harness: what the box runs now. Empty means Kiro CLI, never moved. The
+  # marker is asked when nothing else is remembered — also when "kiro-cli" is:
+  # a pack from before options were remembered may have moved the box since.
   was_harness="$(pack_option_remembered "${pack}" harness)"
+  [[ "${was_harness}" != "kiro-cli" ]] || was_harness=""
   if [[ -n "${was_harness}" ]]; then
     was_access="$(pack_option_remembered "${pack}" harness-access)"
     was_model="$(pack_option_remembered "${pack}" harness-model)"
@@ -133,7 +136,6 @@ kirocrew_options_resolve() {
       was_model="$(pack_option_remembered "${pack}" harness-model)"
     fi
   fi
-  [[ "${was_harness}" != "kiro-cli" ]] || was_harness=""
 
   if [[ -z "${PACK_ARG_HARNESS}" && -n "${was_harness}" ]]; then
     PACK_ARG_HARNESS="${was_harness}"
