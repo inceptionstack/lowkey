@@ -4,6 +4,8 @@
 #
 # Auth-mode-aware (checks ~/.kiro/env like kiro-cli pack):
 #   - If ~/.kiro/env exists → headless mode is configured; banner reflects that.
+#   - If the pack moved the box to Claude Code or Codex (its harness marker,
+#     see harness.sh) → chats do not use Kiro CLI: no sign-in reminder.
 #   - Otherwise            → show the interactive-login reminder.
 
 PACK_TUI_COMMAND="kirocrew gateway"
@@ -38,7 +40,8 @@ if [[ $- == *i* ]] && command -v kirocrew &>/dev/null; then
   if [[ -f "${HOME}/.kiro/env" ]]; then
     # shellcheck disable=SC1091
     source "${HOME}/.kiro/env" 2>/dev/null || true
-  elif [[ -z "${KIRO_API_KEY:-}" ]]; then
+  elif [[ -z "${KIRO_API_KEY:-}" ]] \
+    && ! grep -qxE 'claude-code|codex-cli' "${KIROCREW_HOME:-${HOME}/.kiro/crew}/.lowkey-harness" 2>/dev/null; then
     printf '\n\033[0;33m⚠  KiroCrew: kiro-cli not authenticated. Run "kiro-cli login --use-device-flow" or configure headless mode.\033[0m\n\n'
   fi
 fi
