@@ -21,7 +21,8 @@
 #             (see harness.sh). With no --harness nothing changes.
 #   Also:     the GitHub CLI (gh), installed but not signed in (see gh.sh).
 #
-# Idempotent: safe to re-run.
+# Idempotent: safe to re-run. A re-run with no options keeps what the box was
+# installed with (harness, model, region, ...): see options.sh.
 
 set -euo pipefail
 
@@ -33,21 +34,27 @@ source "${SCRIPT_DIR}/../common.sh"
 source "${SCRIPT_DIR}/harness.sh"
 # shellcheck source=gh.sh
 source "${SCRIPT_DIR}/gh.sh"
+# shellcheck source=options.sh
+source "${SCRIPT_DIR}/options.sh"
 
-# ── Defaults ──────────────────────────────────────────────────────────────────
-PACK_ARG_REGION="$(pack_config_get region "us-east-1")"
+# ── Options given on this run ─────────────────────────────────────────────────
+# From PACK_CONFIG here, then from the command line below. An option still
+# empty after both is filled by kirocrew_options_resolve (options.sh): from the
+# last run, else from the box, else the default shown in --help.
+PACK_ARG_REGION="$(pack_config_get region "")"
 PACK_ARG_FROM_SECRET="$(pack_config_get from-secret "")"
 PACK_ARG_API_KEY="$(pack_config_get kiro-api-key "")"
-PACK_ARG_CHANNEL="$(pack_config_get channel "stable")"
-PACK_ARG_KIROCREW_VERSION="$(pack_config_get kirocrew-version "0.15.0")"
-PACK_ARG_EXTRAS="$(pack_config_get extras "aws,voice")"
-PACK_ARG_GATEWAY_PORT="$(pack_config_get gateway-port "5476")"
-PACK_ARG_START_GATEWAY="$(pack_config_get start-gateway "true")"
+PACK_ARG_CHANNEL="$(pack_config_get channel "")"
+PACK_ARG_KIROCREW_VERSION="$(pack_config_get kirocrew-version "")"
+PACK_ARG_EXTRAS="$(pack_config_get extras "")"
+PACK_ARG_GATEWAY_PORT="$(pack_config_get gateway-port "")"
+PACK_ARG_START_GATEWAY="$(pack_config_get start-gateway "")"
 PACK_ARG_KIROCREW_HOME="$(pack_config_get kirocrew-home "")"
 PACK_ARG_PROFILE="$(pack_config_get profile "")"
 PACK_ARG_TG_BOT_TOKEN="$(pack_config_get telegram-bot-token "")"
 PACK_ARG_TG_USER_ID="$(pack_config_get telegram-user-id "")"
-# Code harness (empty = not chosen = Kiro CLI, exactly as before this option existed)
+# Code harness (empty = not chosen: the box keeps the harness it has; a new
+# box starts on Kiro CLI)
 PACK_ARG_HARNESS="$(pack_config_get harness "")"
 PACK_ARG_HARNESS_ACCESS="$(pack_config_get harness-access "")"
 PACK_ARG_HARNESS_MODEL="$(pack_config_get harness-model "")"
@@ -98,6 +105,10 @@ Options:
                         codex-cli+bedrock openai.gpt-5.5, codex-cli+login gpt-5.4,
                         otherwise the harness's own default]
   --help               Show this help message
+
+Run again with no options, the pack keeps what the box was installed with
+(region, harness, access, model, ...). An option given on the run wins:
+--harness kiro-cli moves a Claude Code or Codex box back to Kiro CLI.
 
 Post-install:
   kirocrew doctor      Verify kiro-cli, auth, MCP, embeddings
@@ -179,6 +190,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Options not given on this run: from the last run, else from the box, else
+# the default.
+kirocrew_options_resolve
+
 REGION="${PACK_ARG_REGION}"
 CHANNEL="${PACK_ARG_CHANNEL}"
 KIROCREW_VERSION="${PACK_ARG_KIROCREW_VERSION}"
@@ -237,11 +252,17 @@ if [[ -n "${PACK_ARG_FROM_SECRET}" ]]; then
         --secret-id "${PACK_ARG_FROM_SECRET}" \
         --region "${REGION}" \
         --output json 2>&1)" || {
-    fail "failed to read secret ${PACK_ARG_FROM_SECRET} in ${REGION}. Check IAM perms and secret id. AWS said: ${SECRET_JSON}"
+    # A secret name kept from the last run: the key already on the box stays.
+    [[ "${FROM_SECRET_REMEMBERED}" == "true" ]] \
+      || fail "failed to read secret ${PACK_ARG_FROM_SECRET} in ${REGION}. Check IAM perms and secret id. AWS said: ${SECRET_JSON}"
+    warn "Could not read secret ${PACK_ARG_FROM_SECRET} (remembered from the last run) — the Kiro API key on this box is left as it is"
+    SECRET_JSON=""
   }
-  PACK_ARG_API_KEY="$(printf '%s' "${SECRET_JSON}" | jq -r 'if (.SecretString // "") == "" then empty else .SecretString end')"
-  if [[ -z "${PACK_ARG_API_KEY}" ]]; then
-    fail "secret ${PACK_ARG_FROM_SECRET} has no SecretString payload (binary secret? empty value?). Refusing to proceed."
+  if [[ -n "${SECRET_JSON}" ]]; then
+    PACK_ARG_API_KEY="$(printf '%s' "${SECRET_JSON}" | jq -r 'if (.SecretString // "") == "" then empty else .SecretString end')"
+    if [[ -z "${PACK_ARG_API_KEY}" ]]; then
+      fail "secret ${PACK_ARG_FROM_SECRET} has no SecretString payload (binary secret? empty value?). Refusing to proceed."
+    fi
   fi
 fi
 
@@ -258,6 +279,9 @@ else
 fi
 if [[ "${HARNESS}" != "kiro-cli" ]]; then
   log "harness=${HARNESS} access=${HARNESS_ACCESS} model=${HARNESS_MODEL:-<harness default>}"
+fi
+if [[ -n "${KIROCREW_OPTIONS_KEPT}" ]]; then
+  log "not given on this run, kept from this box: ${KIROCREW_OPTIONS_KEPT}"
 fi
 
 # ── Step 1: Prerequisites ─────────────────────────────────────────────────────
@@ -868,7 +892,9 @@ fi
 
 # ── Step 14b: Code harness (only when one was chosen) ───────────────────────
 # Before the gateway service starts, so the first chat already runs on it.
-# With no --harness (and no earlier harness to undo) this step does nothing.
+# With no --harness on a box that never had one this step does nothing. A box
+# this pack moved to Claude Code or Codex keeps that harness (HARNESS was
+# filled from it); only --harness kiro-cli, by name, moves it back.
 KIROCREW_CFG_DIR="${KIROCREW_HOME:-${HOME}/.kiro/crew}"
 if [[ "${HARNESS}" != "kiro-cli" ]]; then
   step "Installing code harness: ${HARNESS} (access: ${HARNESS_ACCESS})"
@@ -881,10 +907,14 @@ if [[ "${HARNESS}" != "kiro-cli" ]]; then
     # profile's setting.
     kirocrew_harness_sandbox_floor "${KIROCREW_CFG_DIR}"
   fi
-elif [[ -n "${PACK_ARG_HARNESS}${HARNESS_MODEL}" || -f "${KIROCREW_CFG_DIR}/.lowkey-harness" ]]; then
+elif [[ -n "${PACK_ARG_HARNESS}${HARNESS_MODEL}" ]]; then
   step "Configuring code harness: kiro-cli"
   kirocrew_harness_apply_config "${KIROCREW_CFG_DIR}" "kiro-cli" "${HARNESS_MODEL}"
 fi
+
+# ── Step 14c: Remember what this run used ───────────────────────────────────
+# For a later run with no options (options.sh). No secret is written.
+kirocrew_options_save "${HARNESS}" "${HARNESS_ACCESS}" "${HARNESS_MODEL}"
 
 # ── Step 15: Agent sandbox config (builder profile only) ────────────────────
 # The builder profile needs unrestricted filesystem + credential access
