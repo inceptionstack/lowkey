@@ -659,6 +659,48 @@ else
   fail_test "CFN template: KiroFromSecret IAM: ${kiro_secret_out}"
 fi
 
+# A pack re-run can switch a KiroCrew box to Codex on Bedrock, so the role
+# must carry the one action a Codex chat needs whatever harness the stack
+# started with: non-builder profiles, that action only, account projects only.
+codex_switch_out=$(python3 - "$CFN_TEMPLATE" <<'PY' 2>&1
+import sys
+try:
+    import yaml
+except ImportError:
+    print("SKIP: pyyaml not installed")
+    sys.exit(2)
+yaml.add_multi_constructor("!", lambda l, suffix, n: {suffix: (
+    l.construct_scalar(n) if isinstance(n, yaml.ScalarNode) else
+    l.construct_sequence(n, deep=True) if isinstance(n, yaml.SequenceNode) else
+    l.construct_mapping(n, deep=True))}, Loader=yaml.SafeLoader)
+t = yaml.safe_load(open(sys.argv[1]))
+errors = []
+pol = t["Resources"].get("KiroCrewCodexSwitchPolicy", {})
+if pol.get("Condition") != "KiroCrewNotBuilder":
+    errors.append("KiroCrewCodexSwitchPolicy is missing or not under KiroCrewNotBuilder")
+elif t["Conditions"].get("KiroCrewNotBuilder") != {"And": [{"Condition": "IsKiroCrew"}, {"Condition": "IsNotBuilder"}]}:
+    errors.append("KiroCrewNotBuilder must be IsKiroCrew and IsNotBuilder only (no harness in it)")
+else:
+    props = pol["Properties"]
+    want = [{"Sid": "BedrockMantleInference", "Effect": "Allow", "Action": "bedrock-mantle:CreateInference",
+             "Resource": {"Sub": "arn:aws:bedrock-mantle:${BedrockRegion}:${AWS::AccountId}:project/*"}}]
+    if props["PolicyDocument"]["Statement"] != want:
+        errors.append("KiroCrewCodexSwitchPolicy must allow bedrock-mantle:CreateInference on this account's projects only")
+    if props["Roles"] != [{"Ref": "InstanceRole"}]:
+        errors.append("KiroCrewCodexSwitchPolicy is not on InstanceRole only")
+print("; ".join(errors))
+sys.exit(1 if errors else 0)
+PY
+)
+codex_switch_rc=$?
+if [[ $codex_switch_rc -eq 0 ]]; then
+  pass "CFN template: KiroCrew non-builder role can run Codex on Bedrock after a harness switch (one action, account projects)"
+elif [[ $codex_switch_rc -eq 2 ]]; then
+  printf "  - %s\n" "CFN template: Codex switch IAM check skipped (${codex_switch_out})"
+else
+  fail_test "CFN template: Codex switch IAM: ${codex_switch_out}"
+fi
+
 # ── bash -n syntax checks on all modified shell scripts ───────────────────────
 header "Test: bash -n syntax checks"
 
