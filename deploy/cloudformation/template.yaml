@@ -519,6 +519,13 @@ Conditions:
     - !Equals [!Ref KirocrewHarness, 'codex-cli']
     - !Not [!Equals [!Ref KirocrewHarnessAccess, 'login']]
     - !Not [!Equals [!Ref ProfileName, 'builder']]
+  # A pack re-run can switch a box to Codex on Bedrock after the stack was
+  # made, so the one action a Codex chat needs must be on the role whatever
+  # harness the stack started with (non-builder profiles; builder has
+  # AdministratorAccess).
+  KiroCrewNotBuilder: !And
+    - !Condition IsKiroCrew
+    - !Condition IsNotBuilder
   # KiroFromSecret holds the Kiro API key secret (kiro-cli and kirocrew packs).
   # The value can be a plain name (the installer sends
   # /lowkey/<env>/kiro-api-key) or a full ARN. An empty value must not give
@@ -1052,6 +1059,25 @@ Resources:
             Effect: Allow
             Action: bedrock-mantle:CallWithBearerToken
             Resource: '*'
+
+  # KiroCrew, non-builder profiles, any harness: lets a pack re-run switch
+  # the box to Codex on Bedrock (--harness codex-cli). Least privilege: only
+  # the action a Codex chat is denied without it, in this account's Mantle
+  # projects in the Bedrock region.
+  KiroCrewCodexSwitchPolicy:
+    Type: AWS::IAM::Policy
+    Condition: KiroCrewNotBuilder
+    Properties:
+      PolicyName: !Sub '${EnvironmentName}-kirocrew-codex-switch'
+      Roles:
+        - !Ref InstanceRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: BedrockMantleInference
+            Effect: Allow
+            Action: bedrock-mantle:CreateInference
+            Resource: !Sub 'arn:aws:bedrock-mantle:${BedrockRegion}:${AWS::AccountId}:project/*'
 
   # Bedrock inference for account_assistant (ReadOnlyAccess does not include invoke)
   AccountAssistantBedrockPolicy:
