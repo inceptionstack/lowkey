@@ -160,7 +160,7 @@ Parameters:
   InstanceType:
     Type: String
     Default: t4g.xlarge
-    Description: "EC2 instance size. t4g.medium works for light use. t4g.xlarge recommended for production. All options are ARM64 Graviton."
+    Description: "EC2 instance size. t4g.medium works for light use. t4g.xlarge recommended for production. m7g.2xlarge to m7g.16xlarge (64 vCPU, 256 GiB) for a builder running many agents at once; they cost far more per month and need enough on-demand vCPU quota. All options are ARM64 Graviton."
     AllowedValues:
       - t4g.medium
       - t4g.large
@@ -169,6 +169,11 @@ Parameters:
       - m7g.medium
       - m7g.large
       - m7g.xlarge
+      - m7g.2xlarge
+      - m7g.4xlarge
+      - m7g.8xlarge
+      - m7g.12xlarge
+      - m7g.16xlarge
       - c7g.large
       - c7g.xlarge
 

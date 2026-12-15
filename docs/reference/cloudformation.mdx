@@ -27,7 +27,7 @@ You rarely set these by hand — `install.sh` computes them from your pack + pro
 | `PackName` | `openclaw` | Which pack to install |
 | `ProfileName` | `builder` | Which IAM profile |
 | `EnvironmentName` | `openclaw-1-4521` | Name prefix for all resources |
-| `InstanceType` | `t4g.xlarge` | EC2 instance type (arm64) |
+| `InstanceType` | `t4g.xlarge` | EC2 instance type (arm64 Graviton only). Allowed: `t4g.medium`, `t4g.large`, `t4g.xlarge`, `t4g.2xlarge`, `m7g.medium`, `m7g.large`, `m7g.xlarge`, `m7g.2xlarge`, `m7g.4xlarge`, `m7g.8xlarge`, `m7g.12xlarge`, `m7g.16xlarge` (64 vCPU, 256 GiB), `c7g.large`, `c7g.xlarge`. See [builder instance sizes](/profiles/builder#instance-sizes) for monthly costs. |
 | `DefaultModel` | `us.anthropic.claude-opus-4-6-v1` | Per-pack default model (NoEcho: false; value is just an ID) |
 | `ModelMode` | `bedrock` | `bedrock` / `litellm` / `api-key` |
 | `BedrockRegion` | `us-east-1` | Bedrock region (can differ from deploy region) |

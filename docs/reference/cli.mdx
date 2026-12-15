@@ -14,6 +14,7 @@ This page lists every flag accepted by `install.sh` (the script you get from `in
 | `--advanced` | Force advanced install mode (prompt for every parameter). |
 | `--pack <name>` | Pre-select agent pack. Valid: `openclaw`, `claude-code`, `codex-cli`, `kiro-cli`, `nemoclaw`, `hermes`, `pi`, `ironclaw`. |
 | `--profile <name>` | Pre-select profile. Valid: `builder`, `account_assistant`, `personal_assistant`. |
+| `--instance-type <type>` | Pre-select the EC2 size. Any profile: `t4g.medium`, `t4g.large`, `t4g.xlarge`. Builder only: `t4g.2xlarge`, `m7g.2xlarge`, `m7g.4xlarge`, `m7g.8xlarge`, `m7g.12xlarge`, `m7g.16xlarge` (64 vCPU, 256 GiB). Default: `t4g.xlarge` for builder, `t4g.medium` for the assistants. An unknown type, or a builder-only size with another profile, fails before anything is deployed. A pack minimum still wins if it is bigger. With `-y` the flag is the consent for the cost; the monthly cost is printed. See [instance sizes and costs](/profiles/builder#instance-sizes). |
 | `--method <cfn>` | Pre-select deploy method. Default: CFN via CLI. |
 | `--kiro-from-secret <id-or-arn>` | Secrets Manager id/arn whose `SecretString` is the Kiro API key (kiro-cli pack, headless mode). |
 | `--kirocrew-harness <name>` | kirocrew pack: code harness new chats start on. Valid: `kiro-cli` (default), `claude-code`, `codex-cli`. The pack installs the chosen harness and the adapter Kiro Crew needs. |
@@ -46,6 +47,13 @@ This page lists every flag accepted by `install.sh` (the script you get from `in
     ```bash
     curl -sfL install.lowkey.run | bash -s -- -y \
       --pack codex-cli --profile builder
+    ```
+  </Tab>
+  <Tab title="Big builder (16 vCPU)">
+    ```bash
+    curl -sfL install.lowkey.run | bash -s -- -y \
+      --pack openclaw --profile builder \
+      --instance-type m7g.4xlarge
     ```
   </Tab>
   <Tab title="Kiro CLI headless builder">

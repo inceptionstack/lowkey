@@ -7,12 +7,14 @@ on:
       - 'deploy/cloudformation/**'
       - 'install.sh'
       - 'uninstall.sh'
+      - 'tests/test-instance-sizes.sh'
       - '.github/workflows/validate.yml'
   pull_request:
     paths:
       - 'deploy/cloudformation/**'
       - 'install.sh'
       - 'uninstall.sh'
+      - 'tests/test-instance-sizes.sh'
 
 permissions:
   contents: read
@@ -32,4 +34,7 @@ jobs:
       - name: ShellCheck
         run: |
           shellcheck --severity=error install.sh uninstall.sh || true
+
+      - name: Instance size table tests
+        run: bash tests/test-instance-sizes.sh
 
