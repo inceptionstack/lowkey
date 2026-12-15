@@ -348,6 +348,17 @@ kirocrew_gh_install || warn "GitHub CLI (gh) not installed (non-fatal) — run t
 step "Configuring AWS MCP proxy"
 install_aws_mcp_proxy "${REGION}" "${HOME}/.kiro/settings/mcp.json"
 
+# ── Step 4b: AWS CLI default profile ─────────────────────────────────────────
+# Login shells export AWS_PROFILE=default (deploy/bootstrap.sh). Without that
+# profile in ~/.aws/config, `aws` stops with "The config profile (default)
+# could not be found". Also repairs a box installed before bootstrap wrote it.
+step "AWS CLI default profile"
+if pack_aws_default_profile "${REGION}"; then
+  ok "~/.aws/config has a default profile (instance role, no keys)"
+else
+  warn "Could not write ~/.aws/config (non-fatal) — aws needs AWS_PROFILE unset in a login shell"
+fi
+
 # ── Step 5: Wire up KIRO_API_KEY if provided ─────────────────────────────────
 if [[ -n "${PACK_ARG_API_KEY}" ]]; then
   step "Configuring KIRO_API_KEY for headless mode"

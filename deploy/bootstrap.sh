@@ -707,22 +707,21 @@ chmod 700 "${OC_HOME}/.openclaw/workspace"
 chown ec2-user:ec2-user "${OC_HOME}/.openclaw/workspace"
 ok "Workspace ready"
 
-# ---- AWS CLI default profile (so SDK finds region without needing IMDS) ----
-# Only for profiles that need AWS CLI access (builder, account_assistant)
+# ---- AWS CLI default profile ----
+# For every profile: the shell files below export AWS_PROFILE=default, and with
+# it set the AWS CLI refuses to run unless ~/.aws/config has that profile
+# ("The config profile (default) could not be found"). The file holds the
+# region only, no keys: credentials come from the instance role.
 step "AWS CLI Config"
-if [[ "${PROFILE_NAME:-}" == "personal_assistant" ]]; then
-  info "Skipping AWS CLI config (personal_assistant profile — Bedrock only)"
-else
-  mkdir -p "${OC_HOME}/.aws"
-  cat > "${OC_HOME}/.aws/config" <<AWSCFG
+mkdir -p "${OC_HOME}/.aws"
+cat > "${OC_HOME}/.aws/config" <<AWSCFG
 [default]
 region = ${REGION}
 output = json
 AWSCFG
-  chmod 600 "${OC_HOME}/.aws/config"
-  chown -R ec2-user:ec2-user "${OC_HOME}/.aws"
-  ok "AWS CLI default profile set (region=${REGION})"
-fi
+chmod 600 "${OC_HOME}/.aws/config"
+chown -R ec2-user:ec2-user "${OC_HOME}/.aws"
+ok "AWS CLI default profile set (region=${REGION})"
 
 # ---- Enable linger for ec2-user (allows user systemd services to survive logout) ----
 step "Enable Linger"

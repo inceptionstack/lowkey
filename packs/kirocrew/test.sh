@@ -1574,6 +1574,119 @@ else
 fi
 rm -rf "${ST}"
 
+# ── AWS CLI default profile (pack_aws_default_profile, common.sh) ────────────
+# bootstrap exports AWS_PROFILE=default in /etc/profile.d/loki-aws.sh and
+# ~/.bashrc. For personal_assistant it wrote no ~/.aws/config, so in a login
+# shell `aws` stopped with "The config profile (default) could not be found".
+header "AWS default profile: files written, each shell kind, re-run, old box"
+AT="$(mktemp -d)"; mkdir -p "${AT}/bin" "${AT}/etc"
+BOOTSTRAP="${REPO_DIR}/deploy/bootstrap.sh"
+# The AWS CLI's own rule: a profile named in AWS_PROFILE must be in the config file.
+cat > "${AT}/bin/aws" <<'STUB'
+#!/bin/bash
+cfg="${HOME}/.aws/config"
+if [[ -n "${AWS_PROFILE:-}" ]] && ! grep -qE "^\[(profile )?${AWS_PROFILE}\]" "${cfg}" 2>/dev/null; then
+  echo "The config profile (${AWS_PROFILE}) could not be found" >&2; exit 255
+fi
+echo "instance-role region=${AWS_DEFAULT_REGION:-$(sed -n 's/^region = //p' "${cfg}" 2>/dev/null | head -1)}"
+STUB
+chmod +x "${AT}/bin/aws"
+# aws_render START_REGEX END_WORD — the AWS export lines of one bootstrap
+# heredoc, rendered the way the heredoc renders them (REGION filled in).
+aws_render() {
+  REGION=us-west-2 /bin/bash -c 'eval "cat <<__EOF__
+$(awk -v s="$1" -v e="$2" "\$0 ~ s {on=1; next} on && \$0 == e {exit} on" "$3" | grep "^export AWS_")
+__EOF__"' _ "$1" "$2" "${BOOTSTRAP}"
+}
+aws_render 'cat > /etc/profile.d/loki-aws.sh' AWSPROFILE > "${AT}/etc/loki-aws.sh"
+aws_render 'tee -a /home/ec2-user/.bashrc > /dev/null << ALIASES_BLOCK' ALIASES_BLOCK > "${AT}/etc/bashrc"
+# aws_in KIND HOME — run `aws` the way that shell kind sees it.
+aws_in() {
+  local files=""
+  case "$1" in
+    login)     files="${AT}/etc/loki-aws.sh ${AT}/etc/bashrc" ;;  # sudo -iu ec2-user, an SSM session
+    non-login) files="${AT}/etc/bashrc" ;;                        # bash started from a shell or a harness
+    service)   files="" ;;                                        # systemd unit, SSM Run Command
+  esac
+  env -i HOME="$2" PATH="${AT}/bin:/usr/bin:/bin" /bin/bash -c 'for f in $1; do source "$f"; done; aws sts get-caller-identity' _ "${files}" 2>&1
+}
+# aws_profile_unit HOME REGION — run the helper; prints its exit code.
+aws_profile_unit() {
+  HOME="$1" /bin/bash -c 'set -uo pipefail; source "$1"; pack_aws_default_profile "$2"; echo "rc=$?"' _ "${COMMON_SH}" "$2" 2>&1
+}
+AWS_NOT_FOUND="The config profile (default) could not be found"
+AWS_WORKS="instance-role region=us-west-2"
+
+if grep -q '^export AWS_PROFILE=' "${AT}/etc/loki-aws.sh" && grep -q '^export AWS_PROFILE=' "${AT}/etc/bashrc" \
+   && grep -qxF 'export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-us-west-2}"' "${AT}/etc/loki-aws.sh"; then
+  pass "bootstrap's shell files still export AWS_PROFILE and the stack's region (unchanged)"
+else
+  fail "could not render bootstrap's shell files: $(cat "${AT}/etc/loki-aws.sh" "${AT}/etc/bashrc" | tr '\n' ' ')"
+fi
+
+mkdir -p "${AT}/old"
+if [[ "$(aws_in login "${AT}/old")" == "${AWS_NOT_FOUND}" && "$(aws_in non-login "${AT}/old")" == "${AWS_NOT_FOUND}" \
+   && "$(aws_in service "${AT}/old")" == "instance-role region=" ]]; then
+  pass "box from before the fix: login and non-login shells fail, the service environment works"
+else
+  fail "old box not reproduced: login=$(aws_in login "${AT}/old") non-login=$(aws_in non-login "${AT}/old") service=$(aws_in service "${AT}/old")"
+fi
+
+if [[ "$(aws_profile_unit "${AT}/old" us-west-2)" == "rc=0" \
+   && "$(cat "${AT}/old/.aws/config")" == $'[default]\nregion = us-west-2\noutput = json' \
+   && "$(stat -c '%a' "${AT}/old/.aws/config")" == "600" && "$(stat -c '%a' "${AT}/old/.aws")" == "700" \
+   && "$(ls -A "${AT}/old/.aws")" == "config" ]]; then
+  pass "pack run on that box: ~/.aws/config gets [default] with the region, mode 600, and nothing else is written"
+else
+  fail "helper wrote: $(ls -lA "${AT}/old/.aws" 2>&1 | tr '\n' ' ') $(tr '\n' ' ' < "${AT}/old/.aws/config" 2>&1)"
+fi
+if ! grep -rqiE 'aws_access_key_id|aws_secret_access_key|aws_session_token|credential_process' "${AT}/old/.aws"; then
+  pass "no key, token or credential command in ~/.aws (credentials stay with the instance role)"
+else
+  fail "~/.aws holds a credential setting"
+fi
+aws_all_ok=1
+for kind in login non-login service; do
+  [[ "$(aws_in "${kind}" "${AT}/old")" == "${AWS_WORKS}" ]] || { aws_all_ok=0; fail "${kind} after the pack run: $(aws_in "${kind}" "${AT}/old")"; }
+done
+[[ "${aws_all_ok}" == "1" ]] && pass "after the pack run: aws works in a login shell, a non-login shell and the service environment"
+
+AWS_CFG_SUM="$(sha256sum "${AT}/old/.aws/config")"
+if [[ "$(aws_profile_unit "${AT}/old" eu-west-1)" == "rc=0" && "$(aws_profile_unit "${AT}/old" eu-west-1)" == "rc=0" \
+   && "$(sha256sum "${AT}/old/.aws/config")" == "${AWS_CFG_SUM}" ]]; then
+  pass "second and third run: the file is byte-for-byte the same (an existing [default] is never rewritten)"
+else
+  fail "re-run changed ~/.aws/config: $(tr '\n' ' ' < "${AT}/old/.aws/config")"
+fi
+
+mkdir -p "${AT}/own/.aws"; printf '[profile work]\nregion = eu-central-1' > "${AT}/own/.aws/config"
+if [[ "$(aws_profile_unit "${AT}/own" us-west-2)" == "rc=0" \
+   && "$(cat "${AT}/own/.aws/config")" == $'[profile work]\nregion = eu-central-1\n[default]\nregion = us-west-2\noutput = json' \
+   && "$(aws_in login "${AT}/own")" == "${AWS_WORKS}" ]]; then
+  pass "config with the owner's own profile and no [default]: [default] is added, their profile is kept"
+else
+  fail "owner's config was not kept: $(tr '\n' ' ' < "${AT}/own/.aws/config")"
+fi
+
+# bootstrap's own step, cut out and run for the profile that used to be skipped.
+mkdir -p "${AT}/fresh"
+awk '/^# ---- AWS CLI default profile ----$/ {on=1} /^# ---- Enable linger/ {on=0} on' "${BOOTSTRAP}" > "${AT}/aws-step.sh"
+if [[ -s "${AT}/aws-step.sh" ]] \
+   && OC_HOME="${AT}/fresh" REGION=us-west-2 PROFILE_NAME=personal_assistant /bin/bash -c 'set -euo pipefail; step() { :; }; ok() { :; }; info() { :; }; chown() { :; }; source "$1"' _ "${AT}/aws-step.sh" >/dev/null 2>&1 \
+   && [[ "$(cat "${AT}/fresh/.aws/config")" == $'[default]\nregion = us-west-2\noutput = json' ]] \
+   && [[ "$(stat -c '%a' "${AT}/fresh/.aws/config")" == "600" && "$(ls -A "${AT}/fresh/.aws")" == "config" ]] \
+   && [[ "$(aws_in login "${AT}/fresh")" == "${AWS_WORKS}" ]]; then
+  pass "fresh install, personal_assistant: bootstrap writes the same ~/.aws/config and a login shell works"
+else
+  fail "bootstrap's AWS CLI step did not write a default profile for personal_assistant"
+fi
+if grep -qF 'pack_aws_default_profile "${REGION}"' "${INSTALL}"; then
+  pass "install.sh calls pack_aws_default_profile with the pack's region"
+else
+  fail "install.sh does not call pack_aws_default_profile"
+fi
+rm -rf "${AT}"
+
 header "registry consistency"
 
 if grep -q "^  kirocrew:" "${REPO_DIR}/packs/registry.yaml" 2>/dev/null; then
