@@ -770,6 +770,7 @@ _TELEM_LIB_READY=1
 # --pack <name>: pre-select agent pack
 # --method <m>: pre-select deploy method (cfn)
 # --profile <p>: pre-select permission profile (builder, account_assistant, personal_assistant)
+# --instance-type <t>: pre-select the EC2 size (see INSTANCE_SIZES)
 # --simple / --advanced: pre-select install mode
 # --test: mark this invocation as a test (no AWS deploy, telemetry tagged is_test)
 AUTO_YES=false
@@ -784,6 +785,7 @@ KIROCREW_HARNESS=""         # --kirocrew-harness: kiro-cli | claude-code | codex
 KIROCREW_HARNESS_ACCESS=""  # --kirocrew-harness-access: bedrock | login
 KIROCREW_HARNESS_MODEL=""   # --kirocrew-harness-model: default model of the first agent
 PRESELECT_PROFILE=""
+PRESELECT_INSTANCE_TYPE=""  # --instance-type flag: EC2 size from the INSTANCE_SIZES table
 INSTALL_MODE=""  # "simple" or "advanced", empty = ask
 DEBUG_IN_REPO=false
 TEST_MODE=false
@@ -817,6 +819,12 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       PRESELECT_PROFILE="$2"; shift 2 ;;
+    --instance-type)
+      if [[ $# -lt 2 || "$2" == --* ]]; then
+        echo -e "\033[0;31m✗\033[0m --instance-type requires a value (e.g. --instance-type t4g.xlarge, --instance-type m7g.4xlarge)" >&2
+        exit 1
+      fi
+      PRESELECT_INSTANCE_TYPE="$2"; shift 2 ;;
     --kiro-from-secret)
       # Secrets Manager id/arn whose SecretString is the Kiro API key.
       # Only the secret *reference* passes through CloudFormation state; the raw key
@@ -912,6 +920,12 @@ Options:
                                  kiro-cli, hermes, roundhouse, troika, kirocrew)
   --profile <name>               Permission profile (builder,
                                  account_assistant, personal_assistant)
+  --instance-type <type>         EC2 size. Any profile: t4g.medium, t4g.large,
+                                 t4g.xlarge. Builder only: t4g.2xlarge,
+                                 m7g.2xlarge, m7g.4xlarge, m7g.8xlarge,
+                                 m7g.12xlarge, m7g.16xlarge (64 vCPU, 256GB).
+                                 Default: t4g.xlarge for builder, t4g.medium
+                                 for the assistants
   --method <cfn>                 Deploy method (default: cfn)
   --primary <name>               Troika: first horse (openclaw | hermes;
                                  default openclaw)
@@ -966,6 +980,8 @@ Examples:
       --kiro-from-secret /lowkey/kiro-api-key
   curl -sfL install.lowkey.run | bash -s -- -y --pack kirocrew --profile builder \
       --kirocrew-harness claude-code
+  curl -sfL install.lowkey.run | bash -s -- -y --pack openclaw --profile builder \
+      --instance-type m7g.4xlarge
 
   # Test install (no AWS resources created, not counted in install stats):
   curl -sfL "install.lowkey.run?test" | bash -s -- --test
@@ -976,6 +992,174 @@ USAGE
     *) shift ;;
   esac
 done
+
+# ── Instance sizes: the one table every picker, check and doc line derives from ──
+# Row: type|vCPU|memory GiB|USD per month|tag|who may choose it (all | builder)
+#   - Ordered smallest to largest; pack minimums and floors compare by row order.
+#   - arm64 Graviton only (the AMI is arm64). Every type must also be listed in
+#     deploy/cloudformation/template.yaml InstanceType AllowedValues.
+#   - USD per month = us-east-1 on-demand Linux hourly price x 730 hours, rounded
+#     to the dollar (AWS Pricing API, 2026-12-15). Compute only, running 24/7.
+#   - "builder" rows are offered only to the builder profile.
+# tests/test-instance-sizes.sh sources everything between the two markers.
+# >>> instance-sizes
+INSTANCE_SIZES=(
+  "t4g.medium|2|4|25|light use|all"
+  "t4g.large|2|8|49|regular use|all"
+  "t4g.xlarge|4|16|98|recommended|all"
+  "t4g.2xlarge|8|32|196|heavier builds|builder"
+  "m7g.2xlarge|8|32|238|no burst limits|builder"
+  "m7g.4xlarge|16|64|477|a few agents at once|builder"
+  "m7g.8xlarge|32|128|953|many agents|builder"
+  "m7g.12xlarge|48|192|1430|a big agent team|builder"
+  "m7g.16xlarge|64|256|1906|monster: lots of agents|builder"
+)
+INSTANCE_SIZE_DEFAULT="t4g.xlarge"      # builder default, and the fallback
+INSTANCE_SIZE_ASSISTANT="t4g.medium"    # account_assistant / personal_assistant default
+INSTANCE_SPEND_CONFIRM_USD=300          # sizes above this ask for an explicit yes
+INSTANCE_PRICE_NOTE="Prices: us-east-1 on-demand estimates for running 24/7, compute only."
+INSTANCE_VCPU_QUOTA_CODE="L-1216C47A"   # Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances
+
+# Field N (1-based, see the row layout above) of a type's row. Returns 1 for an unknown type.
+instance_size_field() {
+  local type="$1" n="$2" row
+  for row in "${INSTANCE_SIZES[@]}"; do
+    if [[ "${row%%|*}" == "$type" ]]; then
+      cut -d'|' -f"$n" <<< "$row"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Position of a type in the ladder (0 = smallest). Returns 1 for an unknown type.
+instance_size_index() {
+  local type="$1" i
+  for i in "${!INSTANCE_SIZES[@]}"; do
+    if [[ "${INSTANCE_SIZES[$i]%%|*}" == "$type" ]]; then
+      echo "$i"
+      return 0
+    fi
+  done
+  return 1
+}
+
+instance_size_is_valid() { instance_size_index "$1" >/dev/null; }
+
+instance_size_builder_only() { [[ "$(instance_size_field "$1" 6)" == "builder" ]]; }
+
+# 1906 → 1,906
+format_usd() {
+  local n="$1" out=""
+  while [[ ${#n} -gt 3 ]]; do
+    out=",${n: -3}${out}"
+    n="${n:0:${#n}-3}"
+  done
+  echo "${n}${out}"
+}
+
+# "~$1,906/mo" for a type
+instance_size_cost() {
+  local usd
+  usd=$(instance_size_field "$1" 4) || return 1
+  echo "~\$$(format_usd "$usd")/mo"
+}
+
+# Picker row. The type is followed by two spaces and never contains one, so
+# "${label%%  *}" always gives the type back.
+instance_size_label() {
+  local type="$1"
+  instance_size_is_valid "$type" || return 1
+  printf '%-12s  — %2s vCPU, %3sGB  %-10s  %s\n' "$type" \
+    "$(instance_size_field "$type" 2)" "$(instance_size_field "$type" 3)" \
+    "$(instance_size_cost "$type")" "$(instance_size_field "$type" 5)"
+}
+
+# One-line description for messages and the review summary
+instance_size_summary() {
+  local type="$1"
+  instance_size_is_valid "$type" || { echo "$type"; return 0; }
+  echo "${type} ($(instance_size_field "$type" 2) vCPU, $(instance_size_field "$type" 3)GB, $(instance_size_cost "$type"))"
+}
+
+instance_size_default_for_profile() {
+  case "$1" in
+    account_assistant|personal_assistant) echo "$INSTANCE_SIZE_ASSISTANT" ;;
+    *)                                    echo "$INSTANCE_SIZE_DEFAULT" ;;
+  esac
+}
+
+# The bigger of a choice and a pack minimum, by table order. A minimum never
+# downgrades a bigger choice; an empty or unknown minimum changes nothing.
+instance_size_apply_floor() {
+  local choice="$1" floor="${2:-}" c_idx f_idx
+  c_idx=$(instance_size_index "$choice") || { echo "$choice"; return 0; }
+  f_idx=$(instance_size_index "$floor") || { echo "$choice"; return 0; }
+  if [[ "$f_idx" -gt "$c_idx" ]]; then echo "$floor"; else echo "$choice"; fi
+}
+
+# Types a profile may choose, one per line, never below the pack minimum.
+# The minimum itself is always choosable, whatever the profile.
+instance_size_choices() {
+  local profile="$1" floor="${2:-}" f_idx=0 i type
+  if [[ -n "$floor" ]]; then f_idx=$(instance_size_index "$floor") || f_idx=0; fi
+  for i in "${!INSTANCE_SIZES[@]}"; do
+    type="${INSTANCE_SIZES[$i]%%|*}"
+    [[ "$i" -lt "$f_idx" ]] && continue
+    if [[ "$profile" != "builder" && "$type" != "$floor" ]] && instance_size_builder_only "$type"; then
+      continue
+    fi
+    echo "$type"
+  done
+}
+
+instance_size_valid_list() {
+  local row out=""
+  for row in "${INSTANCE_SIZES[@]}"; do out+="${out:+, }${row%%|*}"; done
+  echo "$out"
+}
+
+# Check an asked-for type. Prints the reason and returns 1 (unknown type) or
+# 2 (builder-only size for another profile). An empty profile skips the
+# profile check (it is not known yet when the flags are parsed).
+instance_size_validate() {
+  local type="$1" profile="${2:-}" allowed
+  if ! instance_size_is_valid "$type"; then
+    echo "Unknown instance type '${type}'. Valid types: $(instance_size_valid_list)"
+    return 1
+  fi
+  if [[ -n "$profile" && "$profile" != "builder" ]] && instance_size_builder_only "$type"; then
+    allowed=$(instance_size_choices "$profile" | tr '\n' ' ')
+    echo "Instance type '${type}' is only offered with --profile builder (got '${profile}'). Sizes for ${profile}: ${allowed% }"
+    return 2
+  fi
+  return 0
+}
+
+# True when a type costs enough per month to need an explicit yes
+instance_size_needs_confirm() {
+  local usd
+  usd=$(instance_size_field "$1" 4) || return 1
+  [[ "$usd" -gt "$INSTANCE_SPEND_CONFIRM_USD" ]]
+}
+
+# Does a vCPU quota cover a machine? 0 = yes, 1 = no, 2 = quota unreadable.
+# The quota API answers with a decimal ("32.0").
+instance_quota_covers() {
+  local need="$1" quota="${2%%.*}"
+  [[ "$need" =~ ^[0-9]+$ && "$quota" =~ ^[0-9]+$ ]] || return 2
+  [[ "$need" -le "$quota" ]]
+}
+# <<< instance-sizes
+
+# --instance-type: refuse an unknown size (or one the asked profile cannot have)
+# before anything else runs
+if [[ -n "${PRESELECT_INSTANCE_TYPE}" ]]; then
+  if ! _isz_err=$(instance_size_validate "${PRESELECT_INSTANCE_TYPE}" "${PRESELECT_PROFILE}"); then
+    echo -e "\033[0;31m✗\033[0m ${_isz_err}" >&2
+    exit 1
+  fi
+fi
 
 # ── KiroCrew code harness: refuse a bad value before anything else runs ──────
 # Keep these lists and defaults in step with packs/kirocrew/harness.sh
@@ -2006,6 +2190,50 @@ pick_env_name() {
   fail "Could not find a free environment name for ${pack} in ${region} after ${attempt} tries."
 }
 
+# The chosen size must be sold in the deploy region and fit the account's
+# on-demand vCPU quota; either miss fails the stack minutes into the deploy.
+check_instance_capacity() {
+  local check_region="${DEPLOY_REGION:-$REGION}"
+  local need quota offered rc=0
+  need=$(instance_size_field "$INSTANCE_TYPE" 2) || return 0
+  echo ""
+  info "Checking ${INSTANCE_TYPE} availability and vCPU quota in ${check_region}..."
+
+  if offered=$(aws ec2 describe-instance-type-offerings --location-type region \
+      --filters "Name=instance-type,Values=${INSTANCE_TYPE}" --region "$check_region" \
+      --query 'InstanceTypeOfferings[].InstanceType' --output text 2>/dev/null); then
+    if [[ "$offered" != *"$INSTANCE_TYPE"* ]]; then
+      fail "${INSTANCE_TYPE} is not offered in ${check_region}. Pick another size (--instance-type) or deploy in another region."
+    fi
+    ok "${INSTANCE_TYPE} is offered in ${check_region}"
+  else
+    warn "Could not check that ${INSTANCE_TYPE} is offered in ${check_region} (non-fatal)"
+  fi
+
+  quota=$(aws service-quotas get-service-quota \
+    --service-code ec2 --quota-code "$INSTANCE_VCPU_QUOTA_CODE" --region "$check_region" \
+    --query 'Quota.Value' --output text 2>/dev/null || echo "")
+  instance_quota_covers "$need" "$quota" || rc=$?
+  case "$rc" in
+    0) ok "vCPU quota: ${INSTANCE_TYPE} needs ${need} of ${quota%%.*} on-demand vCPUs" ;;
+    2) warn "Could not read the EC2 on-demand vCPU quota in ${check_region} (non-fatal) — continuing" ;;
+    *)
+      local quota_url="https://${check_region}.console.aws.amazon.com/servicequotas/home/services/ec2/quotas/${INSTANCE_VCPU_QUOTA_CODE}"
+      echo ""
+      echo -e "  ${RED}vCPU quota too low: ${INSTANCE_TYPE} needs ${need} vCPUs, this account allows ${quota%%.*} in ${check_region}${NC}"
+      echo "  Quota: Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances"
+      echo "  Fix: request an increase to at least ${need} vCPUs (other running instances count too):"
+      echo "    ${quota_url}"
+      echo "    aws service-quotas request-service-quota-increase --service-code ec2 --quota-code ${INSTANCE_VCPU_QUOTA_CODE} --desired-value ${need} --region ${check_region}"
+      echo ""
+      if [[ "$AUTO_YES" == true ]]; then
+        fail "${INSTANCE_TYPE} needs ${need} vCPUs but the on-demand vCPU quota in ${check_region} is ${quota%%.*}. Request a quota increase or pick a smaller --instance-type."
+      fi
+      confirm_or_abort "Continue anyway (deploy will likely fail)?"
+      ;;
+  esac
+}
+
 check_permissions() {
   echo ""
   info "Checking permissions..."
@@ -2504,13 +2732,104 @@ check_pack_profile_compat() {
 }
 
 # ============================================================================
+# Instance size (shared by simple + advanced modes)
+# ============================================================================
+_PREV_INSTANCE_TYPE=""  # size chosen before "Change settings"; the picker starts on it
+
+# Minimum instance type the pack asks for in the registry ("" when it has none)
+pack_min_instance_type() {
+  local registry="$_PACK_REGISTRY" min=""
+  if [[ -n "$registry" && -f "$registry" ]]; then
+    min=$(jq -r --arg p "$PACK_NAME" '.packs[$p].instance_type // ""' "$registry" 2>/dev/null || echo "")
+  fi
+  instance_size_is_valid "$min" && echo "$min"
+  return 0
+}
+
+# One explicit yes for an expensive size; the question names the monthly cost
+confirm_instance_spend() {
+  local type="$1" usd
+  usd=$(format_usd "$(instance_size_field "$type" 4)")
+  echo ""
+  warn "${type} costs about \$${usd} a month if it runs 24/7 (us-east-1 on-demand estimate, compute only)."
+  confirm "Use ${type} at about \$${usd} a month?" "default_no"
+}
+
+# Interactive picker: every row shows the monthly cost before the choice is made.
+# Usage: pick_instance_size <profile> <pack minimum or ""> <default type>
+pick_instance_size() {
+  local profile="$1" floor="$2" default="$3"
+  local labels=() type size_choice
+  while IFS= read -r type; do
+    labels+=("$(instance_size_label "$type")")
+  done < <(instance_size_choices "$profile" "$floor")
+
+  echo -e "  ${DIM}${INSTANCE_PRICE_NOTE}${NC}"
+  while true; do
+    _gum_or_die size_choice $GUM choose --header "Instance size" \
+      --selected "$(instance_size_label "$default")" "${labels[@]}" || size_choice=""
+    INSTANCE_TYPE="${size_choice%%  *}"
+    instance_size_is_valid "$INSTANCE_TYPE" || INSTANCE_TYPE="$default"
+    # Spend guard: saying no goes back to the picker
+    if instance_size_needs_confirm "$INSTANCE_TYPE" && ! confirm_instance_spend "$INSTANCE_TYPE"; then
+      continue
+    fi
+    break
+  done
+  ok "Instance size: $(instance_size_summary "$INSTANCE_TYPE")"
+}
+
+# Sets INSTANCE_TYPE. Usage: choose_instance_type <simple|advanced>
+#   --instance-type      wins (validated, never below the pack minimum)
+#   -y / non-interactive keeps the profile default, no prompt
+#   simple mode          only builder gets the picker; the assistants keep their default
+#   advanced mode        every profile gets a picker; only builder sees the big sizes
+choose_instance_type() {
+  local mode="$1" floor default bumped
+  floor=$(pack_min_instance_type)
+  default=$(instance_size_default_for_profile "${PROFILE_NAME:-}")
+  bumped=$(instance_size_apply_floor "$default" "$floor")
+  if [[ "$bumped" != "$default" ]]; then
+    info "${PACK_NAME} requires ${floor} minimum — upgrading from profile default"
+    default="$bumped"
+  fi
+
+  if [[ -n "${PRESELECT_INSTANCE_TYPE}" ]]; then
+    local err
+    err=$(instance_size_validate "$PRESELECT_INSTANCE_TYPE" "${PROFILE_NAME:-}") || fail "$err"
+    INSTANCE_TYPE=$(instance_size_apply_floor "$PRESELECT_INSTANCE_TYPE" "$floor")
+    if [[ "$INSTANCE_TYPE" != "$PRESELECT_INSTANCE_TYPE" ]]; then
+      info "${PACK_NAME} requires ${floor} minimum — upgrading from --instance-type ${PRESELECT_INSTANCE_TYPE}"
+    fi
+    ok "Instance size pre-selected: $(instance_size_summary "$INSTANCE_TYPE")"
+    instance_size_needs_confirm "$INSTANCE_TYPE" || return 0
+    if [[ "$AUTO_YES" == true ]]; then
+      # The flag is the consent; still say what it costs
+      warn "${INSTANCE_TYPE} costs about \$$(format_usd "$(instance_size_field "$INSTANCE_TYPE" 4)") a month if it runs 24/7 (us-east-1 on-demand estimate, compute only)."
+      return 0
+    fi
+    confirm_instance_spend "$INSTANCE_TYPE" && return 0
+    # Said no: fall through to the picker
+  elif [[ "$AUTO_YES" == true ]] || [[ "$mode" == "simple" && "${PROFILE_NAME:-}" != "builder" ]]; then
+    INSTANCE_TYPE="$default"
+    return 0
+  fi
+
+  # Back from "Change settings": start on the size picked before
+  if [[ -n "$_PREV_INSTANCE_TYPE" ]] \
+     && grep -Fxq "$_PREV_INSTANCE_TYPE" <<< "$(instance_size_choices "${PROFILE_NAME:-}" "$floor")"; then
+    default="$_PREV_INSTANCE_TYPE"
+  fi
+  pick_instance_size "${PROFILE_NAME:-}" "$floor" "$default"
+}
+
+# ============================================================================
 # Simple mode: pack + profile → auto-configure everything else
 # ============================================================================
 collect_config_simple() {
   step "Configuration (simple)"
 
   load_pack_registry
-  local registry="$_PACK_REGISTRY"
 
   choose_pack "Which agent do you want to deploy?"
   choose_profile
@@ -2520,32 +2839,8 @@ collect_config_simple() {
   DEPLOY_REGION="${REGION:-us-east-1}"
   DEPLOY_METHOD="$DEPLOY_CFN_CLI"
 
-  # Instance type: profile determines size in simple mode
-  case "$PROFILE_NAME" in
-    builder)            INSTANCE_TYPE="t4g.xlarge" ;;
-    account_assistant)  INSTANCE_TYPE="t4g.medium" ;;
-    personal_assistant) INSTANCE_TYPE="t4g.medium" ;;
-    *)                  INSTANCE_TYPE="t4g.xlarge" ;;
-  esac
-
-  # Pack minimum (§12.4): enforce registry instance_type as floor so a pack that
-  # requires a larger instance isn't silently under-provisioned in simple mode.
-  if [[ -n "$registry" && -f "$registry" ]]; then
-    local _sim_pack_min
-    _sim_pack_min=$(jq -r --arg p "$PACK_NAME" '.packs[$p].instance_type // ""' "$registry" 2>/dev/null || echo "")
-    case "$_sim_pack_min" in
-      t4g.xlarge)
-        if [[ "$INSTANCE_TYPE" != "t4g.xlarge" ]]; then
-          INSTANCE_TYPE="t4g.xlarge"
-          info "${PACK_NAME} requires t4g.xlarge minimum (§12.4) — upgrading from profile default"
-        fi ;;
-      t4g.large)
-        if [[ "$INSTANCE_TYPE" == "t4g.medium" ]]; then
-          INSTANCE_TYPE="t4g.large"
-          info "${PACK_NAME} requires t4g.large minimum (§12.4) — upgrading from profile default"
-        fi ;;
-    esac
-  fi
+  # Instance type: the profile sets the default; builder may pick a bigger one
+  choose_instance_type simple
 
   # Environment name: auto-generate
   pick_env_name "$PACK_NAME" "$DEPLOY_REGION"
@@ -2722,7 +3017,6 @@ collect_config() {
   step "Configuration"
 
   load_pack_registry
-  local registry="$_PACK_REGISTRY"
 
   choose_pack
   choose_profile
@@ -2734,55 +3028,8 @@ collect_config() {
   pick_env_name "$PACK_NAME" "$DEPLOY_REGION"
   LOKI_WATERMARK="$ENV_NAME"
 
-  # Adjust instance size default: profile takes precedence, pack registry as fallback
-  local default_size_choice="3"  # default → t4g.xlarge
-  # Profile-driven defaults (profile wins over pack registry)
-  case "${PROFILE_NAME:-}" in
-    builder)             default_size_choice="3" ;;  # t4g.xlarge
-    account_assistant)   default_size_choice="1" ;;  # t4g.medium
-    personal_assistant)  default_size_choice="1" ;;  # t4g.medium
-    *)
-      # Fallback: pack registry instance_type
-      local pack_instance_type
-      pack_instance_type=$([ -n "$registry" ] && jq -r --arg p "$PACK_NAME" '.packs[$p].instance_type // "t4g.xlarge"' "$registry" 2>/dev/null || echo "t4g.xlarge")
-      case "$pack_instance_type" in
-        t4g.medium)  default_size_choice="1"; info "${PACK_NAME} is lightweight — defaulting to t4g.medium" ;;
-        t4g.large)   default_size_choice="2" ;;
-        *)           default_size_choice="3" ;;
-      esac
-      ;;
-  esac
-
-  # Pack minimum override: if the pack requires a larger instance than the profile default, upgrade
-  if [ -n "$registry" ]; then
-    local pack_min_type
-    pack_min_type=$(jq -r --arg p "$PACK_NAME" '.packs[$p].instance_type // ""' "$registry" 2>/dev/null || echo "")
-    case "$pack_min_type" in
-      t4g.xlarge)
-        if [[ "$default_size_choice" == "1" || "$default_size_choice" == "2" ]]; then
-          default_size_choice="3"
-          info "${PACK_NAME} requires t4g.xlarge minimum — upgrading from profile default"
-        fi
-        ;;
-      t4g.large)
-        if [[ "$default_size_choice" == "1" ]]; then
-          default_size_choice="2"
-          info "${PACK_NAME} requires t4g.large minimum — upgrading from profile default"
-        fi
-        ;;
-    esac
-  fi
-  local default_type="t4g.xlarge"
-  case "$default_size_choice" in 1) default_type="t4g.medium" ;; 2) default_type="t4g.large" ;; esac
-
-  local size_choice
-  _gum_or_die size_choice $GUM choose --header "Instance size" \
-    --selected "${default_type}  — recommended" \
-    "t4g.medium  — 2 vCPU,  4GB  ~\$25/mo   light use" \
-    "t4g.large   — 2 vCPU,  8GB  ~\$50/mo   regular use" \
-    "t4g.xlarge  — 4 vCPU, 16GB  ~\$100/mo  recommended" || size_choice=""
-  INSTANCE_TYPE="${size_choice%%  *}"
-  [[ -z "$INSTANCE_TYPE" ]] && INSTANCE_TYPE="$default_type"
+  # Instance size: profile default, never below the pack minimum
+  choose_instance_type advanced
 
   collect_security_config
 
@@ -3071,7 +3318,7 @@ show_summary() {
     summary+="Model         ${KIROCREW_HARNESS_MODEL:-harness default}\n"
   fi
   summary+="Profile       ${PROFILE_NAME}\n"
-  summary+="Instance      ${INSTANCE_TYPE}\n"
+  summary+="Instance      $(instance_size_summary "$INSTANCE_TYPE")\n"
   summary+="Region        ${DEPLOY_REGION}\n"
   if [[ "${BEDROCK_ACCESS_OK:-unknown}" == "false" ]]; then
     if [[ "$BEDROCK_REGION" != "$DEPLOY_REGION" ]]; then
@@ -3921,6 +4168,9 @@ run_config_and_review() {
     ok "Skipping VPC quota check (reusing existing VPC ${EXISTING_VPC_ID})"
   fi
 
+  # Instance size: offered in this region and within the vCPU quota
+  check_instance_capacity
+
   build_deploy_params
 
   # Pack-specific parameter collection (after build_deploy_params so we can amend)
@@ -4181,6 +4431,7 @@ run_config_and_review() {
     # User chose "Change settings" → re-run in advanced mode with current values as preselects
     PRESELECT_PACK="$PACK_NAME"
     PRESELECT_PROFILE="$PROFILE_NAME"
+    _PREV_INSTANCE_TYPE="$INSTANCE_TYPE"
     PRESELECT_METHOD=""
     EXISTING_VPC_ID=""
     EXISTING_SUBNET_ID=""
