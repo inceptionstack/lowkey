@@ -125,6 +125,29 @@ test_check_permissions_simulates_resolved_role() {
 }
 test_check_permissions_simulates_resolved_role
 
+test_check_permissions_includes_capacity_check_reads() {
+  local args_log="${TMPDIR}/simulation-args"
+  CALLER_ARN='arn:aws:iam::123456789012:role/platform/Admin'
+  info() { :; }
+  warn() { :; }
+  ok() { :; }
+  confirm_or_abort() { :; }
+  aws() {
+    [[ "$1 $2" == "iam simulate-principal-policy" ]] || return 99
+    printf '%s\n' "$*" > "$args_log"
+    return 0
+  }
+
+  check_permissions >/dev/null
+  local action
+  for action in servicequotas:GetServiceQuota ec2:DescribeInstanceTypeOfferings \
+      ec2:DescribeInstances ec2:DescribeInstanceTypes cloudwatch:GetMetricStatistics; do
+    assert_contains "permission check includes ${action} (instance capacity check)" \
+      "$action" "$(cat "$args_log")"
+  done
+}
+test_check_permissions_includes_capacity_check_reads
+
 test_check_permissions_verifies_direct_iam_role() {
   CALLER_ARN='arn:aws:iam::123456789012:role/platform/Admin'
   info() { :; }

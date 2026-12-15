@@ -1167,12 +1167,29 @@ instance_size_selected_arg() {
   echo "${label//,/\\,}"
 }
 
-# Does a vCPU quota cover a machine? 0 = yes, 1 = no, 2 = quota unreadable.
-# The quota API answers with a decimal ("32.0").
+# Does a vCPU quota have room for a machine? 0 = yes, 1 = no, 2 = quota unreadable.
+# Usage: instance_quota_covers <need> <limit> [<in use>]
+# With <in use> the need is compared with what is left (limit - in use);
+# without it (usage unreadable) with the limit alone.
+# The quota and CloudWatch APIs answer with a decimal ("32.0").
 instance_quota_covers() {
-  local need="$1" quota="${2%%.*}"
+  local need="$1" quota="${2%%.*}" used="${3:-0}"
+  used="${used%%.*}"
   [[ "$need" =~ ^[0-9]+$ && "$quota" =~ ^[0-9]+$ ]] || return 2
-  [[ "$need" -le "$quota" ]]
+  [[ "$used" =~ ^[0-9]+$ ]] || used=0
+  [[ "$need" -le $((quota - used)) ]]
+}
+
+# Does an instance type count against the on-demand Standard vCPU quota
+# (L-1216C47A: families A, C, D, H, I, M, R, T, Z)? DL, HPC, Inf, Mac and Trn
+# start with those letters but have quotas of their own.
+instance_type_is_standard() {
+  local family="${1%%.*}"
+  case "$family" in
+    dl*|hpc*|inf*|mac*|trn*) return 1 ;;
+    [acdhimrtz]*) return 0 ;;
+  esac
+  return 1
 }
 # <<< instance-sizes
 
@@ -2219,11 +2236,71 @@ pick_env_name() {
   fail "Could not find a free environment name for ${pack} in ${region} after ${attempt} tries."
 }
 
-# The chosen size must be sold in the deploy region and fit the account's
-# on-demand vCPU quota; either miss fails the stack minutes into the deploy.
+# Print the on-demand Standard vCPUs already in use in a region; return 1
+# when no source could be read. Two read-only sources, the larger one wins:
+#   - CloudWatch AWS/Usage ResourceCount, the usage metric AWS attaches to the
+#     quota (what the Service Quotas console shows). It can lag a launch by a
+#     few minutes and has no datapoint at all when nothing runs.
+#   - the vCPUs of pending + running instances (describe-instances), counting
+#     on-demand only (no spot, capacity blocks or dedicated hosts) and only
+#     the Standard families.
+instance_vcpus_in_use() {
+  local region="$1" now cw="" listed="" type lifecycle tenancy vcpus
+  local -a types=()
+  now=$(date +%s)
+  cw=$(aws cloudwatch get-metric-statistics --namespace AWS/Usage --metric-name ResourceCount \
+      --dimensions Name=Service,Value=EC2 Name=Type,Value=Resource Name=Resource,Value=vCPU \
+        Name=Class,Value=Standard/OnDemand \
+      --start-time $((now - 900)) --end-time "$now" --period 300 --statistics Maximum \
+      --region "$region" --query 'max(Datapoints[].Maximum)' --output text 2>/dev/null || echo "")
+  cw="${cw%%.*}"
+  [[ "$cw" =~ ^[0-9]+$ ]] || cw=""
+
+  if listed=$(aws ec2 describe-instances --region "$region" \
+      --filters Name=instance-state-name,Values=pending,running \
+      --query 'Reservations[].Instances[].[InstanceType, InstanceLifecycle || `on-demand`, Placement.Tenancy]' \
+      --output text 2>/dev/null); then
+    while read -r type lifecycle tenancy; do
+      [[ -n "$type" && "$lifecycle" == "on-demand" && "$tenancy" != "host" ]] || continue
+      if instance_type_is_standard "$type"; then types+=("$type"); fi
+    done <<< "$listed"
+    if [[ ${#types[@]} -eq 0 ]]; then
+      listed=0
+    else
+      # shortcut: one describe-instance-types call takes up to 100 distinct
+      # types; split the list if an account ever runs more.
+      local -a uniq_types=()
+      while IFS= read -r type; do uniq_types+=("$type"); done < <(printf '%s\n' "${types[@]}" | sort -u)
+      if vcpus=$(aws ec2 describe-instance-types --region "$region" --instance-types "${uniq_types[@]}" \
+          --query 'InstanceTypes[].[InstanceType, VCpuInfo.DefaultVCpus]' --output text 2>/dev/null); then
+        listed=$(awk 'NR == FNR { v[$1] = $2; next } { if (!($1 in v) || v[$1] !~ /^[0-9]+$/) { bad = 1 } else { n += v[$1] } }
+                      END { if (bad) print "x"; else print n + 0 }' \
+          <(printf '%s\n' "$vcpus") <(printf '%s\n' "${types[@]}"))
+      else
+        listed=""
+      fi
+    fi
+  else
+    listed=""
+  fi
+  [[ "$listed" =~ ^[0-9]+$ ]] || listed=""
+
+  if [[ -n "$cw" && -n "$listed" ]]; then
+    echo $(( cw > listed ? cw : listed ))
+  elif [[ -n "$cw$listed" ]]; then
+    echo "${cw}${listed}"
+  else
+    return 1
+  fi
+}
+
+# The chosen size must be sold in the deploy region and fit what is left of
+# the account's on-demand vCPU quota; either miss fails the stack minutes into
+# the deploy. Like the VPC check, it never files a quota request: the
+# wizard asks whether to go on, -y stops before anything is created.
 check_instance_capacity() {
   local check_region="${DEPLOY_REGION:-$REGION}"
-  local need quota offered rc=0
+  local need quota offered limit used left usage rc=0
   need=$(instance_size_field "$INSTANCE_TYPE" 2) || return 0
   echo ""
   info "Checking ${INSTANCE_TYPE} availability and vCPU quota in ${check_region}..."
@@ -2243,24 +2320,39 @@ check_instance_capacity() {
     --service-code ec2 --quota-code "$INSTANCE_VCPU_QUOTA_CODE" --region "$check_region" \
     --query 'Quota.Value' --output text 2>/dev/null || echo "")
   instance_quota_covers "$need" "$quota" || rc=$?
-  case "$rc" in
-    0) ok "vCPU quota: ${INSTANCE_TYPE} needs ${need} vCPUs; the on-demand limit is ${quota%%.*} (instances already running count against it)" ;;
-    2) warn "Could not read the EC2 on-demand vCPU quota in ${check_region} (non-fatal) — continuing" ;;
-    *)
-      local quota_url="https://${check_region}.console.aws.amazon.com/servicequotas/home/services/ec2/quotas/${INSTANCE_VCPU_QUOTA_CODE}"
-      echo ""
-      echo -e "  ${RED}vCPU quota too low: ${INSTANCE_TYPE} needs ${need} vCPUs, this account allows ${quota%%.*} in ${check_region}${NC}"
-      echo "  Quota: Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances"
-      echo "  Fix: request an increase to at least ${need} vCPUs (other running instances count too):"
-      echo "    ${quota_url}"
-      echo "    aws service-quotas request-service-quota-increase --service-code ec2 --quota-code ${INSTANCE_VCPU_QUOTA_CODE} --desired-value ${need} --region ${check_region}"
-      echo ""
-      if [[ "$AUTO_YES" == true ]]; then
-        fail "${INSTANCE_TYPE} needs ${need} vCPUs but the on-demand vCPU quota in ${check_region} is ${quota%%.*}. Request a quota increase or pick a smaller --instance-type."
-      fi
-      confirm_or_abort "Continue anyway (deploy will likely fail)?"
-      ;;
-  esac
+  if [[ "$rc" == 2 ]]; then
+    warn "Could not read the EC2 on-demand vCPU quota in ${check_region} (non-fatal) — continuing"
+    return 0
+  fi
+  limit="${quota%%.*}"
+  if used=$(instance_vcpus_in_use "$check_region"); then
+    left=$((limit - used))
+    [[ $left -lt 0 ]] && left=0
+    rc=0; instance_quota_covers "$need" "$limit" "$used" || rc=$?
+    usage="need ${need}, in use ${used}, limit ${limit}, left ${left}"
+  else
+    used=""
+    warn "Could not read the vCPUs already in use in ${check_region} (non-fatal) — comparing with the limit only; instances already running count against it"
+    usage="need ${need}, in use unknown, limit ${limit}"
+  fi
+  if [[ "$rc" == 0 ]]; then
+    ok "vCPU quota: ${INSTANCE_TYPE} fits (${usage} on-demand vCPUs)"
+    return 0
+  fi
+
+  local quota_url="https://${check_region}.console.aws.amazon.com/servicequotas/home/services/ec2/quotas/${INSTANCE_VCPU_QUOTA_CODE}"
+  local desired=$((need + ${used:-0}))
+  echo ""
+  echo -e "  ${RED}vCPU quota too low for ${INSTANCE_TYPE} in ${check_region}: ${usage} on-demand vCPUs${NC}"
+  echo "  Quota: Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances"
+  echo "  Fix: stop instances you do not need, or request a limit of at least ${desired} vCPUs:"
+  echo "    ${quota_url}"
+  echo "    aws service-quotas request-service-quota-increase --service-code ec2 --quota-code ${INSTANCE_VCPU_QUOTA_CODE} --desired-value ${desired} --region ${check_region}"
+  echo ""
+  if [[ "$AUTO_YES" == true ]]; then
+    fail "${INSTANCE_TYPE} does not fit the on-demand vCPU quota in ${check_region} (${usage}). Nothing was created. Headless mode does not change account quotas: request an increase or pick a smaller --instance-type."
+  fi
+  confirm_or_abort "Continue anyway (deploy will likely fail)?"
 }
 
 check_permissions() {
@@ -2278,6 +2370,8 @@ check_permissions() {
       --action-names "cloudformation:CreateStack" "iam:CreateRole" "ec2:CreateVpc" \
         "ec2:CreateVpcBlockPublicAccessExclusion" "ec2:DescribeVpcBlockPublicAccessExclusions" \
         "ec2:ModifyVpcBlockPublicAccessExclusion" "ec2:DeleteVpcBlockPublicAccessExclusion" \
+        "servicequotas:GetServiceQuota" "ec2:DescribeInstanceTypeOfferings" \
+        "ec2:DescribeInstances" "ec2:DescribeInstanceTypes" "cloudwatch:GetMetricStatistics" \
       --query 'EvaluationResults[?EvalDecision!=`allowed`].EvalActionName' \
       --output text 2>&1); then
     warn "Could not verify deployment permissions: ${denied_actions}"

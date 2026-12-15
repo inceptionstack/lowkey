@@ -8,7 +8,7 @@
 #   4. Cost formatting with thousands separators
 #   5. Pack minimum floor for every pack minimum x every choice
 #   6. --instance-type validation (good, bad, builder-only for other profiles)
-#   7. Spend guard threshold and quota comparison
+#   7. Spend guard threshold, quota headroom comparison, Standard families
 #   8. choose_instance_type / check_instance_capacity behaviour with fake gum + aws
 #   9. Flag parsing in install.sh itself, help text and docs
 #
@@ -59,7 +59,7 @@ assert_not_contains() {
 FUNCTIONS="${WORK}/functions.sh"
 sed -n '/^# >>> instance-sizes$/,/^# <<< instance-sizes$/p' "$INSTALL_SH" > "$FUNCTIONS"
 for fn in pack_min_instance_type confirm_instance_spend pick_instance_size \
-          choose_instance_type check_instance_capacity; do
+          choose_instance_type instance_vcpus_in_use check_instance_capacity; do
   sed -n "/^${fn}() {/,/^}/p" "$INSTALL_SH" >> "$FUNCTIONS"
 done
 if ! grep -q '^INSTANCE_SIZES=(' "$FUNCTIONS"; then
@@ -380,6 +380,24 @@ assert_eq "'None' quota is unknown" "2" "$(quota_rc 4 None)"
 assert_eq "error text is unknown" "2" "$(quota_rc 4 "An error occurred")"
 assert_eq "bad need is unknown" "2" "$(quota_rc "" 32.0)"
 assert_eq "quota code" "L-1216C47A" "$INSTANCE_VCPU_QUOTA_CODE"
+
+# Headroom: need is compared with limit - in use
+quota_left_rc() { instance_quota_covers "$1" "$2" "$3"; echo $?; }
+assert_eq "headroom: enough left" "0" "$(quota_left_rc 64 1152.0 112)"
+assert_eq "headroom: exactly enough left" "0" "$(quota_left_rc 64 128.0 64)"
+assert_eq "headroom: one short" "1" "$(quota_left_rc 64 128.0 65)"
+assert_eq "headroom: limit fits, usage does not" "1" "$(quota_left_rc 4 5.0 4)"
+assert_eq "headroom: usage over the limit" "1" "$(quota_left_rc 4 5.0 8)"
+assert_eq "headroom: CloudWatch decimal usage" "0" "$(quota_left_rc 4 8.0 4.0)"
+assert_eq "headroom: unreadable usage compares with the limit" "0" "$(quota_left_rc 64 64.0 None)"
+assert_eq "headroom: unreadable limit is unknown" "2" "$(quota_left_rc 4 "" 0)"
+
+for t in t4g.xlarge m7g.16xlarge c7i.8xlarge r7g.large a1.large d3.xlarge h1.2xlarge i4i.large im4gn.large z1d.large; do
+  instance_type_is_standard "$t" && pass "$t counts against the Standard quota" || fail_test "$t counts against the Standard quota"
+done
+for t in g5.xlarge p4d.24xlarge x2gd.large f1.2xlarge u-6tb1.metal inf2.xlarge trn1.2xlarge dl1.24xlarge hpc7g.4xlarge mac2.metal vt1.3xlarge; do
+  instance_type_is_standard "$t" && fail_test "$t does not count against the Standard quota" || pass "$t does not count against the Standard quota"
+done
 
 # ============================================================================
 header "choose_instance_type (fake gum, no tty)"
@@ -732,7 +750,17 @@ assert_not_contains "with a registry there is no unknown-minimum warning" "Could
 header "check_instance_capacity (fake aws)"
 # ============================================================================
 # FAKE_OFFER: "yes" | "no" | "error";  FAKE_QUOTA: a value, or "error"
+# FAKE_CW: CloudWatch vCPU usage ("112.0"), "None" (no datapoint) or "error"
+# FAKE_INSTANCES: describe-instances text rows "type<TAB>lifecycle<TAB>tenancy",
+#   or "error";  FAKE_TYPES_ERROR=true makes describe-instance-types fail
 AWS_LOG="${WORK}/aws-calls"
+fake_vcpus() {
+  case "$1" in
+    m7i.2xlarge|trn1.2xlarge) echo 8 ;;
+    c7i.8xlarge) echo 32 ;;
+    *) instance_size_field "$1" 2 ;;
+  esac
+}
 aws() {
   printf '%s\n' "$*" >> "$AWS_LOG"
   case "$1 $2" in
@@ -745,6 +773,22 @@ aws() {
     "service-quotas get-service-quota")
       [[ "$FAKE_QUOTA" == "error" ]] && { echo "AccessDenied" >&2; return 254; }
       echo "$FAKE_QUOTA" ;;
+    "cloudwatch get-metric-statistics")
+      [[ "$FAKE_CW" == "error" ]] && { echo "AccessDenied" >&2; return 254; }
+      echo "$FAKE_CW" ;;
+    "ec2 describe-instances")
+      [[ "$FAKE_INSTANCES" == "error" ]] && { echo "UnauthorizedOperation" >&2; return 254; }
+      [[ -n "$FAKE_INSTANCES" ]] && printf '%b\n' "$FAKE_INSTANCES"
+      return 0 ;;
+    "ec2 describe-instance-types")
+      [[ "$FAKE_TYPES_ERROR" == true ]] && { echo "UnauthorizedOperation" >&2; return 254; }
+      local a seen=false
+      for a in "$@"; do
+        [[ "$a" == --instance-types ]] && { seen=true; continue; }
+        [[ "$a" == --* ]] && seen=false
+        $seen && printf '%s\t%s\n' "$a" "$(fake_vcpus "$a")"
+      done
+      return 0 ;;
     *) echo "unexpected aws call: $*" >&2; return 1 ;;
   esac
 }
@@ -756,19 +800,19 @@ run_capacity() {
 reset_capacity() {
   INSTANCE_TYPE="m7g.16xlarge"; DEPLOY_REGION="eu-west-1"; REGION="us-east-1"
   AUTO_YES=false; FAKE_OFFER="yes"; FAKE_QUOTA="1152.0"; CONFIRM_ANSWERS=()
+  FAKE_CW="None"; FAKE_INSTANCES=""; FAKE_TYPES_ERROR=false
 }
 
 reset_capacity
 assert_eq "offered + enough quota passes" "rc=0" "$(run_capacity)"
-assert_contains "passing check reports the quota limit" "needs 64 vCPUs; the on-demand limit is 1152" "$(cat "$MSG_LOG")"
-assert_contains "passing check does not read like a headroom check" "instances already running count against it" "$(cat "$MSG_LOG")"
+assert_contains "passing check says need, in use, limit and left" "fits (need 64, in use 0, limit 1152, left 1152 on-demand vCPUs)" "$(cat "$MSG_LOG")"
 assert_contains "offering is checked in the deploy region" "Name=instance-type,Values=m7g.16xlarge --region eu-west-1" "$(cat "$AWS_LOG")"
 assert_contains "quota is read with the right code in the deploy region" \
   "service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A --region eu-west-1" "$(cat "$AWS_LOG")"
 assert_eq "no question when everything fits" "0" "$(grep -c '^CONFIRM' "$MSG_LOG" || true)"
 
 reset_capacity; FAKE_QUOTA="64.0"
-assert_eq "quota exactly equal passes" "rc=0" "$(run_capacity)"
+assert_eq "quota exactly equal passes (nothing running)" "rc=0" "$(run_capacity)"
 
 reset_capacity; FAKE_OFFER="no"
 assert_eq "type not offered in the region fails" "rc=1" "$(run_capacity)"
@@ -784,7 +828,7 @@ assert_contains "offering call failing warns" "WARN Could not check that m7g.16x
 reset_capacity; FAKE_QUOTA="32.0"; CONFIRM_ANSWERS=(yes)
 assert_eq "low quota + continue" "rc=0" "$(run_capacity)"
 capacity_out=$(cat "${WORK}/capacity-out")
-assert_contains "low quota: says what is needed and allowed" "m7g.16xlarge needs 64 vCPUs, this account allows 32 in eu-west-1" "$capacity_out"
+assert_contains "low quota: says need, in use, limit and left" "too low for m7g.16xlarge in eu-west-1: need 64, in use 0, limit 32, left 32 on-demand vCPUs" "$capacity_out"
 assert_contains "low quota: names the quota" "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances" "$capacity_out"
 assert_contains "low quota: gives the fix" "request-service-quota-increase --service-code ec2 --quota-code L-1216C47A --desired-value 64 --region eu-west-1" "$capacity_out"
 assert_contains "low quota: asks to continue" "CONFIRM Continue anyway" "$(cat "$MSG_LOG")"
@@ -795,7 +839,7 @@ assert_contains "low quota + no aborts" "ABORTED" "$(cat "$MSG_LOG")"
 
 reset_capacity; FAKE_QUOTA="32.0"; AUTO_YES=true
 assert_eq "low quota fails in non-interactive mode" "rc=1" "$(run_capacity)"
-assert_contains "low quota non-interactive message" "FAIL m7g.16xlarge needs 64 vCPUs but the on-demand vCPU quota in eu-west-1 is 32" "$(cat "$MSG_LOG")"
+assert_contains "low quota non-interactive message" "FAIL m7g.16xlarge does not fit the on-demand vCPU quota in eu-west-1 (need 64, in use 0, limit 32, left 32). Nothing was created." "$(cat "$MSG_LOG")"
 assert_eq "low quota non-interactive: no question" "0" "$(grep -c '^CONFIRM' "$MSG_LOG" || true)"
 
 for mode_yes in true false; do
@@ -806,6 +850,88 @@ done
 
 reset_capacity; INSTANCE_TYPE="t4g.xlarge"; FAKE_QUOTA="5.0"; AUTO_YES=true
 assert_eq "the default size fits a fresh account's 5-vCPU quota" "rc=0" "$(run_capacity)"
+
+# ── Headroom: instances already running count against the limit ─────────────
+RUNNING_88='t4g.xlarge\ton-demand\tdefault\nm7g.16xlarge\ton-demand\tdefault\nc7i.8xlarge\tspot\tdefault\nm7i.2xlarge\ton-demand\tdefault\nm7g.4xlarge\tcapacity-block\tdefault\nm7g.8xlarge\ton-demand\thost\ntrn1.2xlarge\ton-demand\tdefault\nt4g.xlarge\ton-demand\tdedicated\nt4g.2xlarge\ton-demand\tdefault'
+# counted: t4g.xlarge 4 + m7g.16xlarge 64 + m7i.2xlarge 8 + t4g.xlarge (dedicated) 4 + t4g.2xlarge 8 = 88
+# not counted: spot c7i.8xlarge, capacity-block m7g.4xlarge, dedicated-host m7g.8xlarge, trn1
+
+for mode_yes in false true; do
+  reset_capacity; AUTO_YES=$mode_yes; FAKE_QUOTA="152.0"; FAKE_INSTANCES="$RUNNING_88"
+  assert_eq "enough left: 64 of 152 - 88 (AUTO_YES=${mode_yes})" "rc=0" "$(run_capacity)"
+  assert_contains "enough left: message (AUTO_YES=${mode_yes})" "fits (need 64, in use 88, limit 152, left 64 on-demand vCPUs)" "$(cat "$MSG_LOG")"
+  assert_eq "enough left: no question (AUTO_YES=${mode_yes})" "0" "$(grep -c '^CONFIRM' "$MSG_LOG" || true)"
+done
+aws_calls=$(cat "$AWS_LOG")
+assert_contains "usage: CloudWatch vCPU metric in the deploy region" \
+  "cloudwatch get-metric-statistics --namespace AWS/Usage --metric-name ResourceCount --dimensions Name=Service,Value=EC2 Name=Type,Value=Resource Name=Resource,Value=vCPU Name=Class,Value=Standard/OnDemand" "$aws_calls"
+assert_contains "usage: running and pending instances" "ec2 describe-instances --region eu-west-1 --filters Name=instance-state-name,Values=pending,running" "$aws_calls"
+assert_contains "usage: vCPUs of each counted type, once" "--instance-types m7g.16xlarge m7i.2xlarge t4g.2xlarge t4g.xlarge --query" "$aws_calls"
+
+reset_capacity; FAKE_QUOTA="151.0"; FAKE_INSTANCES="$RUNNING_88"; CONFIRM_ANSWERS=(yes)
+assert_eq "one short + continue (interactive)" "rc=0" "$(run_capacity)"
+capacity_out=$(cat "${WORK}/capacity-out")
+assert_contains "one short: says need, in use, limit and left" "need 64, in use 88, limit 151, left 63 on-demand vCPUs" "$capacity_out"
+assert_contains "one short: asks for a limit that covers usage + need" "--desired-value 152 --region eu-west-1" "$capacity_out"
+assert_contains "one short: interactive asks to continue" "CONFIRM Continue anyway" "$(cat "$MSG_LOG")"
+
+reset_capacity; FAKE_QUOTA="151.0"; FAKE_INSTANCES="$RUNNING_88"; CONFIRM_ANSWERS=(no)
+run_capacity >/dev/null
+assert_contains "one short + no aborts" "ABORTED" "$(cat "$MSG_LOG")"
+
+reset_capacity; FAKE_QUOTA="151.0"; FAKE_INSTANCES="$RUNNING_88"; AUTO_YES=true
+assert_eq "one short fails with -y" "rc=1" "$(run_capacity)"
+assert_contains "one short -y message" "(need 64, in use 88, limit 151, left 63). Nothing was created." "$(cat "$MSG_LOG")"
+assert_eq "one short -y: no question" "0" "$(grep -c '^CONFIRM' "$MSG_LOG" || true)"
+assert_not_contains "one short -y: no quota request is filed" "request-service-quota-increase" "$(cat "$AWS_LOG")"
+
+reset_capacity; INSTANCE_TYPE="t4g.xlarge"; FAKE_QUOTA="5.0"; FAKE_INSTANCES='t4g.medium\ton-demand\tdefault'; AUTO_YES=true
+assert_eq "a 5-vCPU account already running a t4g.medium fails with -y" "rc=1" "$(run_capacity)"
+
+reset_capacity; INSTANCE_TYPE="t4g.xlarge"; FAKE_QUOTA="5.0"; FAKE_INSTANCES='c7i.8xlarge\tspot\tdefault'; AUTO_YES=true
+assert_eq "spot instances are not counted" "rc=0" "$(run_capacity)"
+assert_contains "spot instances are not counted: in use 0" "in use 0, limit 5" "$(cat "$MSG_LOG")"
+
+reset_capacity; FAKE_QUOTA="152.0"; FAKE_CW="100.0"; FAKE_INSTANCES="$RUNNING_88"; AUTO_YES=true
+assert_eq "CloudWatch higher than the instance list: CloudWatch wins" "rc=1" "$(run_capacity)"
+assert_contains "CloudWatch higher: in use 100" "in use 100, limit 152, left 52" "$(cat "$MSG_LOG")"
+
+reset_capacity; FAKE_QUOTA="152.0"; FAKE_CW="40.0"; FAKE_INSTANCES="$RUNNING_88"
+assert_eq "instance list higher than CloudWatch (metric lag): the list wins" "rc=0" "$(run_capacity)"
+assert_contains "instance list higher: in use 88" "in use 88, limit 152, left 64" "$(cat "$MSG_LOG")"
+
+reset_capacity; FAKE_QUOTA="152.0"; FAKE_CW="100.0"; FAKE_INSTANCES="error"; AUTO_YES=true
+assert_eq "instance list unreadable: CloudWatch alone" "rc=1" "$(run_capacity)"
+assert_contains "instance list unreadable: in use 100" "in use 100" "$(cat "$MSG_LOG")"
+
+reset_capacity; FAKE_QUOTA="152.0"; FAKE_CW="error"; FAKE_INSTANCES="$RUNNING_88"; FAKE_TYPES_ERROR=true; AUTO_YES=true
+assert_eq "type vCPUs unreadable + CloudWatch unreadable: limit-only, goes on" "rc=0" "$(run_capacity)"
+
+reset_capacity; FAKE_QUOTA="152.0"; FAKE_CW="error"; CONFIRM_ANSWERS=(yes)
+FAKE_INSTANCES='m7g.16xlarge\ton-demand\tdefault\nzz9.nope\ton-demand\tdefault'
+run_capacity >/dev/null
+assert_contains "a type with no vCPU answer makes the list unreadable, not a smaller sum" \
+  "WARN Could not read the vCPUs already in use" "$(cat "$MSG_LOG")"
+
+for mode_yes in false true; do
+  reset_capacity; AUTO_YES=$mode_yes; FAKE_QUOTA="64.0"; FAKE_CW="error"; FAKE_INSTANCES="error"
+  assert_eq "usage unreadable, need fits the limit: goes on (AUTO_YES=${mode_yes})" "rc=0" "$(run_capacity)"
+  msgs=$(cat "$MSG_LOG")
+  assert_contains "usage unreadable warns (AUTO_YES=${mode_yes})" "WARN Could not read the vCPUs already in use in eu-west-1 (non-fatal) — comparing with the limit only" "$msgs"
+  assert_contains "usage unreadable: message says in use unknown (AUTO_YES=${mode_yes})" "need 64, in use unknown, limit 64" "$msgs"
+done
+
+reset_capacity; FAKE_QUOTA="32.0"; FAKE_CW="error"; FAKE_INSTANCES="error"; AUTO_YES=true
+assert_eq "usage unreadable + limit too low still fails with -y" "rc=1" "$(run_capacity)"
+reset_capacity; FAKE_QUOTA="32.0"; FAKE_CW="error"; FAKE_INSTANCES="error"; CONFIRM_ANSWERS=(yes)
+assert_eq "usage unreadable + limit too low asks interactively" "rc=0" "$(run_capacity)"
+assert_contains "usage unreadable + limit too low: question" "CONFIRM Continue anyway" "$(cat "$MSG_LOG")"
+
+for mode_yes in false true; do
+  reset_capacity; AUTO_YES=$mode_yes; FAKE_QUOTA="error"; FAKE_INSTANCES="$RUNNING_88"
+  run_capacity >/dev/null
+  assert_not_contains "limit unreadable: usage is not read (AUTO_YES=${mode_yes})" "describe-instances" "$(cat "$AWS_LOG")"
+done
 
 reset_capacity; DEPLOY_REGION=""
 run_capacity >/dev/null
