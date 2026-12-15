@@ -90,7 +90,7 @@ Each pack has its own default model. The installer threads the right default per
 
 ## Environment naming
 
-Simple mode auto-generates an environment name: `<pack>-<sequence>-<timestamp-suffix>`.
+Simple mode auto-generates an environment name: `<pack>-<sequence>-<4 random hex digits>`. The suffix is random, so two installs started at the same moment get different names, and a name whose stack already exists is never picked.
 
 Example: `openclaw-1-4521`.
 
