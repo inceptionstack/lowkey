@@ -935,8 +935,8 @@ fi
 #   - TELEGRAM_BOT_TOKEN=<token>  to  ~/.kiro/crew/.env  (env var; kirocrew
 #     prefers this over the config.bot_token fallback so the secret stays out
 #     of config.json — see docs/telegram-integration.md)
-#   - telegram.enabled = true, telegram.allowed_user_ids = [<id>]  merged
-#     into ~/.kiro/crew/config.json via jq (upgrade-safe: preserves other keys)
+#   - telegram.enabled = true, telegram.allowed_user_ids = [<id>]  set in
+#     ~/.kiro/crew/config.json with `kirocrew config set` (keeps other keys)
 # Done BEFORE the gateway starts so it picks up the channel on first boot.
 if [[ -n "${PACK_ARG_TG_BOT_TOKEN:-}" && -n "${PACK_ARG_TG_USER_ID:-}" ]]; then
   step "Wiring KiroCrew Telegram channel (bot token + allowed user ID)"
@@ -959,23 +959,17 @@ if [[ -n "${PACK_ARG_TG_BOT_TOKEN:-}" && -n "${PACK_ARG_TG_USER_ID:-}" ]]; then
 
   # 2) Merge telegram.enabled + allowed_user_ids into config.json
   #    User IDs are numeric per Telegram / KiroCrew (allowed_user_ids: [123456789]).
-  if [[ -f "${KIROCREW_MAIN_CFG}" ]]; then
-    tmp_cfg="$(mktemp)"
-    if jq --argjson uid "${PACK_ARG_TG_USER_ID}" \
-         '.telegram = ((.telegram // {}) + {enabled: true, allowed_user_ids: [$uid]})' \
-         "${KIROCREW_MAIN_CFG}" > "${tmp_cfg}" 2>/dev/null; then
-      mv "${tmp_cfg}" "${KIROCREW_MAIN_CFG}"
-    else
-      rm -f "${tmp_cfg}"
-      warn "jq merge failed on ${KIROCREW_MAIN_CFG}; writing telegram-only config as fallback (existing keys will be lost)"
-      printf '{\n  "telegram": { "enabled": true, "allowed_user_ids": [%s] }\n}\n' "${PACK_ARG_TG_USER_ID}" > "${KIROCREW_MAIN_CFG}"
-    fi
-  else
-    # First-boot: no config.json yet. Kirocrew will merge this with its defaults.
-    printf '{\n  "telegram": { "enabled": true, "allowed_user_ids": [%s] }\n}\n' "${PACK_ARG_TG_USER_ID}" > "${KIROCREW_MAIN_CFG}"
-  fi
+  #    Written with `kirocrew config set`, which merges into config.json:
+  #    Kiro Crew holds a config file edited by another program for review, and
+  #    a held edit is not in effect (the bot would stay off).
+  [[ "${PACK_ARG_TG_USER_ID}" =~ ^[0-9]+$ ]] \
+    || fail "telegram-user-id must be a number (got: ${PACK_ARG_TG_USER_ID})"
+  kirocrew config set telegram.allowed_user_ids "[${PACK_ARG_TG_USER_ID}]" >/dev/null \
+    || fail "kirocrew config set telegram.allowed_user_ids failed"
+  kirocrew config set telegram.enabled true >/dev/null \
+    || fail "kirocrew config set telegram.enabled true failed"
   chown -R "${KIRO_USER}:${KIRO_USER}" "${KIROCREW_ENV_DIR}" 2>/dev/null || true
-  chmod 600 "${KIROCREW_MAIN_CFG}"
+  [[ ! -f "${KIROCREW_MAIN_CFG}" ]] || chmod 600 "${KIROCREW_MAIN_CFG}"
   ok "Telegram wired: bot token in ${KIROCREW_ENV_FILE}, allowed_user_ids=[${PACK_ARG_TG_USER_ID}] in ${KIROCREW_MAIN_CFG}"
 else
   [[ -n "${PACK_ARG_TG_BOT_TOKEN:-}${PACK_ARG_TG_USER_ID:-}" ]] && warn "Telegram: got one of (bot token, user ID) but not both; skipping wiring."

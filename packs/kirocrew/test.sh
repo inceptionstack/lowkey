@@ -1314,6 +1314,41 @@ if [[ "$(preload_unit)" == *"kirocrew gateway"* ]]; then
 else
   fail "first install: the preload step did not run"
 fi
+
+header "second run: Telegram step (no hand edit of config.json)"
+STEP15C="$(sed -n '/^# Step 15c:/,/^# ── Step 16:/p' "${INSTALL}" | sed '$d')"
+# telegram_unit USER_ID — run step 15c with kirocrew stubbed; prints its calls on one line.
+telegram_unit() {
+  ( set -euo pipefail
+    HOME="${RT}/tg"; KIROCREW_HOME="${RT}/tg/crew"; KIRO_USER="$(id -un)"
+    PACK_ARG_TG_BOT_TOKEN="000:made-up"; PACK_ARG_TG_USER_ID="$1"
+    step() { :; }; ok() { :; }; warn() { :; }; fail() { echo "FAIL $*"; exit 1; }
+    kirocrew() { echo "kirocrew $*" >> "${RT}/tg/calls"; }
+    eval "${STEP15C}" ) || return 1
+  tr '\n' ';' < "${RT}/tg/calls"; : > "${RT}/tg/calls"
+}
+rm -rf "${RT}/tg"; mkdir -p "${RT}/tg"
+tg_first="$(telegram_unit 42)"; tg_second="$(telegram_unit 42)"
+if [[ "${tg_first}" == "kirocrew config set telegram.allowed_user_ids [42];kirocrew config set telegram.enabled true;" ]]; then
+  pass "Telegram settings go through 'kirocrew config set' (a hand edit is held by Kiro Crew)"
+else
+  fail "Telegram step calls: ${tg_first}"
+fi
+if [[ ! -e "${RT}/tg/crew/config.json" ]] && ! grep -q 'jq .*telegram' "${INSTALL}"; then
+  pass "Telegram step never writes config.json by hand"
+else
+  fail "Telegram step still writes config.json by hand"
+fi
+if [[ "${tg_second}" == "${tg_first}" && "$(grep -c '^TELEGRAM_BOT_TOKEN=' "${RT}/tg/crew/.env")" == "1" ]]; then
+  pass "Telegram step twice: same calls, one TELEGRAM_BOT_TOKEN line in .env"
+else
+  fail "Telegram step twice: ${tg_second} / $(grep -c '^TELEGRAM_BOT_TOKEN=' "${RT}/tg/crew/.env" 2>/dev/null) token lines"
+fi
+if [[ "$(telegram_unit 'x]' 2>&1)" == FAIL* ]]; then
+  pass "Telegram user id that is not a number is refused"
+else
+  fail "Telegram user id that is not a number was accepted"
+fi
 rm -rf "${RT}"
 
 header "registry consistency"

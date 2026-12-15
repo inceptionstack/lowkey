@@ -214,7 +214,19 @@ managed_re = re.compile(
     re.escape(START) + r"(?:(?!" + re.escape(START) + r").)*?" + re.escape(END) + r"\n?",
     re.DOTALL,
 )
+# Codex itself adds tables at the end of the file, which is above our END
+# line when our block is last (e.g. [marketplaces.x] from `codex plugin
+# marketplace add`). They are not ours: keep them, or a second run drops them.
+kept = ""
+old_block = managed_re.search(existing)
+if old_block:
+    body = old_block.group(0)[: old_block.group(0).rfind(END)]
+    first_table = re.search(r"^\s*\[", body, re.MULTILINE)
+    if first_table:
+        kept = body[first_table.start():].strip("\n") + "\n"
 without_managed = managed_re.sub("", existing, count=1)
+if kept:
+    without_managed = without_managed.rstrip("\n") + "\n\n" + kept
 
 # Strip top-level assignments of managed keys from user content (before first [table]).
 lines = without_managed.splitlines()
