@@ -63,8 +63,9 @@ sed -n '/^_cfn_print_new_events() {/,/^}/p' "$INSTALL_SH" >> "${WORK}/functions.
 sed -n '/^cfn_deploy_with_progress() {/,/^}/p' "$INSTALL_SH" >> "${WORK}/functions.sh"
 
 # events <chronological "id|logical|type|status|reason" ...> → API answer (newest first)
-events() {
-  printf '%s\n' "$@" | jq -Rn '{StackEvents: [inputs | split("|") | {EventId: .[0], LogicalResourceId: .[1],
+events() { printf '%s\n' "$@" | events_json; }
+events_json() {
+  jq -Rn '{StackEvents: [inputs | split("|") | {EventId: .[0], LogicalResourceId: .[1],
     ResourceType: .[2], ResourceStatus: .[3]} + (if (.[4] // "") != "" then {ResourceStatusReason: .[4]} else {} end)] | reverse}'
 }
 
@@ -159,6 +160,63 @@ events "${OLD[@]}" "n1|Vpc|AWS::EC2::VPC|UPDATE_COMPLETE" > "$SCEN/poll.3"
 run_deploy
 assert_eq "throttled first poll: old events are still not replayed" \
   "    ✓ Vpc AWS::EC2::VPC UPDATE_COMPLETE" "$(event_lines)"
+
+printf '── an event that reaches the API late ──\n'
+# l2 was recorded before l3 but is missing from the answer that first shows l3.
+new_scenario 0 4
+printf '%s' "$NOSTACK" > "$SCEN/poll.1"
+events "l1|$S|CREATE_IN_PROGRESS|User Initiated" "l3|Sg|AWS::EC2::SecurityGroup|CREATE_IN_PROGRESS" > "$SCEN/poll.2"
+events "l1|$S|CREATE_IN_PROGRESS|User Initiated" "l2|Alb|AWS::ElasticLoadBalancingV2::LoadBalancer|CREATE_IN_PROGRESS" \
+  "l3|Sg|AWS::EC2::SecurityGroup|CREATE_IN_PROGRESS" "l4|Sg|AWS::EC2::SecurityGroup|CREATE_COMPLETE" > "$SCEN/poll.3"
+run_deploy
+assert_eq "the late event is shown, every event once" \
+"    + test-stack AWS::CloudFormation::Stack CREATE_IN_PROGRESS (User Initiated)
+    + Sg AWS::EC2::SecurityGroup CREATE_IN_PROGRESS
+    + Alb AWS::ElasticLoadBalancingV2::LoadBalancer CREATE_IN_PROGRESS
+    ✓ Sg AWS::EC2::SecurityGroup CREATE_COMPLETE" "$(event_lines)"
+
+printf '── a late event during an update ──\n'
+new_scenario 0 4
+events "${OLD[@]}" > "$SCEN/poll.1"
+events "${OLD[@]}" "u1|$S|UPDATE_IN_PROGRESS|User Initiated" "u3|Vpc|AWS::EC2::VPC|UPDATE_COMPLETE" > "$SCEN/poll.2"
+events "${OLD[@]}" "u1|$S|UPDATE_IN_PROGRESS|User Initiated" "u2|Vpc|AWS::EC2::VPC|UPDATE_IN_PROGRESS" \
+  "u3|Vpc|AWS::EC2::VPC|UPDATE_COMPLETE" > "$SCEN/poll.3"
+run_deploy
+assert_eq "late event shown once, earlier operation not replayed" \
+"    + test-stack AWS::CloudFormation::Stack UPDATE_IN_PROGRESS (User Initiated)
+    ✓ Vpc AWS::EC2::VPC UPDATE_COMPLETE
+    + Vpc AWS::EC2::VPC UPDATE_IN_PROGRESS" "$(event_lines)"
+assert_not_contains "old failure is not replayed" "OLD-REASON" "$OUT"
+
+printf '── events that share a timestamp ──\n'
+# Three events in the same millisecond; the API lists the tie in another order
+# on the next poll. Each prints once, in the order it was first listed.
+tie() { jq -n --argjson ids "$1" '{StackEvents: [$ids[] | {EventId: ., LogicalResourceId: ("R" + .),
+  ResourceType: "AWS::IAM::Role", ResourceStatus: "CREATE_IN_PROGRESS", Timestamp: "2026-01-01T00:00:00.000Z"}]}'; }
+new_scenario 0 4
+printf '%s' "$NOSTACK" > "$SCEN/poll.1"
+tie '["b","a"]' > "$SCEN/poll.2"
+tie '["c","a","b"]' > "$SCEN/poll.3"
+run_deploy
+assert_eq "equal timestamps: each once, stable order" \
+"    + Ra AWS::IAM::Role CREATE_IN_PROGRESS
+    + Rb AWS::IAM::Role CREATE_IN_PROGRESS
+    + Rc AWS::IAM::Role CREATE_IN_PROGRESS" "$(event_lines)"
+
+printf '── long history: the window of 100 slides, nothing old comes back ──\n'
+# The stub answers like `--max-items 100`: the newest 100 events only.
+HIST=(); for i in $(seq 1 150); do HIST+=("h${i}|Old${i}|AWS::IAM::Role|UPDATE_COMPLETE"); done
+window() { printf '%s\n' "${HIST[@]}" "$@" | tail -n 100 | events_json; }
+new_scenario 0 4
+window > "$SCEN/poll.1"
+window "w1|$S|UPDATE_IN_PROGRESS|User Initiated" > "$SCEN/poll.2"
+window "w1|$S|UPDATE_IN_PROGRESS|User Initiated" "w2|$S|UPDATE_COMPLETE" > "$SCEN/poll.3"
+run_deploy
+assert_eq "only the two new events print" \
+"    + test-stack AWS::CloudFormation::Stack UPDATE_IN_PROGRESS (User Initiated)
+    ✓ test-stack AWS::CloudFormation::Stack UPDATE_COMPLETE" "$(event_lines)"
+assert_eq "the poller asks for at most 100 events" "1" \
+  "$(grep -c -- '--max-items 100' <(sed -n '/^_cfn_print_new_events() {/,/^}/p' "$INSTALL_SH"))"
 
 printf '── control characters in a reason ──\n'
 new_scenario 255 2

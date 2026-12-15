@@ -1401,6 +1401,10 @@ elapsed_fmt() {
 }
 
 # ── Step progress tracker ────────────────────────────────────────────────────
+# Totals: advanced 7 (pre-flight, method, configuration, review, deploy,
+# bootstrap, done), simple and -y 6 (no method step), Console 5 (it ends at
+# its deploy step). The mode is known before the first header; the Console
+# method only at the second, so its first two headers still say 7.
 STEP_NUM=0
 TOTAL_STEPS=7
 STEP_NAMES=()
@@ -1412,6 +1416,16 @@ step() {
   echo ""
   $GUM style --foreground 117 --bold --border double --border-foreground 240 \
     --padding "0 2" --margin "0 2" "[${STEP_NUM}/${TOTAL_STEPS}] $1"
+  echo ""
+}
+
+# A header for one part of a step. Not counted: whether it runs depends on
+# answers given after the first numbered header was printed.
+substep() {
+  _ilog STEP "$1 | stack=${STACK_NAME:-} region=${DEPLOY_REGION:-}"
+  echo ""
+  $GUM style --foreground 117 --bold --border double --border-foreground 240 \
+    --padding "0 2" --margin "0 2" "$1"
   echo ""
 }
 
@@ -1694,7 +1708,10 @@ show_banner() {
       date=$(git -C "$SCRIPT_DIR" log -1 --format='%ci' 2>/dev/null | cut -d: -f1,2 || echo "unknown")
     fi
   fi
-  local version_line="v${INSTALLER_VERSION}  ${commit}  ${date}"
+  # Piped from curl there is no clone: show the version, leave out the rest.
+  local version_line="v${INSTALLER_VERSION}"
+  if [[ -n "$commit" && "$commit" != "dev" && "$commit" != "unknown" ]]; then version_line+="  ${commit}"; fi
+  if [[ -n "$date" && "$date" != "unknown" ]]; then version_line+="  ${date}"; fi
 
   echo ""
   echo ""
@@ -2628,6 +2645,7 @@ choose_deploy_method() {
     *)                        DEPLOY_METHOD="$DEPLOY_CFN_CLI" ;;
   esac
   fi
+  set_total_steps
 }
 
 # ============================================================================
@@ -2731,6 +2749,13 @@ choose_install_mode() {
     Simple*) INSTALL_MODE="simple" ;;
     *)       INSTALL_MODE="advanced" ;;
   esac
+}
+
+# Total for the numbered step headers, from the mode and deploy method known so far.
+set_total_steps() {
+  TOTAL_STEPS=7
+  [[ "$INSTALL_MODE" != "simple" ]] || TOTAL_STEPS=6
+  [[ "${DEPLOY_METHOD:-}" != "$DEPLOY_CFN_CONSOLE" ]] || TOTAL_STEPS=5
 }
 
 # ============================================================================
@@ -3091,7 +3116,7 @@ build_and_upload_edge_lambda() {
     fail "Edge Lambda build script missing: $build_script"
   fi
 
-  step "WebUI Lambda@Edge"
+  substep "WebUI Lambda@Edge"
   info "Building Cognito Lambda@Edge zip..."
 
   # Deterministic config secret NAME (not ARN — Secrets Manager appends a random suffix
@@ -3149,7 +3174,7 @@ deploy_edge_stack() {
   [[ "$PACK_NAME" == "kirocrew" ]] || return 0
 
   local edge_stack_name="${ENV_NAME}-edge-stack"
-  step "Deploy WebUI Lambda@Edge companion stack"
+  substep "Deploy WebUI Lambda@Edge companion stack"
   if ! cfn_deploy_with_progress "$edge_stack_name" us-east-1 \
     --template-file "${CLONE_DIR}/deploy/cloudformation/edge-stack.yaml" \
     --capabilities CAPABILITY_NAMED_IAM \
@@ -3670,10 +3695,10 @@ deploy_cfn_stack() {
     --query 'Stacks[0].Outputs[?OutputKey==`PublicIp`].OutputValue' --output text)
 }
 
-# Print the stack's events that are newer than the one named in $3 (a state
-# file), oldest first, each once. State "?" means "baseline not known yet":
-# the newest event is adopted without printing, so an update never replays
-# events of earlier stack operations. An empty state prints everything (new stack).
+# Print the stack's events that the state file $3 does not list yet, oldest
+# first, each once. State "?" means "baseline not known yet": the events there
+# are now are adopted without printing, so an update never replays events of
+# earlier stack operations. An empty state prints everything (new stack).
 # A failed poll (throttling, network) prints nothing and is retried by the caller.
 _cfn_print_new_events() {
   local stack="$1" region="$2" state_file="$3" last json newest lines
@@ -3685,17 +3710,19 @@ _cfn_print_new_events() {
     [[ "$last" == "?" && "$json" == *"does not exist"* ]] && : > "$state_file"
     return 0
   fi
-  newest=$(jq -r '.StackEvents[0].EventId // empty' <<<"$json" 2>/dev/null) || return 0
+  # The state is the ids of the events in the last answer (at most 100), not
+  # one "newest" id: an event can reach the API a moment late, below a newer
+  # one that was already shown, and a single cursor would skip it for good.
+  newest=$(jq -r '.StackEvents | map(.EventId) | join("\n")' <<<"$json" 2>/dev/null) || return 0
   [[ -n "$newest" && "$newest" != "$last" ]] || return 0
   printf '%s' "$newest" > "$state_file"
   [[ "$last" == "?" ]] && return 0
 
   # shortcut: only the newest 100 events are read per poll; raise --max-items
   # if a template ever records more than 100 events between two polls.
-  lines=$(jq -r --arg last "$last" '
-    .StackEvents as $e
-    | ($e | map(.EventId) | index($last)) as $i
-    | (if $i == null then $e else $e[:$i] end) | reverse | .[]
+  lines=$(jq -r --arg seen "$last" '
+    ($seen | split("\n") | map({key: ., value: true}) | from_entries) as $s
+    | .StackEvents | map(select($s[.EventId] | not)) | reverse | .[]
     | [.LogicalResourceId, .ResourceType, .ResourceStatus, (.ResourceStatusReason // "")]
     | map(gsub("[[:cntrl:]]+"; " ")) | join("\u001f")' <<<"$json" 2>/dev/null) || return 0
 
@@ -4605,6 +4632,7 @@ run_config_and_review() {
     EXISTING_SUBNET_ID=""
     EXISTING_SUBNET_ID2=""
     STEP_NUM=1
+    DEPLOY_METHOD=""; set_total_steps
     run_config_and_review
     return
   }
@@ -4632,6 +4660,7 @@ main() {
   fi
   show_welcome
   choose_install_mode    # simple (default) or advanced — needed before preflight
+  set_total_steps
   _TELEM_CURRENT_STEP="preflight"
   preflight_checks       # step 1
   maybe_rename_account || true  # account-level, before config wizard
@@ -4744,7 +4773,6 @@ main() {
     if [[ "${WEBUI_AUTH_ENABLED:-false}" == "true" ]]; then
       fail "WebUI authentication is not supported with the CloudFormation Console deploy method. Re-run and choose 'CloudFormation CLI' when prompted, or disable WebUI auth."
     fi
-    TOTAL_STEPS=5
     _TELEM_CURRENT_STEP="deploy_console"
     _telem_deploy_started 2>/dev/null || true
     step "Deploy (Console)"
