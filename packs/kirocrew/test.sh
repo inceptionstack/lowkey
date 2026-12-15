@@ -738,7 +738,7 @@ calls_has() { grep -qxF -- "$1" "${HT}/calls"; }
 calls_dump() { tr '\n' ';' < "${HT}/calls"; }
 
 # The harness step of install.sh, run for real below with stubs around it.
-STEP14B="$(sed -n '/^# ── Step 14b:/,/^# ── Step 14c:/p' "${INSTALL}" | sed '$d')"
+STEP14B="$(sed -n '/^# ── Step 14b:/,/^# ── Step 15:/p' "${INSTALL}" | sed '$d')"
 if [[ -n "${STEP14B}" ]]; then pass "install.sh has the harness step (14b)"; else fail "install.sh harness step (14b) not found"; fi
 
 # Default path: nothing chosen → the harness step makes no call at all.
@@ -908,11 +908,18 @@ header "re-run keeps the box's options"
 OPTIONS_SH="${PACK_DIR}/options.sh"
 if bash -n "${OPTIONS_SH}" 2>/dev/null; then pass "options.sh passes bash -n"; else fail "options.sh has syntax errors"; fi
 HARNESS_PICK="$(sed -n '/^# Code harness: refuse a bad value/,/^# Warn about argv-leak/p' "${INSTALL}" | sed '$d')"
-STEP14C="$(sed -n '/^# ── Step 14c:/,/^# ── Step 15:/p' "${INSTALL}" | sed '$d')"
+STEP14C="$(sed -n '/^# ── Remember what this run used/,/^# ── Done/p' "${INSTALL}" | sed '$d')"
 if [[ -n "${HARNESS_PICK}" && -n "${STEP14C}" ]]; then
-  pass "install.sh has the harness pick and the remember step (14c)"
+  pass "install.sh has the harness pick and the remember step"
 else
-  fail "install.sh harness pick or step 14c not found"
+  fail "install.sh harness pick or remember step not found"
+fi
+save_line="$(grep -n '^kirocrew_options_save ' "${INSTALL}" | head -1 | cut -d: -f1)"
+last_fail="$(grep -n 'fail "' "${INSTALL}" | tail -1 | cut -d: -f1)"
+if [[ -n "${save_line}" && "${save_line}" -gt "${last_fail:-0}" ]]; then
+  pass "options are remembered last: an install that fails part-way is not remembered"
+else
+  fail "kirocrew_options_save (line ${save_line:-none}) must come after the last step that can fail (line ${last_fail:-none})"
 fi
 if grep -q '^kirocrew_options_resolve$' "${INSTALL}" \
    && ! grep -qE 'pack_config_get (region|harness|harness-access|harness-model) "[^"]' "${INSTALL}"; then
@@ -1128,6 +1135,26 @@ if box_has "install claude-code bedrock us.anthropic.claude-opus-5-5 us-west-2" 
   pass "model changed in Kiro Crew's settings since the install: a bare re-run keeps it"
 else
   fail "bare re-run put the installed model back over the owner's choice: $(box_dump)"
+fi
+echo auto > "${RT}/home/crew-model"                             # Settings: model "auto"
+box_run ''
+if box_has "install claude-code bedrock  us-west-2" && ! grep -q 'config set agent.model' "${RT}/calls" \
+   && grep -q 'harness-model=auto\]' "${RT}/calls"; then
+  pass "model set to auto in Kiro Crew's settings: a bare re-run sets no model"
+else
+  fail "bare re-run put a model back over 'auto': $(box_dump)"
+fi
+box_run ''
+if box_has "install claude-code bedrock  us-west-2" && ! grep -q 'config set agent.model' "${RT}/calls"; then
+  pass "and the next bare re-run leaves 'auto' alone as well"
+else
+  fail "second bare re-run after 'auto': $(box_dump)"
+fi
+box_run 'PACK_ARG_HARNESS_MODEL=us.anthropic.claude-opus-5-5'
+if box_has "kirocrew config set agent.model us.anthropic.claude-opus-5-5"; then
+  pass "a model named on the run still wins over 'auto'"
+else
+  fail "--harness-model after 'auto': $(box_dump)"
 fi
 echo kas > "${RT}/home/crew-backend"                            # Settings: back to Kiro CLI
 box_run ''

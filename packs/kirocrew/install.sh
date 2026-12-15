@@ -224,7 +224,9 @@ HARNESS_ACCESS=""
 HARNESS_MODEL="${PACK_ARG_HARNESS_MODEL}"
 if [[ "${HARNESS}" != "kiro-cli" ]]; then
   HARNESS_ACCESS="${PACK_ARG_HARNESS_ACCESS:-bedrock}"
-  HARNESS_MODEL="${HARNESS_MODEL:-$(kirocrew_harness_default_model "${HARNESS}" "${HARNESS_ACCESS}")}"
+  # A box kept on "auto" (Kiro Crew's own setting) gets no default model.
+  [[ "${KIROCREW_MODEL_AUTO}" == "true" ]] \
+    || HARNESS_MODEL="${HARNESS_MODEL:-$(kirocrew_harness_default_model "${HARNESS}" "${HARNESS_ACCESS}")}"
 fi
 
 # Warn about argv-leak for --kiro-api-key
@@ -912,10 +914,6 @@ elif [[ -n "${PACK_ARG_HARNESS}${HARNESS_MODEL}" ]]; then
   kirocrew_harness_apply_config "${KIROCREW_CFG_DIR}" "kiro-cli" "${HARNESS_MODEL}"
 fi
 
-# ── Step 14c: Remember what this run used ───────────────────────────────────
-# For a later run with no options (options.sh). No secret is written.
-kirocrew_options_save "${HARNESS}" "${HARNESS_ACCESS}" "${HARNESS_MODEL}"
-
 # ── Step 15: Agent sandbox config (builder profile only) ────────────────────
 # The builder profile needs unrestricted filesystem + credential access
 # (AWS CLI, SSH keys, kiro-cli auth tokens). Write agent.sandbox=off to
@@ -1199,6 +1197,12 @@ else
   echo "  ⚠  GitHub CLI (gh) is NOT installed (see the warning above). Run this pack again to retry."
 fi
 echo ""
+
+# ── Remember what this run used ──────────────────────────────────────────────
+# For a later run with no options (options.sh). No secret is written. Last, so
+# only an install that got this far is remembered: after a failed one the next
+# run reads the box itself.
+kirocrew_options_save "${HARNESS}" "${HARNESS_ACCESS}" "${HARNESS_MODEL}"
 
 # ── Done ──────────────────────────────────────────────────────────────────────
 write_done_marker "kirocrew"

@@ -68,12 +68,12 @@ kirocrew_harness_access_in_effect() {
   return 0
 }
 
-# kirocrew_model_in_effect CFG_DIR — Kiro Crew's agent.model, or nothing when
-# it is "auto", unreadable, or Kiro Crew is not installed yet.
+# kirocrew_model_in_effect CFG_DIR — Kiro Crew's agent.model: a model id, or
+# "auto". Nothing when it cannot be read or Kiro Crew is not installed yet.
 kirocrew_model_in_effect() {
   local model
   model="$(PATH="${HOME}/.local/bin:${PATH}" KIROCREW_HOME="$1" kirocrew config get agent.model 2>/dev/null | head -1 || true)"
-  if [[ "${model}" != "auto" ]] && kirocrew_harness_model_valid "${model}"; then
+  if kirocrew_harness_model_valid "${model}"; then
     printf '%s\n' "${model}"
   fi
   return 0
@@ -87,10 +87,13 @@ kirocrew_backend_in_effect() {
 
 # kirocrew_options_resolve — fill every PACK_ARG_* that is still empty after
 # PACK_CONFIG and the command line were read. Sets KIROCREW_OPTIONS_KEPT to a
-# short list of what was kept from the box, for the log.
+# short list of what was kept from the box, for the log, and
+# KIROCREW_MODEL_AUTO=true when Kiro Crew's agent.model is "auto" on a box
+# that keeps its harness: the pack then sets no model at all.
 kirocrew_options_resolve() {
   local pack=kirocrew cfg_dir was_harness was_access="" was_model=""
   KIROCREW_OPTIONS_KEPT=""
+  KIROCREW_MODEL_AUTO=false
   FROM_SECRET_REMEMBERED=false
 
   PACK_ARG_KIROCREW_HOME="${PACK_ARG_KIROCREW_HOME:-$(pack_option_remembered "${pack}" kirocrew-home)}"
@@ -139,7 +142,6 @@ kirocrew_options_resolve() {
     was_harness="$(kirocrew_harness_in_effect "${cfg_dir}")"
     if [[ -n "${was_harness}" ]]; then
       was_access="$(kirocrew_harness_access_in_effect "${was_harness}")"
-      was_model="$(kirocrew_model_in_effect "${cfg_dir}")"
     else
       was_model="$(pack_option_remembered "${pack}" harness-model)"
     fi
@@ -148,7 +150,7 @@ kirocrew_options_resolve() {
   # Kiro Crew's own settings win over what the pack remembers: the harness and
   # the model can be changed there (Settings → Agent Harness) after the
   # install, and a run that was not told otherwise must not undo that.
-  local now_backend now_model
+  local now_backend now_model="" model_auto=false
   if [[ -n "${was_harness}" ]]; then
     now_backend="$(kirocrew_backend_in_effect "${cfg_dir}")"
     if [[ -n "${now_backend}" && "${now_backend}" != "$(kirocrew_harness_backend "${was_harness}")" ]]; then
@@ -156,10 +158,16 @@ kirocrew_options_resolve() {
         || KIROCREW_OPTIONS_KEPT+=" harness=(Kiro Crew's own setting '${now_backend}', changed since the pack set ${was_harness})"
       was_harness=""; was_access=""; was_model=""
     else
-      # Only where the pack set a model: with none (login access) the model
-      # is Kiro Crew's to keep, and the pack sets none.
+      # "auto" is a choice too: the pack then sets no model. A model id
+      # replaces a remembered one, and is read on a box with nothing
+      # remembered; where the pack remembers "no model" (login access) the
+      # model is Kiro Crew's to keep. Unreadable: as remembered.
       now_model="$(kirocrew_model_in_effect "${cfg_dir}")"
-      [[ -z "${was_model}" ]] || was_model="${now_model:-${was_model}}"
+      case "${now_model}" in
+        "")   ;;
+        auto) was_model=""; model_auto=true ;;
+        *)    if [[ -n "${was_model}" || ! -f "$(pack_options_file "${pack}")" ]]; then was_model="${now_model}"; fi ;;
+      esac
     fi
   fi
 
@@ -176,10 +184,14 @@ kirocrew_options_resolve() {
       PACK_ARG_HARNESS_ACCESS="${was_access}"
       KIROCREW_OPTIONS_KEPT+=" harness-access=${was_access}"
     fi
-    if [[ -z "${PACK_ARG_HARNESS_MODEL}" && -n "${was_model}" \
-          && "${PACK_ARG_HARNESS_ACCESS:-bedrock}" == "${was_access:-bedrock}" ]]; then
-      PACK_ARG_HARNESS_MODEL="${was_model}"
-      KIROCREW_OPTIONS_KEPT+=" harness-model=${was_model}"
+    if [[ -z "${PACK_ARG_HARNESS_MODEL}" && "${PACK_ARG_HARNESS_ACCESS:-bedrock}" == "${was_access:-bedrock}" ]]; then
+      if [[ -n "${was_model}" ]]; then
+        PACK_ARG_HARNESS_MODEL="${was_model}"
+        KIROCREW_OPTIONS_KEPT+=" harness-model=${was_model}"
+      elif [[ "${model_auto}" == "true" ]]; then
+        KIROCREW_MODEL_AUTO=true
+        KIROCREW_OPTIONS_KEPT+=" harness-model=auto"
+      fi
     fi
   fi
   KIROCREW_OPTIONS_KEPT="${KIROCREW_OPTIONS_KEPT# }"
