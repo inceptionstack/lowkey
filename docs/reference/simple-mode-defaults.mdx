@@ -44,7 +44,9 @@ Default: `us-east-1`. Override with `AWS_REGION` / `AWS_DEFAULT_REGION` env var,
 
 ## VPC
 
-Simple mode creates a **new VPC** by default. Advanced mode prompts for VPC reuse if any tagged `loki:managed=true` VPC exists in the region.
+Simple mode and every `-y` install create a **new VPC**, also when other LowKey deployments exist in the region. To reuse a VPC, name it with `--vpc-id <vpc-id>`: the installer checks that it is `available`, that the stack that owns it (if any) is not being deleted and has not failed, and that it has public subnet(s) with an internet gateway route, and stops if it is not usable. Advanced mode without `-y` prompts for VPC reuse if a usable VPC tagged `loki:managed=true` exists in the region.
+
+A reused VPC stays owned by the deployment that created it. Uninstall that deployment last: deleting it removes the VPC's routes and subnets.
 
 | Setting | Default |
 |---|---|
