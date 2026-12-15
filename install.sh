@@ -184,7 +184,7 @@ get_template_url() {
   echo "https://raw.githubusercontent.com/inceptionstack/lowkey/${REPO_BRANCH:-main}/deploy/cloudformation/template.yaml"
 }
 SSM_DOC_NAME=""
-INSTALLER_VERSION="0.5.258"
+INSTALLER_VERSION="0.5.259"
 
 # ── Telemetry ────────────────────────────────────────────────────────────
 # Fire-and-forget telemetry. Opt-out: LOWKEY_TELEMETRY=0 / DO_NOT_TRACK=1
@@ -789,6 +789,7 @@ DEBUG_IN_REPO=false
 TEST_MODE=false
 AUTO_RENAME_ACCOUNT=false
 DISABLE_ACCOUNT_RENAME=false
+REQUEST_VPC_QUOTA_INCREASE=false  # --request-vpc-quota-increase: -y may file a VPC quota increase
 WEBUI_EMAIL=""
 WEBUI_NO_AUTH=false
 REQUESTED_VPC_ID=""  # --vpc-id: reuse this VPC instead of creating one
@@ -896,6 +897,7 @@ while [[ $# -gt 0 ]]; do
     --test|--dry-run) TEST_MODE=true; shift ;;
     --auto-rename-account-enabled) AUTO_RENAME_ACCOUNT=true; shift ;;
     --disable-account-rename)      DISABLE_ACCOUNT_RENAME=true; shift ;;
+    --request-vpc-quota-increase)  REQUEST_VPC_QUOTA_INCREASE=true; shift ;;
     --help|-h)
       cat <<'USAGE'
 Usage: install.sh [OPTIONS]
@@ -951,6 +953,10 @@ Options:
   --auto-rename-account-enabled  Enable auto-rename of AWS account to
                                  Lowkey-<name> in headless (-y) mode
   --disable-account-rename       Skip account rename entirely
+  --request-vpc-quota-increase   With -y: file a VPC quota increase (+5) when
+                                 the quota is full or nearly full. Without it,
+                                 -y never changes an account quota and stops
+                                 when no VPC can be created
   -h, --help                     Show this help and exit
 
 Examples:
@@ -1876,6 +1882,21 @@ resolve_vpc_bpa_exclusion() {
   esac
 }
 
+# File a +5 VPC quota increase for the account. Prints the request id;
+# returns 1 when AWS did not take the request.
+request_vpc_quota_increase() {
+  local region="$1" limit="$2" request_id
+  request_id=$(aws service-quotas request-service-quota-increase \
+    --service-code vpc --quota-code L-F678F1CE \
+    --desired-value $((limit + 5)) --region "$region" \
+    --query 'RequestedQuota.Id' --output text 2>/dev/null || echo "")
+  [[ -n "$request_id" && "$request_id" != "None" ]] || return 1
+  echo "$request_id"
+}
+
+# A quota belongs to the account, not to this deployment. The wizard asks a
+# person before it files an increase. A headless (-y) install files one only
+# with --request-vpc-quota-increase, and never deploys into a full quota.
 check_vpc_quota() {
   local check_region="${DEPLOY_REGION:-$REGION}"
   echo ""
@@ -1891,27 +1912,38 @@ check_vpc_quota() {
   [[ "$vpc_count" =~ ^[0-9]+$ ]] || vpc_count=0
   [[ "$vpc_limit" =~ ^[0-9]+$ ]] || vpc_limit=5
 
-  local remaining=$((vpc_limit - vpc_count))
+  local remaining=$((vpc_limit - vpc_count)) request_id
+  local quota_url="https://${check_region}.console.aws.amazon.com/servicequotas/home/services/vpc/quotas/L-F678F1CE"
   if [[ $remaining -le 0 ]]; then
     echo ""
     echo -e "  ${RED}VPC quota reached: ${vpc_count}/${vpc_limit} VPCs in ${check_region}${NC}"
     echo "  Lowkey needs 1 VPC. You have none remaining."
     echo ""
+    if [[ "$AUTO_YES" == true ]]; then
+      if [[ "${REQUEST_VPC_QUOTA_INCREASE:-false}" != true ]]; then
+        echo "  Nothing was created. Ways forward:"
+        echo "    - reuse a VPC:      rerun with --vpc-id <vpc-id>"
+        echo "    - free a VPC:       delete one you no longer need in ${check_region}"
+        echo "    - raise the quota:  rerun with --request-vpc-quota-increase, or ask at"
+        echo "                        ${quota_url}"
+        echo ""
+        fail "VPC quota reached: ${vpc_count}/${vpc_limit} VPCs in ${check_region}. Headless mode does not change account quotas unasked."
+      fi
+      request_id=$(request_vpc_quota_increase "$check_region" "$vpc_limit") \
+        || fail "VPC quota reached: ${vpc_count}/${vpc_limit} VPCs in ${check_region}, and the increase could not be requested. Request it at ${quota_url}"
+      ok "Quota increase requested (id: ${request_id}, new limit: $((vpc_limit + 5)) VPCs)"
+      fail "VPC quota reached: ${vpc_count}/${vpc_limit} VPCs in ${check_region}. Nothing was created. Rerun once the increase is approved (usually within minutes)."
+    fi
     if confirm "Request a VPC quota increase (+5) now?" "default_yes"; then
-      local request_id
-      request_id=$(aws service-quotas request-service-quota-increase \
-        --service-code vpc --quota-code L-F678F1CE \
-        --desired-value $((vpc_limit + 5)) --region "$check_region" \
-        --query 'RequestedQuota.Id' --output text 2>/dev/null || echo "")
-      if [[ -n "$request_id" ]]; then
+      if request_id=$(request_vpc_quota_increase "$check_region" "$vpc_limit"); then
         ok "Quota increase requested (id: ${request_id})"
         info "New limit: $((vpc_limit + 5)) VPCs — usually approved within minutes"
-        info "Check status: https://${check_region}.console.aws.amazon.com/servicequotas/home/services/vpc/quotas/L-F678F1CE"
+        info "Check status: ${quota_url}"
         echo ""
         confirm_or_abort "Continue with deployment (quota increase pending)?" "default_yes"
       else
         warn "Could not request quota increase automatically"
-        echo "  Request manually: https://${check_region}.console.aws.amazon.com/servicequotas/home/services/vpc/quotas/L-F678F1CE"
+        echo "  Request manually: ${quota_url}"
         confirm_or_abort "Continue anyway (deploy will likely fail)?"
       fi
     else
@@ -1920,16 +1952,58 @@ check_vpc_quota() {
   elif [[ $remaining -le 1 ]]; then
     warn "VPC quota is tight: ${vpc_count}/${vpc_limit} VPCs in ${check_region} (${remaining} remaining)"
     echo "  Lowkey needs 1 VPC."
-    if confirm "Request a quota increase (+5) as a precaution?" ; then
-      aws service-quotas request-service-quota-increase \
-        --service-code vpc --quota-code L-F678F1CE \
-        --desired-value $((vpc_limit + 5)) --region "$check_region" >/dev/null 2>&1 \
+    if [[ "$AUTO_YES" == true && "${REQUEST_VPC_QUOTA_INCREASE:-false}" != true ]]; then
+      info "Headless mode: no quota increase requested (pass --request-vpc-quota-increase to file one)"
+    elif confirm "Request a quota increase (+5) as a precaution?" ; then
+      request_vpc_quota_increase "$check_region" "$vpc_limit" >/dev/null \
         && ok "Quota increase requested (+5)" \
         || warn "Could not request quota increase (non-fatal)"
     fi
   else
     ok "VPC quota: ${vpc_count}/${vpc_limit} used (${remaining} remaining)"
   fi
+}
+
+# True when no CloudFormation stack of this environment name exists in the
+# region (the edge stack always lives in us-east-1). Stops the install when
+# AWS gives any answer other than "exists" or "does not exist".
+env_name_is_free() {
+  local name="$1" region="$2" stack stack_region err
+  for stack in "${name}-stack:${region}" "${name}-edge-stack:us-east-1"; do
+    stack_region="${stack##*:}"
+    stack="${stack%%:*}"
+    if err=$(aws cloudformation describe-stacks --stack-name "$stack" --region "$stack_region" \
+        --query 'Stacks[0].StackName' --output text 2>&1); then
+      return 1
+    fi
+    [[ "$err" == *"does not exist"* ]] \
+      || fail "Could not check whether stack ${stack} exists in ${stack_region}. AWS said: ${err}"
+  done
+  return 0
+}
+
+# Set ENV_NAME to <pack>-<deployments + 1>-<4 random hex digits>.
+# The suffix is random, not the clock: two installs started in the same second
+# get different names. A name whose stack already exists is never picked, so
+# an install cannot update or collide with another deployment's stack.
+pick_env_name() {
+  local pack="$1" region="$2" existing_count suffix candidate attempt
+  existing_count=$(aws ec2 describe-vpcs \
+    --filters "Name=tag:loki:managed,Values=true" \
+    --region "$region" \
+    --query 'length(Vpcs)' --output text 2>/dev/null || echo "0")
+  [[ "$existing_count" =~ ^[0-9]+$ ]] || existing_count=0
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    suffix=$(od -An -N2 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)
+    [[ "$suffix" =~ ^[0-9a-f]{4}$ ]] || suffix=$(printf '%04x' $(( (RANDOM << 8 ^ RANDOM) & 0xffff )))
+    candidate="${pack}-$((existing_count + 1))-${suffix}"
+    if env_name_is_free "$candidate" "$region"; then
+      ENV_NAME="$candidate"
+      ok "Environment: ${ENV_NAME}"
+      return 0
+    fi
+  done
+  fail "Could not find a free environment name for ${pack} in ${region} after ${attempt} tries."
 }
 
 check_permissions() {
@@ -2474,13 +2548,7 @@ collect_config_simple() {
   fi
 
   # Environment name: auto-generate
-  local existing_count
-  existing_count=$(aws ec2 describe-vpcs \
-    --filters "Name=tag:loki:managed,Values=true" \
-    --region "$DEPLOY_REGION" \
-    --query 'length(Vpcs)' --output text 2>/dev/null || echo "0")
-  local ts_suffix; ts_suffix=$(date +%s | tail -c 4)
-  ENV_NAME="${PACK_NAME}-$((existing_count + 1))-${ts_suffix}"
+  pick_env_name "$PACK_NAME" "$DEPLOY_REGION"
   LOKI_WATERMARK="$ENV_NAME"
   case "$PROFILE_NAME" in
     personal_assistant)
@@ -2662,19 +2730,9 @@ collect_config() {
 
   prompt "AWS region" DEPLOY_REGION "$REGION"
 
-  # Count existing deployments to generate a smart default env name
-  # Must be after region prompt so we count in the right region
-  local existing_count
-  existing_count=$(aws ec2 describe-vpcs \
-    --filters "Name=tag:loki:managed,Values=true" \
-    --region "$DEPLOY_REGION" \
-    --query 'length(Vpcs)' --output text 2>/dev/null || echo "0")
-  local ts_suffix; ts_suffix=$(date +%s | tail -c 4)
-  local default_env_name="${PACK_NAME}-$((existing_count + 1))-${ts_suffix}"
-
-  ENV_NAME="$default_env_name"
+  # Must be after region prompt so the name is checked in the right region
+  pick_env_name "$PACK_NAME" "$DEPLOY_REGION"
   LOKI_WATERMARK="$ENV_NAME"
-  ok "Environment: ${ENV_NAME}"
 
   # Adjust instance size default: profile takes precedence, pack registry as fallback
   local default_size_choice="3"  # default → t4g.xlarge

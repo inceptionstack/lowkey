@@ -23,6 +23,8 @@ This page lists every flag accepted by `install.sh` (the script you get from `in
 | `--test`, `--dry-run` | Run installer end-to-end without provisioning AWS resources. Telemetry tagged `is_test`. |
 | `--auto-rename-account-enabled` | Enable auto-rename of AWS account to `Loki-<name>` in headless (`-y`) mode. No-op in interactive mode (user is always prompted). |
 | `--disable-account-rename` | Skip account rename entirely. Suppresses the interactive rename prompt too. |
+| `--vpc-id <vpc-id>` | Reuse this VPC instead of creating one. The installer stops if it is not usable now. |
+| `--request-vpc-quota-increase` | Headless (`-y`) only: file a VPC quota increase (+5) when the quota is full or has one VPC left. Without it, `-y` never changes an account quota: when no VPC can be created it stops before creating anything and prints the ways forward. In interactive mode you are always asked. |
 | `--help`, `-h` | Show the help text and exit. |
 
 ## Canonical non-interactive invocations
