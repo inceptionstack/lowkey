@@ -25,14 +25,19 @@ source "${SCRIPT_DIR}/../common.sh"
 # Installer accepts stable|latest|X.Y.Z (verified against claude.ai/install.sh).
 CLAUDE_CODE_VERSION_DEFAULT="2.1.332"
 PACK_ARG_VERSION="$(pack_config_get version "${CLAUDE_CODE_VERSION_DEFAULT}")"
-PACK_ARG_REGION="$(pack_config_get region "us-east-1")"
-PACK_ARG_MODEL="$(pack_config_get model "us.anthropic.claude-sonnet-4-6")"
-PACK_ARG_HAIKU_MODEL="$(pack_config_get "haiku-model" "us.anthropic.claude-haiku-4-5-20251001-v1:0")"
+# pack_option_get: not given on this run → as on the last run (common.sh).
+PACK_ARG_REGION="$(pack_option_get claude-code region "us-east-1")"
+PACK_ARG_MODEL="$(pack_option_get claude-code model "us.anthropic.claude-sonnet-4-6")"
+PACK_ARG_HAIKU_MODEL="$(pack_option_get claude-code "haiku-model" "us.anthropic.claude-haiku-4-5-20251001-v1:0")"
 SKIP_SMOKE_TEST=0
 # How Claude Code reaches its models. Flag only (not read from PACK_CONFIG):
 # a pack that installs Claude Code for its own use passes it explicitly.
-ACCESS="bedrock"
-TOOL_APPROVALS="allow-all"
+# Not given on this run → as on the last run: a bare re-run on a box where
+# Kiro Crew runs Claude Code must not pre-approve tools again.
+ACCESS="$(pack_option_remembered claude-code access)"
+case "${ACCESS}" in bedrock|login) ;; *) ACCESS="bedrock" ;; esac
+TOOL_APPROVALS="$(pack_option_remembered claude-code tool-approvals)"
+case "${TOOL_APPROVALS}" in allow-all|ask) ;; *) TOOL_APPROVALS="allow-all" ;; esac
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -399,6 +404,8 @@ else
 fi
 
 # ── Done ─────────────────────────────────────────────────────────────────────
+pack_options_save claude-code region "${REGION}" model "${MODEL}" haiku-model "${HAIKU_MODEL}" \
+  access "${ACCESS}" tool-approvals "${TOOL_APPROVALS}"
 write_done_marker "claude-code"
 if [[ "${ACCESS}" == "login" ]]; then
   printf "\n[PACK:claude-code] INSTALLED — claude %s ready (sign in with: claude, then /login)\n" "${CLAUDE_VERSION:-}"
