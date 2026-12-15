@@ -262,6 +262,17 @@ step "Installing Kiro CLI via upstream installer (stable channel → latest)"
 # Refresh PATH first, so a Kiro CLI from an earlier run is found
 export PATH="${HOME}/.local/bin:/usr/local/bin:${PATH}"
 
+# Earlier versions of this pack could, on a second run, leave
+# ~/.local/bin/node (or playwright-cli) as a link to itself. With that
+# directory first on PATH, every node, npm and npx call below would fail.
+# Remove such a link now; the Playwright step makes the links again.
+for _broken_link in "${HOME}/.local/bin/node" "${HOME}/.local/bin/playwright-cli"; do
+  if [[ -L "${_broken_link}" && ! -e "${_broken_link}" ]]; then
+    rm -f "${_broken_link}"
+    warn "Removed broken link ${_broken_link} (left by an earlier run)"
+  fi
+done
+
 # Run as ec2-user if we're root; otherwise run as current user.
 # Use -H so HOME is set to /home/ec2-user; the upstream kiro-cli installer
 # does mkdir "$HOME/.agents" and would create /.agents with empty HOME.
@@ -469,17 +480,21 @@ if command -v npm >/dev/null 2>&1; then
     warn "npm install -g @playwright/cli@${_PW_CLI_VERSION} failed — playwright unavailable (non-fatal)"
   fi
 
-  if command -v playwright-cli >/dev/null 2>&1; then
-    # 3. Symlink playwright-cli + node into ~/.local/bin (on the unit's PATH).
-    _pw_bin="$(command -v playwright-cli)"
-    _node_bin="$(command -v node 2>/dev/null || true)"
-    mkdir -p "${_PW_LINK_DIR}"
-    ln -sfn "${_pw_bin}" "${_PW_LINK_DIR}/playwright-cli"
-    if [[ -n "${_node_bin}" ]]; then
-      ln -sfn "${_node_bin}" "${_PW_LINK_DIR}/node"
+  # 3. Symlink playwright-cli + node into ~/.local/bin (on the unit's PATH).
+  #    pack_link_tool looks each one up outside ~/.local/bin: that directory is
+  #    first on PATH here, so on a second run `command -v node` is the link
+  #    itself. It also repairs a link an earlier run pointed at itself.
+  #    node goes first: playwright-cli is a node script.
+  if pack_link_tool node "${_PW_LINK_DIR}"; then
+    _pw_node_linked=1
+  else
+    _pw_node_linked=0
+    warn "node not found at install time — unit will rely on mise shims dir in PATH"
+  fi
+
+  if pack_link_tool playwright-cli "${_PW_LINK_DIR}"; then
+    if [[ "${_pw_node_linked}" -eq 1 ]]; then
       ok "Symlinked ${_PW_LINK_DIR}/{playwright-cli,node} for kirocrew-gateway unit PATH"
-    else
-      warn "node not found at install time — unit will rely on mise shims dir in PATH"
     fi
 
     # 4. Install Chromium + ffmpeg into the writable registry path.
