@@ -33,34 +33,40 @@ Personal assistant profile has **no AWS write access at all**, so there's nothin
 
 ## Approximate cost
 
-Very rough; varies by region and activity:
+About **$13 per month** for a small, new account in `us-east-1`. This is a rough estimate, not a quote: the installer shows the same figure before it turns anything on. Prices are the public list prices read on 2026-12-15.
 
-| Service | Small single-agent install | Notes |
-|---|---|---|
-| Security Hub | $1–5 / month | Per-finding + per-check |
-| GuardDuty | $5–20 / month | VPC flow logs + CloudTrail + DNS logs |
-| Inspector | $1–3 / month | Per-resource per-scan |
-| Access Analyzer | $0 | Free tier covers typical use |
-| Config recorder | $2–10 / month | Per-recording + per-evaluation |
-| **Total** | **~$10–40 / month** | Mostly GuardDuty |
+| Service | About, per month | Working | Price page |
+|---|---|---|---|
+| Security Hub | $3.00 | 3,000 security checks × $0.0010. Finding ingestion stays inside the free 10,000 events | [Security Hub CSPM pricing](https://aws.amazon.com/security-hub/cspm/pricing/) |
+| GuardDuty | $1.50 | 250,000 CloudTrail management events × $4.00 per million = $1.00, plus 0.5 GB of VPC Flow Logs and DNS logs × $1.00 per GB = $0.50 | [GuardDuty pricing](https://aws.amazon.com/guardduty/pricing/) |
+| Inspector | $5.75 | 1 EC2 instance × $1.2528, plus 5 Lambda functions × $0.90 (standard and code scanning). No container images | [Inspector pricing](https://aws.amazon.com/inspector/pricing/) |
+| Access Analyzer | $0 | An external access analyzer has no charge | [Access Analyzer pricing](https://aws.amazon.com/iam/access-analyzer/pricing/) |
+| Config recorder | $3.00 | 1,000 configuration items × $0.003, continuous recording | [AWS Config pricing](https://aws.amazon.com/config/pricing/) |
+| **Total** | **about $13** | $13.25 | |
+
+What the estimate assumes:
+
+- One Lowkey instance, the five Lambda functions a `kirocrew` install creates, and little else in the account.
+- Light activity. A busy account pays more: GuardDuty and Config grow with API calls and resource changes, Security Hub with the number of resources, Inspector with every instance, function and image.
+- The services cover the **whole account**, so resources that have nothing to do with Lowkey count too.
+- No free trial. An account new to a service pays nothing for the first 30 days of Security Hub and GuardDuty and the first 15 days of Inspector.
+- The Config rules that Security Hub creates are billed as Security Hub checks, not as Config rule evaluations.
 
 Your AWS bill is the source of truth.
 
-## Opting out (advanced mode)
+## Saying no
 
-You can disable any subset:
+These services are **account-wide** (the installer always turns them on in `us-east-1`), and they stay on after you uninstall. So the installer warns first and lets you choose:
 
-```bash
-curl -sfL install.lowkey.run | bash
-# → pick Advanced mode
-# → answer "no" to the ones you want to skip
-```
+- **Wizard** (also `curl ... | bash`): it names the services and the cost, then offers `I'll allow it (recommended, costs about $13 per month)` and `No security services enabled please`. Enter allows. Advanced mode adds `Let me choose which ones`.
+- **Headless (`-y`)**: it cannot ask, so it prints the same warning and keeps them on. Pass `--security-services off` to leave them off, or `--security-services on` to say yes yourself.
+- **CloudFormation directly**: set the five `Enable*` parameters to `false`.
 
-Or deploy the template directly and override the `Enable*` parameters.
+"No" leaves every one of the five untouched. A service that was already on in the account stays on: Lowkey never turns one off.
 
-## Opting in for personal_assistant
+## personal_assistant
 
-Also possible in advanced mode. You might want GuardDuty even on a pure-Bedrock agent just to catch compromised instance credentials.
+The stack never turns these services on for `personal_assistant`, so the installer does not ask.
 
 ## Where findings appear
 

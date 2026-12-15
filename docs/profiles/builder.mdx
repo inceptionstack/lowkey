@@ -88,7 +88,7 @@ curl -sfL install.lowkey.run | bash -s -- -y \
 
 ## Guardrails that come with builder
 
-All five AWS security services auto-enable. They run in **alert-only** mode — they won't block the agent, but will tell you if it does something suspicious:
+All five AWS security services are turned on for the whole account, unless you say no when the installer warns you (`--security-services off` with `-y`). They run in **alert-only** mode — they won't block the agent, but will tell you if it does something suspicious:
 
 - **Security Hub** aggregates findings from GuardDuty, Inspector, Access Analyzer
 - **GuardDuty** flags anomalous API calls (crypto-mining, credential exfiltration patterns)
