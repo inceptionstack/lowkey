@@ -1284,6 +1284,11 @@ if [[ "$(crew_step_unit "" 0.15.0 | tr '\n' ';')" == "installer --channel stable
 else
   fail "first Kiro Crew install: $(crew_step_unit "" 0.15.0 | tr '\n' ';')"
 fi
+if [[ "$(crew_step_unit "broken" 0.15.0 | tr '\n' ';')" == "installer --channel stable --version 0.15.0;replaced=true;" ]]; then
+  pass "Kiro Crew present with an unreadable version: reinstalled, gateway marked for restart"
+else
+  fail "Kiro Crew with an unreadable version: $(crew_step_unit "broken" 0.15.0 | tr '\n' ';')"
+fi
 if grep -q '\[\[ "${KIROCREW_REPLACED}" == "true" \]\] && gw_action=restart' "${INSTALL}" \
    && grep -q 'sudo systemctl "${gw_action}" kirocrew-gateway.service' "${INSTALL}"; then
   pass "gateway service is restarted after an upgrade, started otherwise"

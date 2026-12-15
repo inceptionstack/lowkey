@@ -620,15 +620,18 @@ fi
 KIROCREW_REPLACED=false
 KIROCREW_HAVE=""
 if command -v kirocrew &>/dev/null; then
+  # Replaced unless it turns out to be the pinned version — also when its
+  # version cannot be read.
+  KIROCREW_REPLACED=true
   KIROCREW_HAVE="$(kirocrew --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+[^ ]*' | head -1 || true)"
 fi
 
 if [[ -n "${KIROCREW_HAVE}" && "${KIROCREW_HAVE}" == "${KIROCREW_VERSION}" ]]; then
+  KIROCREW_REPLACED=false
   ok "KiroCrew ${KIROCREW_HAVE} already installed — not reinstalled"
 else
-  if [[ -n "${KIROCREW_HAVE}" ]]; then
-    KIROCREW_REPLACED=true
-    log "KiroCrew ${KIROCREW_HAVE} installed, wanted ${KIROCREW_VERSION:-latest} — replacing"
+  if [[ "${KIROCREW_REPLACED}" == "true" ]]; then
+    log "KiroCrew ${KIROCREW_HAVE:-(version unknown)} installed, wanted ${KIROCREW_VERSION:-latest} — replacing"
   fi
 
   log "Running: curl -fsSL ${KIROCREW_INSTALLER_URL} | sh -s -- ${KIROCREW_INSTALLER_ARGS[*]}"
