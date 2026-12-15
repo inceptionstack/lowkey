@@ -74,7 +74,7 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 
 | Profile | IAM | Instance | Use case |
 |---------|-----|----------|----------|
-| 🔴 `builder` | AdministratorAccess | t4g.xlarge | Build apps, deploy infra, manage pipelines |
+| 🔴 `builder` | AdministratorAccess | t4g.xlarge (choose up to m7g.16xlarge: 64 vCPU, 256GB) | Build apps, deploy infra, manage pipelines |
 | 🟡 `account_assistant` | ReadOnlyAccess + Bedrock | t4g.medium | Cost analysis, architecture review, debugging |
 | 🟢 `personal_assistant` | Bedrock only | t4g.medium | Writing, research, coding help, daily tasks |
 
@@ -469,13 +469,22 @@ Full details, wire-level schema, and source references: **[Telemetry & Privacy](
 
 | Component | Estimated Monthly Cost |
 |-----------|------------------------|
-| EC2 t4g.medium (24/7) | \~$25                  |
-| EC2 t4g.xlarge (24/7) (recommended for complex dev work) | \~$100                 |
+| EC2 t4g.medium (24/7), 2 vCPU / 4GB | \~$25                  |
+| EC2 t4g.large (24/7), 2 vCPU / 8GB | \~$49                  |
+| EC2 t4g.xlarge (24/7), 4 vCPU / 16GB (recommended for complex dev work) | \~$98                  |
+| EC2 t4g.2xlarge (24/7), 8 vCPU / 32GB (builder only) | \~$196                 |
+| EC2 m7g.2xlarge (24/7), 8 vCPU / 32GB, steady CPU at a flat price (builder only) | \~$238                 |
+| EC2 m7g.4xlarge (24/7), 16 vCPU / 64GB (builder only) | \~$477                 |
+| EC2 m7g.8xlarge (24/7), 32 vCPU / 128GB (builder only) | \~$953                 |
+| EC2 m7g.12xlarge (24/7), 48 vCPU / 192GB (builder only) | \~$1,430               |
+| EC2 m7g.16xlarge (24/7), 64 vCPU / 256GB, the monster for many agents (builder only) | \~$1,906               |
 | EBS volumes (40GB + 80GB) | \~$10                  |
 | Bedrock (moderate use, sonnet 4.6) (recommended: opus 4.6 for main tasks, sonnet 4.6 for subagents) assuming you're building every day. | $300–$2000 (or much more if you're very active on opus 4.6)             |
 | Security services | \~$5 (individually toggleable) |
 |           |                        |
 |           |                        |
+
+EC2 prices are us-east-1 on-demand estimates for running 24/7, compute only; other regions cost up to about 60% more. t4g sizes are burstable: sustained CPU above their baseline bills extra (about $0.04 per vCPU-hour), while m7g has a flat price. The installer shows the monthly cost of every size before you choose, and asks you to confirm any size above about $300 a month. Pick a size up front with `--instance-type <type>`.
 
 Lowkey can estimate costs before provisioning resources and summarize your actual AWS spend at any time. Set [AWS Budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html) alerts during setup.
 
