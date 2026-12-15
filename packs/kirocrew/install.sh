@@ -259,27 +259,21 @@ fi
 # ── Step 2: Install Kiro CLI ──────────────────────────────────────────────────
 step "Installing Kiro CLI via upstream installer (stable channel → latest)"
 
-if command -v kiro-cli &>/dev/null; then
-  KIROCLI_EXISTING="$(kiro-cli --version 2>/dev/null || echo unknown)"
-  log "kiro-cli already installed (${KIROCLI_EXISTING}) — reinstalling"
-fi
-
-curl -fsSL https://cli.kiro.dev/install -o /tmp/install-kiro-cli.sh
+# Refresh PATH first, so a Kiro CLI from an earlier run is found
+export PATH="${HOME}/.local/bin:/usr/local/bin:${PATH}"
 
 # Run as ec2-user if we're root; otherwise run as current user.
 # Use -H so HOME is set to /home/ec2-user; the upstream kiro-cli installer
 # does mkdir "$HOME/.agents" and would create /.agents with empty HOME.
+# kiro_cli_install (common.sh) skips an install that is already current and
+# replaces an older one without asking: a re-run has no terminal to ask on.
 if [[ "$(id -u)" == "0" ]] && id ec2-user &>/dev/null; then
-  sudo -H -u ec2-user bash /tmp/install-kiro-cli.sh
+  kiro_cli_install sudo -H -u ec2-user bash
 else
   # We're already ec2-user (via bootstrap.sh's sudo -u). Ensure HOME is set
   # so nested "mkdir $HOME/..." calls in kiro-cli installer don't collapse to /.
-  HOME="${HOME:-/home/ec2-user}" bash /tmp/install-kiro-cli.sh
+  kiro_cli_install env HOME="${HOME:-/home/ec2-user}" bash
 fi
-rm -f /tmp/install-kiro-cli.sh
-
-# Refresh PATH for current session
-export PATH="${HOME}/.local/bin:/usr/local/bin:${PATH}"
 
 if ! command -v kiro-cli &>/dev/null; then
   fail "kiro-cli command not found after install. Check PATH or installer output."
@@ -619,23 +613,45 @@ if [[ -n "${KIROCREW_PY}" && "${KIROCREW_PY}" != "python3" ]]; then
   log "Prepended ${KIROCREW_PY} as python3 in PATH for upstream installer"
 fi
 
-log "Running: curl -fsSL ${KIROCREW_INSTALLER_URL} | sh -s -- ${KIROCREW_INSTALLER_ARGS[*]}"
+# A re-run of the pack with the pinned version already here installs nothing:
+# the upstream installer would rebuild the tree the running gateway was loaded
+# from. KIROCREW_REPLACED: an existing install was replaced by another
+# version, so step 16 must restart the gateway service, not only start it.
+KIROCREW_REPLACED=false
+KIROCREW_HAVE=""
+if command -v kirocrew &>/dev/null; then
+  # Replaced unless it turns out to be the pinned version — also when its
+  # version cannot be read.
+  KIROCREW_REPLACED=true
+  KIROCREW_HAVE="$(kirocrew --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+[^ ]*' | head -1 || true)"
+fi
 
-# Download to temp file first (avoid truncated-script execution on network failure)
-curl -fsSL "${KIROCREW_INSTALLER_URL}" -o /tmp/install-kirocrew.sh || {
-  fail "Failed to download KiroCrew installer. Possible causes:
+if [[ -n "${KIROCREW_HAVE}" && "${KIROCREW_HAVE}" == "${KIROCREW_VERSION}" ]]; then
+  KIROCREW_REPLACED=false
+  ok "KiroCrew ${KIROCREW_HAVE} already installed — not reinstalled"
+else
+  if [[ "${KIROCREW_REPLACED}" == "true" ]]; then
+    log "KiroCrew ${KIROCREW_HAVE:-(version unknown)} installed, wanted ${KIROCREW_VERSION:-latest} — replacing"
+  fi
+
+  log "Running: curl -fsSL ${KIROCREW_INSTALLER_URL} | sh -s -- ${KIROCREW_INSTALLER_ARGS[*]}"
+
+  # Download to temp file first (avoid truncated-script execution on network failure)
+  curl -fsSL "${KIROCREW_INSTALLER_URL}" -o /tmp/install-kirocrew.sh || {
+    fail "Failed to download KiroCrew installer. Possible causes:
   - Network: check DNS/proxy/firewall for download.crew.kiro.dev
   - CDN: the installer URL may be temporarily unavailable"
-}
+  }
 
-if ! sh /tmp/install-kirocrew.sh "${KIROCREW_INSTALLER_ARGS[@]}"; then
-  rm -f /tmp/install-kirocrew.sh
-  fail "KiroCrew installer failed. Possible causes:
+  if ! sh /tmp/install-kirocrew.sh "${KIROCREW_INSTALLER_ARGS[@]}"; then
+    rm -f /tmp/install-kirocrew.sh
+    fail "KiroCrew installer failed. Possible causes:
   - Python: KiroCrew v0.15.0 requires 3.12+; the official installer provisions managed CPython 3.12 by default, or use a supported system interpreter
   - OpenSSL: required for signature verification
   - Channel: '${CHANNEL}' may not have a published release yet"
+  fi
+  rm -f /tmp/install-kirocrew.sh
 fi
-rm -f /tmp/install-kirocrew.sh
 
 # Refresh PATH
 export PATH="${HOME}/.local/bin:${PATH}"
@@ -752,8 +768,12 @@ KIROCREW_DATA_HOME="${KIROCREW_HOME:-${HOME}/.kiro/crew}"
 KIROCREW_MODELS_DIR="${KIROCREW_DATA_HOME}/models"
 mkdir -p "${KIROCREW_MODELS_DIR}"
 
+# A re-run of the pack: the model is already here. The fallback below would
+# start a second gateway on the same data home beside the running service.
+if find "${KIROCREW_MODELS_DIR}" -type f -size +500M 2>/dev/null | grep -q .; then
+  ok "Embedding model already present — preload skipped"
 # Approach A: Try dedicated download command (if kirocrew supports it)
-if kirocrew gateway --help 2>/dev/null | grep -q "download-model"; then
+elif kirocrew gateway --help 2>/dev/null | grep -q "download-model"; then
   log "Using kirocrew gateway --download-model-only"
   if kirocrew gateway --download-model-only 2>&1 | while IFS= read -r line; do log "  model: ${line}"; done; then
     ok "Embedding model preloaded via --download-model-only"
@@ -918,8 +938,8 @@ fi
 #   - TELEGRAM_BOT_TOKEN=<token>  to  ~/.kiro/crew/.env  (env var; kirocrew
 #     prefers this over the config.bot_token fallback so the secret stays out
 #     of config.json — see docs/telegram-integration.md)
-#   - telegram.enabled = true, telegram.allowed_user_ids = [<id>]  merged
-#     into ~/.kiro/crew/config.json via jq (upgrade-safe: preserves other keys)
+#   - telegram.enabled = true, telegram.allowed_user_ids = [<id>]  set in
+#     ~/.kiro/crew/config.json with `kirocrew config set` (keeps other keys)
 # Done BEFORE the gateway starts so it picks up the channel on first boot.
 if [[ -n "${PACK_ARG_TG_BOT_TOKEN:-}" && -n "${PACK_ARG_TG_USER_ID:-}" ]]; then
   step "Wiring KiroCrew Telegram channel (bot token + allowed user ID)"
@@ -942,23 +962,17 @@ if [[ -n "${PACK_ARG_TG_BOT_TOKEN:-}" && -n "${PACK_ARG_TG_USER_ID:-}" ]]; then
 
   # 2) Merge telegram.enabled + allowed_user_ids into config.json
   #    User IDs are numeric per Telegram / KiroCrew (allowed_user_ids: [123456789]).
-  if [[ -f "${KIROCREW_MAIN_CFG}" ]]; then
-    tmp_cfg="$(mktemp)"
-    if jq --argjson uid "${PACK_ARG_TG_USER_ID}" \
-         '.telegram = ((.telegram // {}) + {enabled: true, allowed_user_ids: [$uid]})' \
-         "${KIROCREW_MAIN_CFG}" > "${tmp_cfg}" 2>/dev/null; then
-      mv "${tmp_cfg}" "${KIROCREW_MAIN_CFG}"
-    else
-      rm -f "${tmp_cfg}"
-      warn "jq merge failed on ${KIROCREW_MAIN_CFG}; writing telegram-only config as fallback (existing keys will be lost)"
-      printf '{\n  "telegram": { "enabled": true, "allowed_user_ids": [%s] }\n}\n' "${PACK_ARG_TG_USER_ID}" > "${KIROCREW_MAIN_CFG}"
-    fi
-  else
-    # First-boot: no config.json yet. Kirocrew will merge this with its defaults.
-    printf '{\n  "telegram": { "enabled": true, "allowed_user_ids": [%s] }\n}\n' "${PACK_ARG_TG_USER_ID}" > "${KIROCREW_MAIN_CFG}"
-  fi
+  #    Written with `kirocrew config set`, which merges into config.json:
+  #    Kiro Crew holds a config file edited by another program for review, and
+  #    a held edit is not in effect (the bot would stay off).
+  [[ "${PACK_ARG_TG_USER_ID}" =~ ^[0-9]+$ ]] \
+    || fail "telegram-user-id must be a number (got: ${PACK_ARG_TG_USER_ID})"
+  kirocrew config set telegram.allowed_user_ids "[${PACK_ARG_TG_USER_ID}]" >/dev/null \
+    || fail "kirocrew config set telegram.allowed_user_ids failed"
+  kirocrew config set telegram.enabled true >/dev/null \
+    || fail "kirocrew config set telegram.enabled true failed"
   chown -R "${KIRO_USER}:${KIRO_USER}" "${KIROCREW_ENV_DIR}" 2>/dev/null || true
-  chmod 600 "${KIROCREW_MAIN_CFG}"
+  [[ ! -f "${KIROCREW_MAIN_CFG}" ]] || chmod 600 "${KIROCREW_MAIN_CFG}"
   ok "Telegram wired: bot token in ${KIROCREW_ENV_FILE}, allowed_user_ids=[${PACK_ARG_TG_USER_ID}] in ${KIROCREW_MAIN_CFG}"
 else
   [[ -n "${PACK_ARG_TG_BOT_TOKEN:-}${PACK_ARG_TG_USER_ID:-}" ]] && warn "Telegram: got one of (bot token, user ID) but not both; skipping wiring."
@@ -999,7 +1013,11 @@ if [[ "${START_GATEWAY}" == "true" ]]; then
 
     sudo systemctl daemon-reload
     sudo systemctl enable kirocrew-gateway.service
-    if sudo systemctl start kirocrew-gateway.service; then
+    # "start" does nothing to a running service; after an upgrade the gateway
+    # has to be restarted to run the new version.
+    gw_action=start
+    [[ "${KIROCREW_REPLACED}" == "true" ]] && gw_action=restart
+    if sudo systemctl "${gw_action}" kirocrew-gateway.service; then
       # Verify
       sleep 2
       if systemctl is-active --quiet kirocrew-gateway.service; then

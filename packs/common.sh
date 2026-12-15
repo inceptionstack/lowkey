@@ -363,3 +363,48 @@ MCPJSON
   ok "mcp-proxy-for-aws@${MCP_PROXY_VERSION} configured (region: ${region})"
   return 0
 }
+
+# ── kiro_cli_install ──────────────────────────────────────────────────────────
+# Install Kiro CLI with the upstream installer, also on a box that has it.
+#
+# The upstream installer asks on a terminal before it replaces an existing
+# install, and exits 1 when there is no terminal (SSM run-command, cloud-init).
+# A second pack run used to stop there. So:
+#   - already at the stable channel's latest version → nothing is installed
+#   - older, or version unknown                      → replaced with --force
+#   - present, but the latest version cannot be read → kept as it is
+#
+# Usage: kiro_cli_install [RUNNER...]
+#   RUNNER: the command that runs the installer script (default: bash),
+#           for example: sudo -H -u ec2-user bash
+KIRO_CLI_INSTALLER_URL="${KIRO_CLI_INSTALLER_URL:-https://cli.kiro.dev/install}"
+KIRO_CLI_MANIFEST_URL="${KIRO_CLI_MANIFEST_URL:-https://prod.download.cli.kiro.dev/stable/latest/manifest.json}"
+kiro_cli_install() {
+  local -a runner=("$@")
+  [[ ${#runner[@]} -gt 0 ]] || runner=(bash)
+  local semver='[0-9]+\.[0-9]+\.[0-9]+' have="" want=""
+
+  if command -v kiro-cli &>/dev/null; then
+    have="$(kiro-cli --version 2>/dev/null | grep -oE "${semver}" | head -1 || true)"
+    want="$(curl -fsSL --retry 2 --max-time 30 "${KIRO_CLI_MANIFEST_URL}" 2>/dev/null \
+      | grep -oE "\"version\"[[:space:]]*:[[:space:]]*\"${semver}\"" | head -1 | grep -oE "${semver}" || true)"
+    if [[ -z "${want}" ]]; then
+      warn "Could not read the latest Kiro CLI version — keeping the installed one (${have:-unknown})"
+      return 0
+    fi
+    if [[ -n "${have}" && "$(printf '%s\n%s\n' "${have}" "${want}" | sort -V | tail -1)" == "${have}" ]]; then
+      ok "Kiro CLI ${have} already installed (latest: ${want}) — not reinstalled"
+      return 0
+    fi
+    log "kiro-cli ${have:-unknown} installed, latest is ${want} — upgrading"
+  fi
+
+  local script; script="$(mktemp /tmp/install-kiro-cli.XXXXXX)"
+  chmod 644 "${script}"   # RUNNER may be another user
+  curl -fsSL "${KIRO_CLI_INSTALLER_URL}" -o "${script}" || { rm -f "${script}"; return 1; }
+  # --force: replace without asking. On a box without Kiro CLI it changes nothing.
+  local rc=0
+  "${runner[@]}" "${script}" --force || rc=$?
+  rm -f "${script}"
+  return "${rc}"
+}

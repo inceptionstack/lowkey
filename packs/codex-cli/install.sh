@@ -211,10 +211,28 @@ if os.path.exists(path):
 # content can't collapse a large region, and we only remove the FIRST
 # well-formed block.
 managed_re = re.compile(
-    re.escape(START) + r"(?:(?!" + re.escape(START) + r").)*?" + re.escape(END) + r"\n?",
+    re.escape(START) + r"(?:(?!" + re.escape(START) + r").)*?" + re.escape(END) + r"\n*",
     re.DOTALL,
 )
-without_managed = managed_re.sub("", existing, count=1)
+# Codex drops the comment line above a [table] it re-adds. When that was our
+# END line the old block has no end: drop its header lines here (its keys are
+# dropped below), or each run leaves one more headless block behind.
+orphan_re = re.compile(
+    re.escape(START) + r"\n(?:# Keys below are managed[^\n]*\n|# Edits inside this block[^\n]*\n)*"
+)
+# Codex itself adds tables at the end of the file, which is above our END
+# line when our block is last (e.g. [marketplaces.x] from `codex plugin
+# marketplace add`). They are not ours: keep them, or a second run drops them.
+kept = ""
+old_block = managed_re.search(existing)
+if old_block:
+    body = old_block.group(0)[: old_block.group(0).rfind(END)]
+    first_table = re.search(r"^\s*\[", body, re.MULTILINE)
+    if first_table:
+        kept = body[first_table.start():].strip("\n") + "\n"
+without_managed = orphan_re.sub("", managed_re.sub("", existing, count=1))
+if kept:
+    without_managed = without_managed.rstrip("\n") + "\n\n" + kept
 
 # Strip top-level assignments of managed keys from user content (before first [table]).
 lines = without_managed.splitlines()
