@@ -1697,7 +1697,7 @@ aws_bootstrap_step() {  # aws_bootstrap_step HOME
   OC_HOME="$1" REGION=us-west-2 PROFILE_NAME=personal_assistant /bin/bash -c 'set -euo pipefail; step() { :; }; ok() { :; }; info() { :; }; chown() { :; }; source "$1"' _ "${AT}/aws-step.sh" >/dev/null 2>&1
 }
 AWS_CFG_SUM="$(sha256sum "${AT}/fresh/.aws/config")"
-mkdir -p "${AT}/sso/.aws"; printf '[profile work]\nsso_region = eu-central-1\n' > "${AT}/sso/.aws/config"
+mkdir -p "${AT}/sso/.aws"; printf '[profile work]\nsso_region = eu-central-1' > "${AT}/sso/.aws/config"  # no newline at the end
 if aws_bootstrap_step "${AT}/fresh" && [[ "$(sha256sum "${AT}/fresh/.aws/config")" == "${AWS_CFG_SUM}" ]] \
    && aws_bootstrap_step "${AT}/sso" \
    && [[ "$(cat "${AT}/sso/.aws/config")" == $'[profile work]\nsso_region = eu-central-1\n[default]\nregion = us-west-2\noutput = json' ]]; then

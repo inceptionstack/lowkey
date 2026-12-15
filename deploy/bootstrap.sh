@@ -717,7 +717,9 @@ mkdir -p "${OC_HOME}/.aws"
 if grep -qE '^\[default\]' "${OC_HOME}/.aws/config" 2>/dev/null; then
   info "AWS CLI default profile already there, left as it is"
 else
-  # Append: a config file with the owner's own profiles is kept.
+  # Append: a config file with the owner's own profiles is kept. The newline
+  # first, because that file may not end in one.
+  [[ ! -s "${OC_HOME}/.aws/config" ]] || printf '\n' >> "${OC_HOME}/.aws/config"
   cat >> "${OC_HOME}/.aws/config" <<AWSCFG
 [default]
 region = ${REGION}
