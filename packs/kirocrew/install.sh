@@ -259,27 +259,21 @@ fi
 # ── Step 2: Install Kiro CLI ──────────────────────────────────────────────────
 step "Installing Kiro CLI via upstream installer (stable channel → latest)"
 
-if command -v kiro-cli &>/dev/null; then
-  KIROCLI_EXISTING="$(kiro-cli --version 2>/dev/null || echo unknown)"
-  log "kiro-cli already installed (${KIROCLI_EXISTING}) — reinstalling"
-fi
-
-curl -fsSL https://cli.kiro.dev/install -o /tmp/install-kiro-cli.sh
+# Refresh PATH first, so a Kiro CLI from an earlier run is found
+export PATH="${HOME}/.local/bin:/usr/local/bin:${PATH}"
 
 # Run as ec2-user if we're root; otherwise run as current user.
 # Use -H so HOME is set to /home/ec2-user; the upstream kiro-cli installer
 # does mkdir "$HOME/.agents" and would create /.agents with empty HOME.
+# kiro_cli_install (common.sh) skips an install that is already current and
+# replaces an older one without asking: a re-run has no terminal to ask on.
 if [[ "$(id -u)" == "0" ]] && id ec2-user &>/dev/null; then
-  sudo -H -u ec2-user bash /tmp/install-kiro-cli.sh
+  kiro_cli_install sudo -H -u ec2-user bash
 else
   # We're already ec2-user (via bootstrap.sh's sudo -u). Ensure HOME is set
   # so nested "mkdir $HOME/..." calls in kiro-cli installer don't collapse to /.
-  HOME="${HOME:-/home/ec2-user}" bash /tmp/install-kiro-cli.sh
+  kiro_cli_install env HOME="${HOME:-/home/ec2-user}" bash
 fi
-rm -f /tmp/install-kiro-cli.sh
-
-# Refresh PATH for current session
-export PATH="${HOME}/.local/bin:/usr/local/bin:${PATH}"
 
 if ! command -v kiro-cli &>/dev/null; then
   fail "kiro-cli command not found after install. Check PATH or installer output."
