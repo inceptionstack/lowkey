@@ -791,6 +791,7 @@ AUTO_RENAME_ACCOUNT=false
 DISABLE_ACCOUNT_RENAME=false
 WEBUI_EMAIL=""
 WEBUI_NO_AUTH=false
+REQUESTED_VPC_ID=""  # --vpc-id: reuse this VPC instead of creating one
 _ARGS_FOR_LOG="$*"
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -885,6 +886,12 @@ while [[ $# -gt 0 ]]; do
       fi
       WEBUI_EMAIL="$2"; shift 2 ;;
     --webui-no-auth) WEBUI_NO_AUTH=true; shift ;;
+    --vpc-id)
+      if [[ $# -lt 2 || ! "$2" =~ ^vpc-[0-9a-f]+$ ]]; then
+        echo -e "\033[0;31m✗\033[0m --vpc-id requires a VPC id (e.g. --vpc-id vpc-0abc123)" >&2
+        exit 1
+      fi
+      REQUESTED_VPC_ID="$2"; shift 2 ;;
     --debug-in-repo) DEBUG_IN_REPO=true; shift ;;
     --test|--dry-run) TEST_MODE=true; shift ;;
     --auto-rename-account-enabled) AUTO_RENAME_ACCOUNT=true; shift ;;
@@ -932,6 +939,10 @@ Options:
                                  (roundhouse pack, without @)
   --webui-email <email>          Email for the initial WebUI user
   --webui-no-auth                Skip Cognito WebUI authentication setup
+  --vpc-id <vpc-id>              Reuse this VPC instead of creating one. It must
+                                 be available and have public subnet(s) with an
+                                 internet gateway route. Without this flag,
+                                 -y and simple installs always create a VPC
   --debug-in-repo                Dev-only: run installer from cwd
   --test, --dry-run              Run installer end-to-end without
                                  provisioning AWS resources. Telemetry
@@ -1954,9 +1965,119 @@ check_permissions() {
   fi
 }
 
+# Print why a VPC cannot carry a new deployment; print nothing when it can.
+# Usable = the VPC is 'available' and the CloudFormation stack that owns it
+# (if any) is not being created, deleted or rolled back and has not failed.
+vpc_unusable_reason() {
+  local vpc_id="$1" region="$2" vpc_info state stack_id stack_name stack_status
+  if ! vpc_info=$(aws ec2 describe-vpcs --vpc-ids "$vpc_id" --region "$region" \
+      --query 'Vpcs[0].[State, Tags[?Key==`aws:cloudformation:stack-id`].Value|[0]]' \
+      --output text 2>/dev/null); then
+    echo "it was not found in ${region}"
+    return 0
+  fi
+  read -r state stack_id <<< "$vpc_info" || true
+  if [[ "$state" != "available" ]]; then
+    echo "its state is '${state:-unknown}', not 'available'"
+    return 0
+  fi
+  [[ -z "${stack_id:-}" || "$stack_id" == "None" ]] && return 0
+  stack_status=$(aws cloudformation describe-stacks --stack-name "$stack_id" --region "$region" \
+    --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo "unreadable")
+  case "$stack_status" in
+    *_FAILED) ;;
+    CREATE_COMPLETE|IMPORT_COMPLETE|UPDATE_*) return 0 ;;
+  esac
+  stack_name="${stack_id#*:stack/}"
+  echo "the stack that owns it (${stack_name%%/*}) is ${stack_status}"
+}
+
+# True when the subnet's route table (or the VPC's main one) sends 0.0.0.0/0
+# to an internet gateway.
+subnet_has_igw_route() {
+  local subnet="$1" vpc_id="$2" region="$3" rtb_id gateway
+  rtb_id=$(aws ec2 describe-route-tables \
+    --filters "Name=association.subnet-id,Values=${subnet}" \
+    --query 'RouteTables[0].RouteTableId' --output text --region "$region" 2>/dev/null || echo "")
+  if [[ -z "$rtb_id" || "$rtb_id" == "None" ]]; then
+    rtb_id=$(aws ec2 describe-route-tables \
+      --filters "Name=vpc-id,Values=${vpc_id}" "Name=association.main,Values=true" \
+      --query 'RouteTables[0].RouteTableId' --output text --region "$region" 2>/dev/null || echo "")
+  fi
+  [[ -n "$rtb_id" && "$rtb_id" != "None" ]] || return 1
+  gateway=$(aws ec2 describe-route-tables \
+    --route-table-ids "$rtb_id" \
+    --query 'RouteTables[0].Routes[?DestinationCidrBlock==`0.0.0.0/0`].GatewayId' \
+    --output text --region "$region" 2>/dev/null || echo "")
+  [[ "$gateway" == igw-* ]]
+}
+
+# Set EXISTING_SUBNET_ID to a public subnet of the VPC, and for the KiroCrew
+# pack EXISTING_SUBNET_ID2 to a second one in a different AZ (ALB requirement).
+# Returns 1 with both empty when the VPC does not have them.
+find_vpc_public_subnets() {
+  local vpc_id="$1" region="$2" candidates candidate az az1=""
+  EXISTING_SUBNET_ID=""
+  EXISTING_SUBNET_ID2=""
+  # First try subnets tagged with "public"
+  candidates=$(aws ec2 describe-subnets \
+    --filters "Name=vpc-id,Values=${vpc_id}" "Name=state,Values=available" "Name=tag:Name,Values=*public*" \
+    --query 'Subnets[*].SubnetId' --output text --region "$region" 2>/dev/null || echo "")
+  # Fallback: subnets with auto-assign public IP
+  if [[ -z "$candidates" || "$candidates" == "None" ]]; then
+    candidates=$(aws ec2 describe-subnets \
+      --filters "Name=vpc-id,Values=${vpc_id}" "Name=state,Values=available" "Name=mapPublicIpOnLaunch,Values=true" \
+      --query 'Subnets[*].SubnetId' --output text --region "$region" 2>/dev/null || echo "")
+  fi
+  for candidate in $candidates; do
+    [[ "$candidate" == "None" ]] && continue
+    subnet_has_igw_route "$candidate" "$vpc_id" "$region" || continue
+    [[ "${PACK_NAME:-}" == "kirocrew" ]] || { EXISTING_SUBNET_ID="$candidate"; return 0; }
+    az=$(aws ec2 describe-subnets --subnet-ids "$candidate" \
+      --query 'Subnets[0].AvailabilityZone' --output text --region "$region" 2>/dev/null || echo "")
+    if [[ -z "$EXISTING_SUBNET_ID" ]]; then
+      EXISTING_SUBNET_ID="$candidate"
+      az1="$az"
+    elif [[ -n "$az" && "$az" != "$az1" ]]; then
+      EXISTING_SUBNET_ID2="$candidate"
+      return 0
+    fi
+  done
+  EXISTING_SUBNET_ID=""
+  EXISTING_SUBNET_ID2=""
+  return 1
+}
+
+# Decide which VPC the stack uses. The rule:
+#   - a VPC the user named with --vpc-id is reused, or the install stops when
+#     that VPC cannot carry a deployment now;
+#   - headless (-y) and simple installs otherwise always create their own VPC:
+#     a VPC found by tag belongs to another deployment, and deleting that
+#     deployment takes the VPC's routes and subnets with it;
+#   - the advanced wizard may offer tagged VPCs, but only usable ones.
 check_existing_deployments() {
   local check_region="${DEPLOY_REGION:-$REGION}"
+  local need="a public subnet with an internet gateway route"
+  [[ "${PACK_NAME:-}" == "kirocrew" ]] \
+    && need="two public subnets in different AZs with an internet gateway route (the KiroCrew load balancer needs them)"
+  local reason
+  EXISTING_VPC_ID=""
+  EXISTING_SUBNET_ID=""
+  EXISTING_SUBNET_ID2=""
   echo ""
+
+  if [[ -n "${REQUESTED_VPC_ID:-}" ]]; then
+    info "Checking VPC ${REQUESTED_VPC_ID} (--vpc-id) in ${check_region}..."
+    reason=$(vpc_unusable_reason "$REQUESTED_VPC_ID" "$check_region")
+    [[ -z "$reason" ]] \
+      || fail "Cannot reuse VPC ${REQUESTED_VPC_ID}: ${reason}. Name a usable VPC, or drop --vpc-id to create a new one."
+    find_vpc_public_subnets "$REQUESTED_VPC_ID" "$check_region" \
+      || fail "Cannot reuse VPC ${REQUESTED_VPC_ID}: it lacks ${need}. Name a usable VPC, or drop --vpc-id to create a new one."
+    EXISTING_VPC_ID="$REQUESTED_VPC_ID"
+    ok "Reusing VPC: ${EXISTING_VPC_ID}  subnet(s): ${EXISTING_SUBNET_ID}${EXISTING_SUBNET_ID2:+, ${EXISTING_SUBNET_ID2}}"
+    return 0
+  fi
+
   info "Checking for existing Lowkey deployments in ${check_region}..."
   local vpcs
   vpcs=$(aws ec2 describe-vpcs \
@@ -1965,143 +2086,62 @@ check_existing_deployments() {
     --query 'Vpcs[*].[VpcId, Tags[?Key==`loki:watermark`].Value|[0], Tags[?Key==`loki:deploy-method`].Value|[0], Tags[?Key==`Name`].Value|[0]]' \
     --output text 2>/dev/null || echo "")
 
-  if [[ -n "$vpcs" ]]; then
-    local count; count=$(echo "$vpcs" | wc -l | tr -d ' ')
-    warn "Found ${count} existing Lowkey deployment(s) in this account/region:"
-    echo ""
-    local -a vpc_ids=()
-    while IFS=$'\t' read -r vpc_id watermark method name; do
-      echo -e "    ${BOLD}${vpc_id}${NC}  watermark=${watermark:-n/a}  method=${method:-n/a}  name=${name:-n/a}"
-      vpc_ids+=("$vpc_id")
-    done <<< "$vpcs"
-    echo ""
-
-    # Offer to reuse an existing VPC instead of creating a new one
-    local reuse_vpc=true
-    if [[ "$AUTO_YES" == true || "$INSTALL_MODE" == "simple" ]]; then
-      info "Reusing existing VPC"
-    else
-      if ! confirm "Reuse an existing VPC?" "default_yes"; then
-        reuse_vpc=false
-      fi
-    fi
-
-    if [[ "$reuse_vpc" == true ]]; then
-      local chosen_vpc
-      if [[ ${#vpc_ids[@]} -eq 1 || "$AUTO_YES" == true || "$INSTALL_MODE" == "simple" ]]; then
-        chosen_vpc="${vpc_ids[0]}"
-        info "Using VPC: ${chosen_vpc}"
-      else
-        local __rc=0
-        chosen_vpc=$(printf '%s\n' "${vpc_ids[@]}" | $GUM choose --header "Select a VPC to reuse") || __rc=$?
-        [[ $__rc -eq 130 ]] && { echo ""; cleanup_on_interrupt; }
-        [[ $__rc -ne 0 ]] && fail "VPC selection cancelled"
-        info "Selected VPC: ${chosen_vpc}"
-      fi
-
-      EXISTING_VPC_ID="$chosen_vpc"
-
-      # Find a public subnet in the chosen VPC (one with an internet gateway route)
-      local subnet_id=""
-      local candidate_subnets
-      # First try subnets tagged with "public"
-      candidate_subnets=$(aws ec2 describe-subnets \
-        --filters "Name=vpc-id,Values=${chosen_vpc}" "Name=tag:Name,Values=*public*" \
-        --query 'Subnets[*].SubnetId' --output text --region "$check_region" 2>/dev/null || echo "")
-      # Fallback: subnets with auto-assign public IP
-      if [[ -z "$candidate_subnets" || "$candidate_subnets" == "None" ]]; then
-        candidate_subnets=$(aws ec2 describe-subnets \
-          --filters "Name=vpc-id,Values=${chosen_vpc}" "Name=mapPublicIpOnLaunch,Values=true" \
-          --query 'Subnets[*].SubnetId' --output text --region "$check_region" 2>/dev/null || echo "")
-      fi
-      # Verify at least one candidate has an IGW route (0.0.0.0/0 → igw-*)
-      for candidate in $candidate_subnets; do
-        [[ "$candidate" == "None" || -z "$candidate" ]] && continue
-        local rtb_id
-        rtb_id=$(aws ec2 describe-route-tables \
-          --filters "Name=association.subnet-id,Values=${candidate}" \
-          --query 'RouteTables[0].RouteTableId' --output text --region "$check_region" 2>/dev/null || echo "")
-        # Fall back to main route table if no explicit association
-        if [[ -z "$rtb_id" || "$rtb_id" == "None" ]]; then
-          rtb_id=$(aws ec2 describe-route-tables \
-            --filters "Name=vpc-id,Values=${chosen_vpc}" "Name=association.main,Values=true" \
-            --query 'RouteTables[0].RouteTableId' --output text --region "$check_region" 2>/dev/null || echo "")
-        fi
-        if [[ -n "$rtb_id" && "$rtb_id" != "None" ]]; then
-          local has_igw
-          has_igw=$(aws ec2 describe-route-tables \
-            --route-table-ids "$rtb_id" \
-            --query 'RouteTables[0].Routes[?DestinationCidrBlock==`0.0.0.0/0`].GatewayId' \
-            --output text --region "$check_region" 2>/dev/null || echo "")
-          if [[ "$has_igw" == igw-* ]]; then
-            subnet_id="$candidate"
-            break
-          fi
-        fi
-      done
-
-      if [[ -n "$subnet_id" && "$subnet_id" != "None" ]]; then
-        EXISTING_SUBNET_ID="$subnet_id"
-        # KiroCrew pack needs a second public subnet in a DIFFERENT AZ (ALB requirement).
-        # Discover it now so we can pass ExistingSubnetId2 to the stack.
-        EXISTING_SUBNET_ID2=""
-        if [[ "${PACK_NAME:-}" == "kirocrew" ]]; then
-          local subnet1_az
-          subnet1_az=$(aws ec2 describe-subnets \
-            --subnet-ids "$subnet_id" \
-            --query 'Subnets[0].AvailabilityZone' --output text --region "$check_region" 2>/dev/null || echo "")
-          for candidate in $candidate_subnets; do
-            [[ "$candidate" == "None" || -z "$candidate" || "$candidate" == "$subnet_id" ]] && continue
-            local candidate_az
-            candidate_az=$(aws ec2 describe-subnets \
-              --subnet-ids "$candidate" \
-              --query 'Subnets[0].AvailabilityZone' --output text --region "$check_region" 2>/dev/null || echo "")
-            if [[ -n "$candidate_az" && "$candidate_az" != "$subnet1_az" ]]; then
-              # Verify this candidate also has IGW route
-              local rtb2_id has_igw2
-              rtb2_id=$(aws ec2 describe-route-tables \
-                --filters "Name=association.subnet-id,Values=${candidate}" \
-                --query 'RouteTables[0].RouteTableId' --output text --region "$check_region" 2>/dev/null || echo "")
-              if [[ -z "$rtb2_id" || "$rtb2_id" == "None" ]]; then
-                rtb2_id=$(aws ec2 describe-route-tables \
-                  --filters "Name=vpc-id,Values=${chosen_vpc}" "Name=association.main,Values=true" \
-                  --query 'RouteTables[0].RouteTableId' --output text --region "$check_region" 2>/dev/null || echo "")
-              fi
-              if [[ -n "$rtb2_id" && "$rtb2_id" != "None" ]]; then
-                has_igw2=$(aws ec2 describe-route-tables \
-                  --route-table-ids "$rtb2_id" \
-                  --query 'RouteTables[0].Routes[?DestinationCidrBlock==`0.0.0.0/0`].GatewayId' \
-                  --output text --region "$check_region" 2>/dev/null || echo "")
-                if [[ "$has_igw2" == igw-* ]]; then
-                  EXISTING_SUBNET_ID2="$candidate"
-                  break
-                fi
-              fi
-            fi
-          done
-          if [[ -z "$EXISTING_SUBNET_ID2" ]]; then
-            warn "KiroCrew pack requires 2 public subnets in different AZs (for ALB) but only found one in ${chosen_vpc} — creating new VPC instead"
-            EXISTING_VPC_ID=""
-            EXISTING_SUBNET_ID=""
-            EXISTING_SUBNET_ID2=""
-          else
-            ok "Reusing VPC: ${EXISTING_VPC_ID}  subnets: ${EXISTING_SUBNET_ID}, ${EXISTING_SUBNET_ID2}"
-          fi
-        else
-          ok "Reusing VPC: ${EXISTING_VPC_ID}  subnet: ${EXISTING_SUBNET_ID}"
-        fi
-      else
-        warn "Could not find a public subnet in ${chosen_vpc} — creating new VPC instead"
-        EXISTING_VPC_ID=""
-        EXISTING_SUBNET_ID=""
-        EXISTING_SUBNET_ID2=""
-      fi
-    else
-      # User declined reuse — proceed with a new VPC
-      confirm_or_abort "Continue with a new deployment (new VPC)?"
-    fi
-  else
+  if [[ -z "$vpcs" ]]; then
     ok "No existing Lowkey deployments found"
+    return 0
+  fi
+
+  local count; count=$(echo "$vpcs" | wc -l | tr -d ' ')
+  warn "Found ${count} existing Lowkey deployment(s) in this account/region:"
+  echo ""
+  local -a vpc_ids=()
+  local vpc_id watermark method name
+  while IFS=$'\t' read -r vpc_id watermark method name; do
+    echo -e "    ${BOLD}${vpc_id}${NC}  watermark=${watermark:-n/a}  method=${method:-n/a}  name=${name:-n/a}"
+    vpc_ids+=("$vpc_id")
+  done <<< "$vpcs"
+  echo ""
+
+  if [[ "$AUTO_YES" == true || "$INSTALL_MODE" == "simple" ]]; then
+    info "Creating a new VPC for this deployment (to reuse one, pass --vpc-id <vpc-id>)"
+    return 0
+  fi
+
+  local -a usable_ids=()
+  for vpc_id in "${vpc_ids[@]}"; do
+    reason=$(vpc_unusable_reason "$vpc_id" "$check_region")
+    if [[ -z "$reason" ]]; then
+      usable_ids+=("$vpc_id")
+    else
+      info "${vpc_id} cannot be reused: ${reason}"
+    fi
+  done
+  if [[ ${#usable_ids[@]} -eq 0 ]]; then
+    confirm_or_abort "None of them can be reused now. Continue with a new deployment (new VPC)?"
+    return 0
+  fi
+
+  info "A reused VPC stays owned by the deployment that created it: uninstall that one last."
+  if ! confirm "Reuse an existing VPC?" "default_yes"; then
+    confirm_or_abort "Continue with a new deployment (new VPC)?"
+    return 0
+  fi
+
+  local chosen_vpc
+  if [[ ${#usable_ids[@]} -eq 1 ]]; then
+    chosen_vpc="${usable_ids[0]}"
+  else
+    local __rc=0
+    chosen_vpc=$(printf '%s\n' "${usable_ids[@]}" | $GUM choose --header "Select a VPC to reuse") || __rc=$?
+    [[ $__rc -eq 130 ]] && { echo ""; cleanup_on_interrupt; }
+    [[ $__rc -ne 0 ]] && fail "VPC selection cancelled"
+  fi
+
+  if find_vpc_public_subnets "$chosen_vpc" "$check_region"; then
+    EXISTING_VPC_ID="$chosen_vpc"
+    ok "Reusing VPC: ${EXISTING_VPC_ID}  subnet(s): ${EXISTING_SUBNET_ID}${EXISTING_SUBNET_ID2:+, ${EXISTING_SUBNET_ID2}}"
+  else
+    warn "VPC ${chosen_vpc} lacks ${need} — creating new VPC instead"
   fi
 }
 
@@ -2984,7 +3024,11 @@ show_summary() {
   elif [[ "$BEDROCK_REGION" != "$DEPLOY_REGION" ]]; then
     summary+="Bedrock       ${BEDROCK_REGION} (cross-region inference)\n"
   fi
-  [[ -n "${EXISTING_VPC_ID:-}" ]] && summary+="VPC           reuse ${EXISTING_VPC_ID}\n"
+  if [[ -n "${EXISTING_VPC_ID:-}" ]]; then
+    summary+="VPC           reuse ${EXISTING_VPC_ID}\n"
+  else
+    summary+="VPC           new\n"
+  fi
   local bpa_management_note=""
   [[ "${CREATE_VPC_BPA_EXCLUSION:-true}" == "false" ]] && bpa_management_note="; external, not managed by this stack"
   summary+="BPA exclusion: ${VPC_BPA_EXCLUSION_STATUS:-will be created} (VPC-wide bidirectional; allows internet ingress to this VPC and internet egress${bpa_management_note})\n"
