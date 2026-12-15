@@ -161,17 +161,12 @@ fi
 # ── Step 1: Install Kiro CLI ──────────────────────────────────────────────────
 step "Installing Kiro CLI via upstream installer (stable channel → latest)"
 
-if command -v kiro-cli &>/dev/null; then
-  KIROCLI_EXISTING="$(kiro-cli --version 2>/dev/null || echo unknown)"
-  log "kiro-cli already installed (${KIROCLI_EXISTING}) — reinstalling"
-fi
-
-curl -fsSL https://cli.kiro.dev/install -o /tmp/install-kiro-cli.sh
-sudo -u ec2-user bash /tmp/install-kiro-cli.sh
-rm -f /tmp/install-kiro-cli.sh
-
-# Refresh PATH for current session
+# Refresh PATH first, so a Kiro CLI from an earlier run is found
 export PATH="${HOME}/.local/bin:/usr/local/bin:${PATH}"
+
+# kiro_cli_install (common.sh) skips an install that is already current and
+# replaces an older one without asking: a re-run has no terminal to ask on.
+kiro_cli_install sudo -u ec2-user bash
 
 if ! command -v kiro-cli &>/dev/null; then
   fail "kiro-cli command not found after install. Check PATH or installer output."

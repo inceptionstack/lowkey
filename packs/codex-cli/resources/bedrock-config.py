@@ -99,14 +99,33 @@ def main():
         with open(args.path) as f:
             existing = f.read()
 
-    own_re = re.compile(re.escape(start) + r".*?" + re.escape(end) + r"\n?", re.DOTALL)
+    # A block never runs past another START line, and takes the blank lines
+    # after it, so repeated runs do not add blank lines.
+    own_re = re.compile(
+        re.escape(start) + r"(?:(?!" + re.escape(start) + r").)*?" + re.escape(end) + r"\n*",
+        re.DOTALL,
+    )
+    # Codex rewrites config.toml when it re-adds a [table] and drops the
+    # comment line above it. When that line was our END marker the old block
+    # has no end: drop its own lines, or the file holds two `model_provider`
+    # keys (a TOML error) after the next run.
+    orphan_re = re.compile(
+        re.escape(start) + r"\n"
+        r"(?:# Bedrock provider[^\n]*\n|# Edits inside this block[^\n]*\n"
+        r"|model_provider\s*=[^\n]*\n|model\s*=[^\n]*\n"
+        r"|model_providers\.amazon-bedrock\.[^\n]*\n)*\n*"
+    )
+
+    def drop_own(text):
+        return orphan_re.sub("", own_re.sub("", text))
+
     if args.remove:
-        if own_re.search(existing):
+        if start in existing:
             with open(args.path, "w") as f:
-                f.write(own_re.sub("", existing, count=1).lstrip("\n"))
+                f.write(drop_own(existing).lstrip("\n"))
             print(f"[ok] Bedrock config removed: {args.path}")
         return 0
-    text = strip_model_from_cc_block(own_re.sub("", existing, count=1))
+    text = strip_model_from_cc_block(drop_own(existing))
 
     stripped = text.lstrip("\n")
     new = (block + "\n" + stripped) if stripped else block

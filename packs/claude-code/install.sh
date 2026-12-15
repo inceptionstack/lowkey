@@ -121,19 +121,25 @@ fi
 # ── Install Claude Code ───────────────────────────────────────────────────────
 step "Installing Claude Code"
 
-if command -v claude &>/dev/null; then
-  CLAUDE_EXISTING="$(claude --version 2>/dev/null || echo unknown)"
-  log "claude already installed (${CLAUDE_EXISTING}) — reinstalling"
-fi
-
-# Use the official Claude Code native installer with a pinned version.
-# Download first, then execute — avoids partial-download execution race.
-curl -fsSL https://claude.ai/install.sh -o /tmp/claude-code-install.sh
-bash /tmp/claude-code-install.sh "${CC_VERSION}"
-rm -f /tmp/claude-code-install.sh
-
 # Add ~/.local/bin to PATH for current session (installer places binary there)
 export PATH="${HOME}/.local/bin:${PATH}"
+
+CLAUDE_EXISTING=""
+if command -v claude &>/dev/null; then
+  CLAUDE_EXISTING="$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+fi
+
+if [[ -n "${CLAUDE_EXISTING}" && "${CLAUDE_EXISTING}" == "${CC_VERSION}" ]]; then
+  # A re-run of the pack: the pinned version is already here.
+  ok "Claude Code ${CLAUDE_EXISTING} already installed — not reinstalled"
+else
+  [[ -z "${CLAUDE_EXISTING}" ]] || log "claude ${CLAUDE_EXISTING} installed, wanted ${CC_VERSION} — replacing"
+  # Use the official Claude Code native installer with a pinned version.
+  # Download first, then execute — avoids partial-download execution race.
+  curl -fsSL https://claude.ai/install.sh -o /tmp/claude-code-install.sh
+  bash /tmp/claude-code-install.sh "${CC_VERSION}"
+  rm -f /tmp/claude-code-install.sh
+fi
 
 if ! command -v claude &>/dev/null; then
   fail "claude command not found after install. Check PATH or install output."
