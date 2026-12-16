@@ -2,17 +2,21 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "BootstrapOperations",
+      "Sid": "BootstrapStatusParameters",
       "Effect": "Allow",
-      "Action": [
-        "ssm:PutParameter",
-        "ssm:DeleteParameter",
-        "cloudformation:SignalResource"
-      ],
+      "Action": "ssm:PutParameter",
       "Resource": [
-        "arn:aws:ssm:*:*:parameter/loki/*",
-        "arn:aws:cloudformation:*:*:stack/*"
+        "arn:aws:ssm:*:*:parameter/loki/setup-status",
+        "arn:aws:ssm:*:*:parameter/loki/setup-step",
+        "arn:aws:ssm:*:*:parameter/loki/setup-log",
+        "arn:aws:ssm:*:*:parameter/loki/daily-driver"
       ]
+    },
+    {
+      "Sid": "BootstrapSignal",
+      "Effect": "Allow",
+      "Action": "cloudformation:SignalResource",
+      "Resource": "arn:aws:cloudformation:*:*:stack/*"
     }
   ]
 }
