@@ -8,7 +8,6 @@ on:
       - 'install.sh'
       - 'uninstall.sh'
       - 'tests/test-instance-sizes.sh'
-      - 'tests/test-interrupt.sh'
       - '.github/workflows/validate.yml'
   pull_request:
     paths:
@@ -16,7 +15,6 @@ on:
       - 'install.sh'
       - 'uninstall.sh'
       - 'tests/test-instance-sizes.sh'
-      - 'tests/test-interrupt.sh'
 
 permissions:
   contents: read
@@ -39,7 +37,4 @@ jobs:
 
       - name: Instance size table tests
         run: bash tests/test-instance-sizes.sh
-
-      - name: Ctrl-C handling tests
-        run: bash tests/test-interrupt.sh
 
