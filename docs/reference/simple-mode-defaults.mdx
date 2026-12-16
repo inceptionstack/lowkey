@@ -66,7 +66,7 @@ The EC2 instance gets an instance profile with the profile-appropriate policy:
 | Profile | Managed policy |
 |---|---|
 | `builder` | `arn:aws:iam::aws:policy/AdministratorAccess` |
-| `account_assistant` | `arn:aws:iam::aws:policy/ReadOnlyAccess` + targeted tag/log writes |
+| `account_assistant` | `arn:aws:iam::aws:policy/ReadOnlyAccess` + Bedrock inference |
 | `personal_assistant` | Inline policy: Bedrock `InvokeModel` only |
 
 All profiles also get `AmazonSSMManagedInstanceCore` so you can SSM in.
