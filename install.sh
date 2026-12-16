@@ -132,7 +132,11 @@ purge_secret_tmpfiles() {
 
 # Ctrl-C: shred secret temp files, kill background jobs and exit immediately
 cleanup_on_interrupt() {
-  echo -e "\n\033[0;31m✗ Interrupted\033[0m" >&2
+  # Ignore INT and TERM from here on. The kill below signals this shell's own
+  # process group, this shell included: with the trap still set, each TERM
+  # re-entered this function until bash ran out of stack (exit 139, core dump).
+  trap '' INT TERM
+  echo -e "\n\033[0;31m✗ Cancelled\033[0m" >&2
   # Shred first: `kill -- -$$` below can take this shell down with the group,
   # and a plaintext token must not outlive the installer in /tmp.
   purge_secret_tmpfiles
@@ -163,8 +167,11 @@ trap '
   fi
   persist_install_log
   if [[ $exit_code -ne 0 ]]; then
-    echo -e "\n\033[0;31m✗ Installer failed (exit code $exit_code)\033[0m" >&2
-    show_debug_locations
+    # 130 is a Ctrl-C: cleanup_on_interrupt already printed the cancel line.
+    if [[ $exit_code -ne 130 ]]; then
+      echo -e "\n\033[0;31m✗ Installer failed (exit code $exit_code)\033[0m" >&2
+      show_debug_locations
+    fi
     if [[ -z "${_TELEM_FINAL_STATE:-}" ]]; then
       # Telemetry: report failure (silently, never blocks >2s)
       _telem_install_failed "$exit_code" "${_TELEM_CURRENT_STEP:-unknown}" 2>/dev/null || true
