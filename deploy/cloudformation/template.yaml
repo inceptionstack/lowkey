@@ -795,6 +795,17 @@ Resources:
       TargetType: instance
       Targets:
         - Id: !Ref Instance
+      # One load balancer node, so the gateway sees one caller address.
+      # The gateway pins a dashboard sign-in to the address of the caller it
+      # sees, and that caller is a load balancer node. With cross-zone on, the
+      # nodes of both subnets forward to the one instance, the address changes
+      # from call to call, and the gateway refuses about half of the signed-in
+      # calls with 403 "IP mismatch". With cross-zone off only the node in the
+      # instance's zone (the first load balancer subnet) forwards, and the
+      # other zone, which has no target, leaves the load balancer's DNS name.
+      TargetGroupAttributes:
+        - Key: load_balancing.cross_zone.enabled
+          Value: 'false'
       HealthCheckPath: /api/health
       HealthCheckIntervalSeconds: 30
       HealthCheckTimeoutSeconds: 10
