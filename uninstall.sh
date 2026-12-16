@@ -407,7 +407,7 @@ confirm_destruction() {
   echo ""
   warn "The EC2 instance and its root volume will be DELETED: data on them is LOST."
   warn "A separate data volume is NOT deleted. It stays in EC2 → Volumes, and is billed, until you delete it."
-  warn "Security services (GuardDuty, SecurityHub, etc.) are NOT disabled. They stay on."
+  warn "Security services (GuardDuty, SecurityHub, the AWS Config recorder, etc.) are NOT disabled. They stay on."
   echo ""
 
   confirm "Are you SURE you want to destroy these deployments?" || { echo "Aborted."; exit 0; }
@@ -856,6 +856,10 @@ show_done() {
   echo "    - with WebUI sign-in: the <name>-edge-stack stack in us-east-1, its"
   echo "      <name>-edge-<account> bucket and the /lowkey/<name>/ secrets"
   echo "    - Lambda log groups in CloudWatch Logs"
+  echo "    - the AWS Config recorder, its delivery channel and the bucket"
+  echo "      config-bucket-<account>-us-east-1, if the install turned Config on."
+  echo "      To stop paying for Config: aws configservice stop-configuration-recorder"
+  echo "      --configuration-recorder-name default --region us-east-1"
   echo ""
 }
 
