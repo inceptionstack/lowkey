@@ -779,8 +779,9 @@ PRESELECT_METHOD=""
 TROIKA_PRIMARY=""      # --primary flag: first horse (openclaw | hermes)
 TROIKA_DAILY_DRIVER="" # --daily-driver flag: auto-launch agent
 TROIKA_CODEX_MODEL=""  # --codex-model flag: Bedrock model for Codex CLI
-# KiroCrew code harness. Empty = not chosen: the wizard asks, and -y keeps
-# Kiro CLI (the pack's behaviour before these flags existed).
+# KiroCrew code harness. Empty = not chosen: the wizard asks (Claude Code is
+# preselected), and -y keeps Kiro CLI (the pack's behaviour before these flags
+# existed).
 KIROCREW_HARNESS=""         # --kirocrew-harness: kiro-cli | claude-code | codex-cli
 KIROCREW_HARNESS_ACCESS=""  # --kirocrew-harness-access: bedrock | login
 KIROCREW_HARNESS_MODEL=""   # --kirocrew-harness-model: default model of the first agent
@@ -944,9 +945,10 @@ Options:
   --kiro-from-secret <id|arn>    Secrets Manager id/arn for Kiro API key
                                  (kiro-cli headless mode)
   --kirocrew-harness <name>      KiroCrew: code harness new chats start on
-                                 (kiro-cli | claude-code | codex-cli;
-                                 default kiro-cli. The other two are
-                                 Experimental in Kiro Crew)
+                                 (kiro-cli | claude-code | codex-cli.
+                                 Without it the wizard preselects claude-code
+                                 and -y keeps kiro-cli. claude-code and
+                                 codex-cli are Experimental in Kiro Crew)
   --kirocrew-harness-access <a>  KiroCrew: model access for claude-code or
                                  codex-cli (bedrock | login; default bedrock.
                                  bedrock = instance role, no stored key;
@@ -3447,8 +3449,9 @@ format_cfn_deploy_params() {
 }
 
 # Ask (or accept from flags) the KiroCrew code harness, its model access and
-# the default model. Leaves KIROCREW_HARNESS empty for Kiro CLI when nothing
-# was chosen, so a default install sends exactly the parameters it always did.
+# the default model. The wizard preselects Claude Code; -y with no harness flag
+# asks nothing and leaves KIROCREW_HARNESS empty (Kiro CLI), so a headless
+# install sends exactly the parameters it always did.
 collect_kirocrew_harness() {
   KIROCREW_HARNESS="${_KC_FLAG_HARNESS}"
   KIROCREW_HARNESS_ACCESS="${_KC_FLAG_HARNESS_ACCESS}"
@@ -3457,14 +3460,14 @@ collect_kirocrew_harness() {
     local _kc_h_choice
     _gum_or_die _kc_h_choice $GUM choose \
       --header "Which code harness should Kiro Crew start chats on?" \
-      --selected "Kiro CLI (default)" \
-      "Kiro CLI (default)" \
-      "Claude Code (experimental)" \
-      "Codex (experimental)" || _kc_h_choice="Kiro CLI (default)"
+      --selected "Claude Code (default, experimental)" \
+      "Claude Code (default, experimental)" \
+      "Kiro CLI" \
+      "Codex (experimental)" || _kc_h_choice="Claude Code (default, experimental)"
     case "${_kc_h_choice}" in
-      "Claude Code"*) KIROCREW_HARNESS="claude-code" ;;
-      "Codex"*)       KIROCREW_HARNESS="codex-cli" ;;
-      *)              KIROCREW_HARNESS="" ;;
+      "Kiro CLI"*) KIROCREW_HARNESS="" ;;
+      "Codex"*)    KIROCREW_HARNESS="codex-cli" ;;
+      *)           KIROCREW_HARNESS="claude-code" ;;
     esac
   fi
 

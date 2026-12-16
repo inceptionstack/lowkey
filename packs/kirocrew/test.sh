@@ -1528,6 +1528,42 @@ wiz_case "Codex on Bedrock: free text, unchanged"           "openai.gpt-5.5|text
 wiz_case "Codex with login: free text, unchanged"           "gpt-5.4|text:gpt-5.4"   codex-cli login 0
 wiz_case "Kiro CLI: no model step"                           "|"                      kiro-cli "" 0
 
+# The harness step, with gum stubbed. wiz_harness PICK [HARNESS_FLAG] [AUTO_YES] [GUM_RC]
+# prints "<harness>|<access>|<model>|<preselected harness entry>". PICK is a
+# prefix of the harness entry to take; "" presses Enter there. Every later
+# menu takes its preselected entry. An empty harness means Kiro CLI.
+wiz_harness() {
+  ( eval "${WIZ_BLOCK}"; eval "${WIZ_COLLECT}"
+    ok() { :; }; info() { :; }; GUM=gum; preselected=""
+    AUTO_YES="${3:-false}"; PROFILE_NAME=""; PRESELECT_PACK=""; pick="$1"; gum_rc="${4:-0}"
+    _KC_FLAG_HARNESS="${2:-}"; _KC_FLAG_HARNESS_ACCESS=""; _KC_FLAG_HARNESS_MODEL=""
+    _gum_or_die() {  # VAR gum choose --header H --selected S CHOICE...
+      local var="$1" header="$5" selected="$7" c; shift 7
+      [[ "${gum_rc}" == "0" ]] || { printf -v "${var}" '%s' ""; return "${gum_rc}"; }
+      printf -v "${var}" '%s' "${selected}"
+      [[ "${header}" == "Which code harness"* ]] || return 0
+      preselected="${selected}"
+      [[ -n "${pick}" ]] || return 0
+      for c in "$@"; do [[ "${c}" != "${pick}"* ]] || printf -v "${var}" '%s' "${c}"; done
+    }
+    prompt() { printf -v "$2" '%s' "$3"; }
+    collect_kirocrew_harness >/dev/null
+    echo "${KIROCREW_HARNESS}|${KIROCREW_HARNESS_ACCESS}|${KIROCREW_HARNESS_MODEL}|${preselected}" )
+}
+wiz_h_case() {  # wiz_h_case NAME WANT ARGS...
+  local name="$1" want="$2" got; shift 2
+  got="$(wiz_harness "$@")"
+  [[ "${got}" == "${want}" ]] && pass "wizard harness step: ${name}" || fail "wizard harness step: ${name}: got '${got}', want '${want}'"
+}
+CC_PRE="Claude Code (default, experimental)"
+wiz_h_case "Enter → Claude Code on Bedrock, Sonnet 5.5" "claude-code|bedrock|us.anthropic.claude-sonnet-5-5|${CC_PRE}" ""
+wiz_h_case "Kiro CLI picked by hand still works"        "|||${CC_PRE}"                                "Kiro CLI"
+wiz_h_case "Codex picked by hand still works"           "codex-cli|bedrock|openai.gpt-5.5|${CC_PRE}"  "Codex"
+wiz_h_case "menu fails (Escape) → the preselected Claude Code" "claude-code|bedrock|us.anthropic.claude-sonnet-5-5|" "" "" false 1
+wiz_h_case "-y, no harness flag → Kiro CLI, nothing asked (headless default unchanged)" "|||" "" "" true
+wiz_h_case "-y --kirocrew-harness kiro-cli → Kiro CLI, nothing asked"                  "kiro-cli|||" "" kiro-cli true
+wiz_h_case "harness flag in the wizard → harness menu not shown" "codex-cli|bedrock|openai.gpt-5.5|" "" codex-cli
+
 # Plumbing: wizard flag → CloudFormation parameter → bootstrap flag → pack config key.
 TEMPLATE="${REPO_DIR}/deploy/cloudformation/template.yaml"
 BOOTSTRAP="${REPO_DIR}/deploy/bootstrap.sh"
