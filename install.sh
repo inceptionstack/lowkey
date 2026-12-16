@@ -990,7 +990,9 @@ Options:
   --security-services <on|off>   builder and account_assistant turn on Security
                                  Hub, GuardDuty, Inspector, IAM Access Analyzer
                                  and an AWS Config recorder for the whole
-                                 account (about $13 per month, small account).
+                                 account (about $13 per month, small account;
+                                 AWS Config bills for each change it records,
+                                 so a busy account pays more).
                                  off = leave all of them as they are. Default:
                                  the wizard asks; -y keeps them on
   -h, --help                     Show this help and exit
@@ -3249,6 +3251,7 @@ SECURITY_SERVICES_LIST="Security Hub, GuardDuty, Inspector, IAM Access Analyzer,
 # Rough monthly cost of all five for a small, new account in us-east-1. The
 # working is in docs/reference/security-services.mdx: change both together.
 SECURITY_SERVICES_MONTHLY_USD=13
+SECURITY_CONFIG_MONTHLY_USD=3   # the AWS Config share of it: 1,000 recorded changes
 SECURITY_ALLOW_LABEL="I'll allow it (recommended, costs about \$${SECURITY_SERVICES_MONTHLY_USD} per month)"
 SECURITY_NONE_LABEL="No security services enabled please"
 SECURITY_PICK_LABEL="Let me choose which ones"
@@ -3273,6 +3276,7 @@ choose_security_services() {
   echo "    ${SECURITY_SERVICES_LIST}"
   echo "    They are account-wide (region us-east-1), cost about \$${SECURITY_SERVICES_MONTHLY_USD} per month for a small"
   echo "    account, and stay on after uninstall. A service that is already on is not changed."
+  echo "    AWS Config bills for each change it records (about \$${SECURITY_CONFIG_MONTHLY_USD} of the \$${SECURITY_SERVICES_MONTHLY_USD}), so a busy account pays more."
 
   if [[ "$SECURITY_SERVICES" == "off" ]]; then
     set_security_services false
@@ -3339,6 +3343,46 @@ collect_security_config() {
   [[ "$ACCESS_ANALYZER"  == "true" ]] && enabled+=" AccessAnalyzer"
   [[ "$CONFIG_RECORDER"  == "true" ]] && enabled+=" Config"
   if [[ -n "$enabled" ]]; then ok "Enabled:${enabled}"; else warn "All security services disabled"; fi
+}
+
+# The stack never fails because a security service could not be turned on, so
+# say here what the step really did. Reads the stack output SecurityServicesResult
+# ("SecurityHub:OK, ..., Config:WARN") and fills SECURITY_SERVICES_FAILED.
+#   $1 = stack name, $2 = region, $3 = environment name (names the Lambda's log)
+# shortcut: the result is from the last time the stack ran the step. A re-run
+# with the same five choices does not run it again; change one to check anew.
+SECURITY_SERVICES_FAILED=""
+report_security_services() {
+  local stack="$1" region="$2" env_name="$3" result part label on=""
+  SECURITY_SERVICES_FAILED=""
+  result=$(aws cloudformation describe-stacks --stack-name "$stack" --region "$region" \
+    --query 'Stacks[0].Outputs[?OutputKey==`SecurityServicesResult`].OutputValue' --output text 2>/dev/null) || result=""
+  [[ -n "$result" && "$result" != "None" ]] || return 0
+  while IFS= read -r part; do
+    case "${part%%:*}" in
+      SecurityHub)    label="Security Hub" ;;
+      GuardDuty)      label="GuardDuty" ;;
+      Inspector)      label="Inspector" ;;
+      AccessAnalyzer) label="IAM Access Analyzer" ;;
+      Config)         label="AWS Config recorder" ;;
+      *)              label="${part%%:*}" ;;
+    esac
+    case "${part##*:}" in
+      OK)   on+="${on:+, }${label}" ;;
+      WARN) SECURITY_SERVICES_FAILED+="${SECURITY_SERVICES_FAILED:+, }${label}" ;;
+    esac
+  done <<< "${result//, /$'\n'}"
+  [[ -z "$on" ]] || ok "Security services on: ${on}"
+  warn_security_services_failed "$region" "$env_name"
+}
+
+# One warning line per service that is NOT on. Also printed on the last screen.
+warn_security_services_failed() {
+  local region="$1" env_name="$2" label
+  [[ -n "$SECURITY_SERVICES_FAILED" ]] || return 0
+  while IFS= read -r label; do
+    warn "${label} was NOT turned on. The reason is in the log group /aws/lambda/${env_name}-security-enable (region ${region})."
+  done <<< "${SECURITY_SERVICES_FAILED//, /$'\n'}"
 }
 
 # ============================================================================
@@ -3757,6 +3801,7 @@ deploy_cfn_stack() {
     || { log_stack_failures "$STACK_NAME" "$DEPLOY_REGION"; fail "CloudFormation deployment failed"; }
 
   info "Stack deployment complete"
+  report_security_services "$STACK_NAME" "$DEPLOY_REGION" "$ENV_NAME"
 
   INSTANCE_ID=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$DEPLOY_REGION" \
     --query 'Stacks[0].Outputs[?OutputKey==`InstanceId`].OutputValue' --output text)
@@ -4144,6 +4189,7 @@ show_complete() {
   # Try to copy connect command to clipboard
   copy_to_clipboard "$ssm_cmd" && ok "Connect command copied to clipboard"
   echo ""
+  warn_security_services_failed "$DEPLOY_REGION" "$ENV_NAME"
 
   safe_cleanup_dir "${CLONE_DIR:-}" "cloned repo directory" '/tmp/*' "$HOME/.*" '*/lowkey'
 }

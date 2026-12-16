@@ -156,5 +156,70 @@ assert_contains "simple mode asks" "choose_security_services simple" "$(sed -n '
 assert_contains "docs give the same cost" "about \$${COST} per month" "$(cat "${REPO_ROOT}/docs/reference/security-services.mdx")"
 assert_contains "the stack skips a service that is set to false" "results.append('Inspector:SKIPPED')" "$(cat "${REPO_ROOT}/deploy/cloudformation/template.yaml")"
 
+printf '── the cost wording counts Config honestly ──\n'
+CONFIG_COST=$(sed -n 's/^SECURITY_CONFIG_MONTHLY_USD=\([0-9]*\).*/\1/p' "$INSTALL_SH")
+CONFIG_LINE="AWS Config bills for each change it records (about \$${CONFIG_COST} of the \$${COST}), so a busy account pays more."
+run "" 'choose_security_services simple'
+assert_contains "wizard: Config grows with activity" "$CONFIG_LINE" "$OUT"
+run "AUTO_YES=true" 'choose_security_services simple'
+assert_contains "-y: Config grows with activity" "$CONFIG_LINE" "$OUT"
+flag --help
+assert_contains "help: Config grows with activity" "AWS Config bills for each change it records" "$OUT"
+assert_contains "docs: Config grows with activity" "AWS Config, which bills for each change it records" "$(cat "${REPO_ROOT}/docs/reference/security-services.mdx")"
+assert_contains "docs: the Config row is \$${CONFIG_COST}" "| Config recorder | \$${CONFIG_COST}.00 |" "$(cat "${REPO_ROOT}/docs/reference/security-services.mdx")"
+assert_contains "README: Config grows with activity" "AWS Config bills for each change it records" "$(cat "${REPO_ROOT}/README.md")"
+
+printf '── after the stack: the installer says what is really on ──\n'
+cat > "${TMPDIR}/report.sh" <<'STUBS'
+set -euo pipefail
+RESULT=""; AWS_RC=0
+ok()   { printf 'OK %s\n' "$1"; }
+warn() { printf 'WARN %s\n' "$1"; }
+aws()  { printf '%s\n' "$RESULT"; return "$AWS_RC"; }   # stands in for describe-stacks
+STUBS
+for fn in report_security_services warn_security_services_failed; do
+  sed -n "/^${fn}() {/,/^}/p" "$INSTALL_SH" >> "${TMPDIR}/report.sh"
+done
+report() {
+  RC=0
+  OUT=$(bash -c "source '${TMPDIR}/report.sh'; $1
+    report_security_services my-stack us-east-1 my-env
+    echo \"FAILED [\$SECURITY_SERVICES_FAILED]\"" 2>&1) || RC=$?
+}
+NOT_ON="WARN AWS Config recorder was NOT turned on. The reason is in the log group /aws/lambda/my-env-security-enable (region us-east-1)."
+
+report 'RESULT="SecurityHub:OK, GuardDuty:OK, Inspector:OK, AccessAnalyzer:OK, Config:OK"'
+assert_contains "all five on: one OK line names them" "OK Security services on: Security Hub, GuardDuty, Inspector, IAM Access Analyzer, AWS Config recorder" "$OUT"
+assert_not_contains "all five on: no warning" "WARN" "$OUT"
+
+report 'RESULT="SecurityHub:OK, GuardDuty:OK, Inspector:OK, AccessAnalyzer:OK, Config:WARN"'
+assert_contains "Config failed: a warning names it" "$NOT_ON" "$OUT"
+assert_not_contains "Config failed: it is not in the OK line" "IAM Access Analyzer, AWS Config recorder" "$OUT"
+assert_contains "Config failed: the other four are still OK" "OK Security services on: Security Hub, GuardDuty, Inspector, IAM Access Analyzer" "$OUT"
+assert_contains "Config failed: kept for the last screen" "FAILED [AWS Config recorder]" "$OUT"
+assert_eq "Config failed: the install goes on" "0" "$RC"
+
+report 'RESULT="SecurityHub:WARN, GuardDuty:OK, Inspector:WARN, AccessAnalyzer:SKIPPED, Config:SKIPPED"'
+assert_contains "any service that failed is named: Security Hub" "WARN Security Hub was NOT turned on." "$OUT"
+assert_contains "any service that failed is named: Inspector" "WARN Inspector was NOT turned on." "$OUT"
+assert_not_contains "a skipped service is not called on" "IAM Access Analyzer" "$OUT"
+
+report 'RESULT="SecurityHub:SKIPPED, GuardDuty:SKIPPED, Inspector:SKIPPED, AccessAnalyzer:SKIPPED, Config:SKIPPED"'
+assert_eq "all five off: says nothing" "FAILED []" "$OUT"
+report 'RESULT="None"'
+assert_eq "no such output (personal_assistant): says nothing" "FAILED []" "$OUT"
+report 'RESULT=""; AWS_RC=255'
+assert_eq "the stack cannot be read: says nothing, goes on" "FAILED [] 0" "$OUT $RC"
+
+assert_contains "the deploy step reports it" 'report_security_services "$STACK_NAME" "$DEPLOY_REGION" "$ENV_NAME"' "$(sed -n '/^deploy_cfn_stack() {/,/^}/p' "$INSTALL_SH")"
+assert_contains "the last screen repeats the warning" 'warn_security_services_failed "$DEPLOY_REGION" "$ENV_NAME"' "$(sed -n '/^show_complete() {/,/^}/p' "$INSTALL_SH")"
+
+printf '── the stack: the Config step ──\n'
+if LAMBDA_OUT=$(python3 "${REPO_ROOT}/tests/helpers/security_enable_lambda_test.py" "${REPO_ROOT}/deploy/cloudformation/template.yaml" 2>&1); then
+  while IFS= read -r line; do pass "$line"; done <<< "$LAMBDA_OUT"
+else
+  fail_test "the Config step: ${LAMBDA_OUT}"
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

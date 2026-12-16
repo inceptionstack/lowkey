@@ -33,7 +33,7 @@ Personal assistant profile has **no AWS write access at all**, so there's nothin
 
 ## Approximate cost
 
-About **$13 per month** for a small, new account in `us-east-1`. This is a rough estimate, not a quote: the installer shows the same figure before it turns anything on. Prices are the public list prices read on 2026-12-15.
+About **$13 per month** for a small, new account in `us-east-1`. This is a rough estimate, not a quote: the installer shows the same figure before it turns anything on. About $3 of it is AWS Config, which bills for each change it records, so that share grows with how busy the account is. Prices are the public list prices read on 2026-12-15.
 
 | Service | About, per month | Working | Price page |
 |---|---|---|---|
@@ -41,7 +41,7 @@ About **$13 per month** for a small, new account in `us-east-1`. This is a rough
 | GuardDuty | $1.50 | 250,000 CloudTrail management events × $4.00 per million = $1.00, plus 0.5 GB of VPC Flow Logs and DNS logs × $1.00 per GB = $0.50 | [GuardDuty pricing](https://aws.amazon.com/guardduty/pricing/) |
 | Inspector | $5.75 | 1 EC2 instance × $1.2528, plus 5 Lambda functions × $0.90 (standard and code scanning). No container images | [Inspector pricing](https://aws.amazon.com/inspector/pricing/) |
 | Access Analyzer | $0 | An external access analyzer has no charge | [Access Analyzer pricing](https://aws.amazon.com/iam/access-analyzer/pricing/) |
-| Config recorder | $3.00 | 1,000 configuration items × $0.003, continuous recording | [AWS Config pricing](https://aws.amazon.com/config/pricing/) |
+| Config recorder | $3.00 | 1,000 configuration items × $0.003, continuous recording. One item is one recorded change to one resource, and the first recording of each resource that is already in the account counts too | [AWS Config pricing](https://aws.amazon.com/config/pricing/) |
 | **Total** | **about $13** | $13.25 | |
 
 What the estimate assumes:
@@ -63,6 +63,32 @@ These services are **account-wide** (the installer always turns them on in `us-e
 - **CloudFormation directly**: set the five `Enable*` parameters to `false`.
 
 "No" leaves every one of the five untouched. A service that was already on in the account stays on: Lowkey never turns one off.
+
+## What the Config step makes, and what it leaves alone
+
+When the account has no Config recorder in `us-east-1`, the install makes:
+
+- the AWS Config service-linked role `AWSServiceRoleForConfig`, if the account does not have it;
+- the bucket `config-bucket-<account id>-us-east-1` (public access blocked, readable and writable only by AWS Config for this account, TLS only), if it is not there;
+- a recorder named `default` that records all supported resource types, and a delivery channel named `default` to that bucket; then it starts the recorder.
+
+When the account already has a recorder, the install changes nothing: not the recorder, not its delivery channel, not its bucket. A recorder that is there but stopped stays stopped, and the install tells you so. A delivery channel or a bucket policy that is already there is used as it is.
+
+Uninstall and stack delete leave the recorder, the delivery channel, the bucket and the role in place, like the other four services. To stop paying for Config, stop the recorder yourself:
+
+```bash
+aws configservice stop-configuration-recorder --configuration-recorder-name default --region us-east-1
+```
+
+## When a service could not be turned on
+
+The stack does not fail when one of the five cannot be turned on. The installer tells you after the stack is up, and again on its last screen:
+
+```
+⚠ AWS Config recorder was NOT turned on. The reason is in the log group /aws/lambda/<environment>-security-enable (region us-east-1).
+```
+
+The stack output `SecurityServicesResult` holds the same result for each service: `OK` (on), `WARN` (could not be turned on) or `SKIPPED` (you said no). For Config, `OK` means a recorder is recording. The result is from the last time the stack ran the step: a re-run with the same five choices does not run it again.
 
 ## personal_assistant
 
