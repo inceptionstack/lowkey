@@ -33,7 +33,7 @@ Personal assistant profile has **no AWS write access at all**, so there's nothin
 
 ## Approximate cost
 
-About **$13 per month** for a small, new account in `us-east-1`. This is a rough estimate, not a quote: the installer shows the same figure before it turns anything on. About $3 of it is AWS Config, which bills for each change it records, so that share grows with how busy the account is. Prices are the public list prices read on 2026-12-15.
+About **$13 per month** for a small, new account in `us-east-1`. This is a rough estimate, not a quote: the installer shows the same figure before it turns anything on. About $3 of it is AWS Config, which bills for each change it records, so that share grows with how busy the account is, and the first month costs more than the later ones. Prices are the public list prices read on 2026-12-15.
 
 | Service | About, per month | Working | Price page |
 |---|---|---|---|
@@ -49,6 +49,8 @@ What the estimate assumes:
 - One Lowkey instance, the five Lambda functions a `kirocrew` install creates, and little else in the account.
 - Light activity. A busy account pays more: GuardDuty and Config grow with API calls and resource changes, Security Hub with the number of resources, Inspector with every instance, function and image.
 - The services cover the **whole account**, so resources that have nothing to do with Lowkey count too.
+- Config's first month costs more than the later ones. It records every resource that is already in the account once, and one more item each time the result of a Security Hub check on a resource changes. In a test account with about 630 resources, the first 40 minutes recorded 896 items ($2.69).
+- With the recorder on, Security Hub runs its checks through about 380 Config rules that it creates and owns. They stay after the recorder is stopped; only Security Hub removes them, when you turn its standards off.
 - No free trial. An account new to a service pays nothing for the first 30 days of Security Hub and GuardDuty and the first 15 days of Inspector.
 - The Config rules that Security Hub creates are billed as Security Hub checks, not as Config rule evaluations.
 

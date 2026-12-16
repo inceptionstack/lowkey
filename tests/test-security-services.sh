@@ -158,7 +158,7 @@ assert_contains "the stack skips a service that is set to false" "results.append
 
 printf '── the cost wording counts Config honestly ──\n'
 CONFIG_COST=$(sed -n 's/^SECURITY_CONFIG_MONTHLY_USD=\([0-9]*\).*/\1/p' "$INSTALL_SH")
-CONFIG_LINE="AWS Config bills for each change it records (about \$${CONFIG_COST} of the \$${COST}), so a busy account pays more."
+CONFIG_LINE="AWS Config bills for each change it records (about \$${CONFIG_COST} of the \$${COST}), so a busy account pays more, and so does the first month."
 run "" 'choose_security_services simple'
 assert_contains "wizard: Config grows with activity" "$CONFIG_LINE" "$OUT"
 run "AUTO_YES=true" 'choose_security_services simple'

@@ -3276,7 +3276,7 @@ choose_security_services() {
   echo "    ${SECURITY_SERVICES_LIST}"
   echo "    They are account-wide (region us-east-1), cost about \$${SECURITY_SERVICES_MONTHLY_USD} per month for a small"
   echo "    account, and stay on after uninstall. A service that is already on is not changed."
-  echo "    AWS Config bills for each change it records (about \$${SECURITY_CONFIG_MONTHLY_USD} of the \$${SECURITY_SERVICES_MONTHLY_USD}), so a busy account pays more."
+  echo "    AWS Config bills for each change it records (about \$${SECURITY_CONFIG_MONTHLY_USD} of the \$${SECURITY_SERVICES_MONTHLY_USD}), so a busy account pays more, and so does the first month."
 
   if [[ "$SECURITY_SERVICES" == "off" ]]; then
     set_security_services false
