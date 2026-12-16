@@ -711,6 +711,155 @@ else
   fail_test "CFN template: instance secret IAM: ${kiro_secret_out}"
 fi
 
+# Render every IAM policy in the template for each profile and each secret
+# case, the way CloudFormation does. No policy may hold a bare "secret:*", and
+# the instance role may read only the secrets that are set.
+rendered_secret_out=$(python3 - "$CFN_TEMPLATE" <<'PY' 2>&1
+import sys
+try:
+    import yaml
+except ImportError:
+    print("SKIP: pyyaml not installed")
+    sys.exit(2)
+
+yaml.add_multi_constructor("!", lambda l, suffix, n: {("Ref" if suffix in ("Ref", "Condition") else "Fn::" + suffix): (
+    l.construct_scalar(n) if isinstance(n, yaml.ScalarNode) else
+    l.construct_sequence(n, deep=True) if isinstance(n, yaml.SequenceNode) else
+    l.construct_mapping(n, deep=True))} if suffix != "Condition" else {"Condition": l.construct_scalar(n)},
+    Loader=yaml.SafeLoader)
+t = yaml.safe_load(open(sys.argv[1]))
+import re
+NOVALUE = object()
+PSEUDO = {"AWS::Region": "us-east-1", "AWS::AccountId": "123456789012", "AWS::Partition": "aws",
+          "AWS::StackName": "env-stack", "AWS::StackId": "arn:aws:cloudformation:us-east-1:123456789012:stack/env-stack/id",
+          "AWS::URLSuffix": "amazonaws.com"}
+
+def render(params):
+    vals = {k: str(v.get("Default", "")) for k, v in t["Parameters"].items()}
+    vals.update(params)
+    vals.update(PSEUDO)
+    conds = {}
+    def cond(name):
+        if name not in conds:
+            conds[name] = ev(t["Conditions"][name])
+        return conds[name]
+    def ev(x):
+        if isinstance(x, list):
+            return [v for v in (ev(i) for i in x) if v is not NOVALUE]
+        if not isinstance(x, dict):
+            return x
+        if len(x) == 1:
+            (k, v), = x.items()
+            if k == "Ref":
+                return NOVALUE if v == "AWS::NoValue" else vals.get(v, "<%s>" % v)
+            if k == "Condition" and isinstance(v, str):
+                return cond(v)
+            if k == "Fn::If":
+                return ev(v[1] if cond(v[0]) else v[2])
+            if k == "Fn::Equals":
+                return str(ev(v[0])) == str(ev(v[1]))
+            if k == "Fn::Not":
+                return not ev(v[0])
+            if k == "Fn::And":
+                return all(ev(i) for i in v)
+            if k == "Fn::Or":
+                return any(ev(i) for i in v)
+            if k == "Fn::Split":
+                return str(ev(v[1])).split(v[0])
+            if k == "Fn::Select":
+                return ev(v[1])[int(v[0])]
+            if k == "Fn::Join":
+                return v[0].join(str(i) for i in ev(v[1]))
+            if k == "Fn::Sub":
+                s, extra = (v, {}) if isinstance(v, str) else (v[0], v[1])
+                return re.sub(r"\$\{([^!}][^}]*)\}",
+                              lambda m: str(ev(extra[m.group(1)])) if m.group(1) in extra
+                              else vals.get(m.group(1), "<%s>" % m.group(1)), s)
+            if k.startswith("Fn::"):
+                return "<%s>" % k
+        return {k: v for k, v in ((k, ev(v)) for k, v in x.items()) if v is not NOVALUE}
+    docs = []
+    for name, res in t["Resources"].items():
+        if "Condition" in res and not cond(res["Condition"]):
+            continue
+        props = res.get("Properties", {})
+        if res["Type"] == "AWS::IAM::Role":
+            for p in ev(props.get("Policies", [])):
+                docs.append(("%s/%s" % (name, p["PolicyName"]), p["PolicyDocument"]))
+        elif res["Type"] in ("AWS::IAM::Policy", "AWS::IAM::ManagedPolicy"):
+            docs.append((name, ev(props["PolicyDocument"])))
+    return docs
+
+def aslist(v):
+    return v if isinstance(v, list) else [v]
+
+def strings(x):
+    if isinstance(x, dict):
+        for v in x.values():
+            yield from strings(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from strings(v)
+    elif isinstance(x, str):
+        yield x
+
+ARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:"
+TG, KIRO, RH = "/lowkey/env/kirocrew-telegram-bot-token", "/lowkey/env/kiro-api-key", "/lowkey/env/telegram-bot-token"
+# (case name, parameters, the only secret ARNs the instance role may read)
+cases = [
+    ("no secret", {}, []),
+    ("Telegram name", {"KirocrewTgBotTokenSecret": TG}, [ARN + TG + "-??????"]),
+    ("Telegram ARN", {"KirocrewTgBotTokenSecret": ARN + TG + "-AbCdEf"}, [ARN + TG + "-AbCdEf"]),
+    ("Kiro key name", {"KiroFromSecret": KIRO}, [ARN + KIRO + "-??????"]),
+    ("Kiro key and Telegram", {"KiroFromSecret": KIRO, "KirocrewTgBotTokenSecret": TG},
+     [ARN + KIRO + "-??????", ARN + TG + "-??????"]),
+    ("roundhouse Telegram name", {"PackName": "roundhouse", "TelegramBotTokenSecret": RH}, [ARN + RH + "-??????"]),
+]
+errors = []
+for profile in ("builder", "account_assistant", "personal_assistant"):
+    for case, params, want in cases:
+        where = "%s, %s" % (profile, case)
+        docs = render(dict({"ProfileName": profile, "PackName": "kirocrew", "EnvironmentName": "env"}, **params))
+        got, deny = [], None
+        for name, doc in docs:
+            stmts = aslist(doc.get("Statement", []))
+            if not stmts:
+                errors.append("%s: %s has no statement" % (where, name))
+            for s in strings(doc):
+                if s.endswith(":secret:*") or s.endswith(":secret:"):
+                    errors.append("%s: %s has %s" % (where, name, s))
+            for st in stmts:
+                if "NotResource" in st and not aslist(st["NotResource"]):
+                    errors.append("%s: %s has an empty NotResource" % (where, name))
+                reads = any(a in ("*", "secretsmanager:*", "secretsmanager:GetSecretValue") for a in aslist(st.get("Action", [])))
+                if name.startswith("InstanceRole/") and st["Effect"] == "Allow" and reads:
+                    got += aslist(st["Resource"])
+                if st.get("Sid") == "DenySecretValues":
+                    deny = st
+        if sorted(got) != sorted(want):
+            errors.append("%s: instance role may read %r, want %r" % (where, sorted(got), sorted(want)))
+        if profile == "account_assistant":
+            if deny is None:
+                errors.append("%s: no DenySecretValues" % where)
+            elif want and sorted(aslist(deny.get("NotResource", []))) != sorted(want):
+                errors.append("%s: deny exempts %r, want %r" % (where, deny.get("NotResource"), want))
+            elif not want and deny.get("Resource") != "*":
+                errors.append("%s: deny is not on Resource '*'" % where)
+        elif deny is not None:
+            errors.append("%s: DenySecretValues on a profile that is not account_assistant" % where)
+print("; ".join(errors))
+sys.exit(1 if errors else 0)
+PY
+)
+rendered_secret_rc=$?
+if [[ $rendered_secret_rc -eq 0 ]]; then
+  pass "CFN template: no rendered policy has secret:* (3 profiles, 6 secret cases)"
+elif [[ $rendered_secret_rc -eq 2 ]]; then
+  printf "  - %s\n" "CFN template: rendered secret IAM check skipped (${rendered_secret_out})"
+else
+  fail_test "CFN template: rendered secret IAM: ${rendered_secret_out}"
+fi
+
 # A pack re-run can switch a KiroCrew box to Codex on Bedrock, so the role
 # must carry the one action a Codex chat needs whatever harness the stack
 # started with: non-builder profiles, that action only, account projects only.
