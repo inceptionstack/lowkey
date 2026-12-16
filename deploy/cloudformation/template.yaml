@@ -1062,6 +1062,9 @@ Resources:
 
   # Bootstrap operations for non-builder profiles (SSM status + cfn-signal)
   # Builder has AdministratorAccess which already includes these permissions.
+  # The grant stays on the role after bootstrap, so it names only what code on
+  # the box writes: the status parameters in the stack's region, and the
+  # signal for this stack. Nothing on the box deletes a parameter.
   BootstrapOperationsPolicy:
     Type: AWS::IAM::Policy
     Condition: IsNotBuilder
@@ -1072,15 +1075,18 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
-          - Sid: BootstrapOperations
+          - Sid: BootstrapStatusParameters
             Effect: Allow
-            Action:
-              - ssm:PutParameter
-              - ssm:DeleteParameter
-              - cloudformation:SignalResource
+            Action: ssm:PutParameter
             Resource:
-              - !Sub 'arn:aws:ssm:*:${AWS::AccountId}:parameter/loki/*'
-              - !Sub 'arn:aws:cloudformation:*:${AWS::AccountId}:stack/*'
+              - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/loki/setup-status'
+              - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/loki/setup-step'
+              - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/loki/setup-log'
+              - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/loki/daily-driver'
+          - Sid: BootstrapSignal
+            Effect: Allow
+            Action: cloudformation:SignalResource
+            Resource: !Ref AWS::StackId
 
   # KiroCrew with the Codex harness on Bedrock (non-builder profiles only).
   # Least privilege: inference only, in this account's Mantle projects in the
