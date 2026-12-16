@@ -102,6 +102,7 @@ assert_not_contains "saved file: no raw bucket delete output" "remove_bucket" "$
 assert_not_contains "saved file: no raw CLI error" "does not exist" "$output"
 assert_contains "saved file: data volume warning is true" "data volume is NOT deleted" "$output"
 assert_contains "saved file: security services warning is true" "are NOT disabled" "$output"
+assert_contains "saved file: the end note names what is left" "Left in place" "$output"
 assert_not_contains "saved file: old volume warning is gone" "EBS volumes will be DELETED" "$output"
 assert_not_contains "saved file: old security warning is gone" "may be disabled" "$output"
 

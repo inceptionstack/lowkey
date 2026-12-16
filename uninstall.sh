@@ -851,6 +851,12 @@ show_done() {
   echo "  were NOT disabled. Disable them manually if no longer needed:"
   echo "    AWS Console → each service → Settings → Disable"
   echo ""
+  echo -e "  ${BOLD}Left in place${NC} (this script does not remove them):"
+  echo "    - the data volume, if the deployment had one (EC2 → Volumes)"
+  echo "    - with WebUI sign-in: the <name>-edge-stack stack in us-east-1, its"
+  echo "      <name>-edge-<account> bucket and the /lowkey/<name>/ secrets"
+  echo "    - Lambda log groups in CloudWatch Logs"
+  echo ""
 }
 
 # ============================================================================
