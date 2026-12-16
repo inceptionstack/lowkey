@@ -4109,7 +4109,10 @@ show_complete() {
     next_block+="Dashboard:\n"
     if [[ -n "$dash_base" && -n "$dash_token" ]]; then
       next_block+="  ${dash_base}/?token=${dash_token}\n\n"
-      next_block+="  ${DIM}(Token valid 24h. Regenerate on the instance with: kirocrew token --ttl 24h)${NC}\n\n"
+      # The link itself can be used for 5 minutes (Kiro Crew's fixed sign-in
+      # window); --ttl sets how long the sign-in then lasts, 20 hours at most.
+      next_block+="  ${DIM}(Open this link within 5 minutes. It signs you in for up to 20 hours.${NC}\n"
+      next_block+="  ${DIM} For a new link, run on the instance: kirocrew token)${NC}\n\n"
     elif [[ -n "$dash_base" ]]; then
       next_block+="  ${dash_base}\n\n"
       next_block+="Generate login token (run on instance):\n"

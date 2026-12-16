@@ -1137,7 +1137,7 @@ NOTICE
   if [[ -n "${KIROCREW_DASH_TOKEN}" ]]; then
     cat <<NOTICE
   Login:     ${KIROCREW_URL}/?token=${KIROCREW_DASH_TOKEN}
-             (valid for 24 hours)
+             (open within 5 minutes; for a new link run: kirocrew token)
 NOTICE
   fi
 

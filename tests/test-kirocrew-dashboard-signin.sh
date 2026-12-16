@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
-# tests/test-kirocrew-alb-one-node.sh — the kirocrew gateway must see one load
-# balancer node. The gateway pins a dashboard sign-in to its caller's address;
-# two forwarding nodes make it refuse signed-in calls with 403 "IP mismatch".
+# tests/test-kirocrew-dashboard-signin.sh — two things that broke the kirocrew
+# dashboard sign-in:
+#   1. The gateway must see one load balancer node. It pins a sign-in to its
+#      caller's address; two forwarding nodes make it refuse signed-in calls
+#      with 403 "IP mismatch".
+#   2. A sign-in link can be used for 5 minutes only. The installer must not
+#      say it is valid for 24 hours.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEMPLATE="${REPO_ROOT}/deploy/cloudformation/template.yaml"
+INSTALL_SH="${REPO_ROOT}/install.sh"
+PACK_INSTALL_SH="${REPO_ROOT}/packs/kirocrew/install.sh"
 
 PASS=0
 FAIL=0
@@ -48,6 +54,22 @@ if [[ "$tg" == *"stickiness.enabled"* ]]; then
 else
   pass "target group sets no stickiness attribute"
 fi
+
+printf '── sign-in link text ──\n'
+
+installer_text="$(cat "$INSTALL_SH")"
+pack_text="$(cat "$PACK_INSTALL_SH")"
+assert_contains "installer says to open the link within 5 minutes" \
+  "Open this link within 5 minutes" "$installer_text"
+assert_contains "pack says to open the link within 5 minutes" \
+  "open within 5 minutes" "$pack_text"
+for stale in "Token valid 24h" "valid for 24 hours"; do
+  if [[ "$installer_text" == *"$stale"* || "$pack_text" == *"$stale"* ]]; then
+    fail_test "no text claims the link is valid for 24 hours (found: $stale)"
+  else
+    pass "no text claims the link is valid for 24 hours ($stale)"
+  fi
+done
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
