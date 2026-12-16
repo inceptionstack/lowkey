@@ -1,10 +1,10 @@
 ---
 title: "Account assistant profile"
-description: "ReadOnlyAccess plus targeted writes — for agents that explain, audit, and lightly tag."
+description: "ReadOnlyAccess plus Bedrock inference — for agents that explain and audit."
 ---
 
 <Info>
-Account assistant gives the agent `ReadOnlyAccess` (managed policy) plus a small allow-list of writes for tagging and minor housekeeping. Use it when you want an agent that *understands* your account but shouldn't be creating/deleting infra.
+Account assistant gives the agent `ReadOnlyAccess` (managed policy) plus Bedrock inference. It gets no tag or log writes. Use it when you want an agent that *understands* your account but shouldn't be creating/deleting infra.
 </Info>
 
 ## What it is
@@ -13,8 +13,6 @@ A middle ground between full builder and zero-AWS personal assistant. The agent 
 
 - Describe, list, and get any AWS resource
 - Read CloudWatch metrics, logs, Cost Explorer
-- Tag resources (housekeeping)
-- Write to its own CloudWatch Logs group
 
 It **cannot**:
 
@@ -26,10 +24,10 @@ It **cannot**:
 
 | Setting | Value |
 |---|---|
-| IAM policy | `arn:aws:iam::aws:policy/ReadOnlyAccess` + targeted tag/log writes |
+| IAM policy | `arn:aws:iam::aws:policy/ReadOnlyAccess` + Bedrock inference |
 | Instance type | `t4g.medium` (2 vCPU, 4 GiB, arm64) |
 | Root volume | 40 GB |
-| Data volume | 80 GB (OpenClaw) / 0 GB (stateless packs) |
+| Data volume | 80 GB (every pack: the installer keeps the template default) |
 | Security Hub | ✅ enabled |
 | GuardDuty | ✅ enabled |
 | Inspector | ✅ enabled |

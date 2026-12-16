@@ -3079,8 +3079,8 @@ configure_webui_auth() {
 
   if [[ "${AUTO_YES:-false}" == true && -z "$user_email" ]]; then
     # TODO(unattended): --webui-email plumbing for fully unattended installs.
-    warn "Non-interactive mode without --webui-email; skipping WebUI auth."
-    warn "Use SSM port-forward or VPN-only access."
+    warn "Non-interactive mode without --webui-email: no Cognito sign-in for the dashboard."
+    warn "The dashboard is reachable at its CloudFront address, guarded by the token link only. Pass --webui-email to add Cognito."
     return 0
   fi
 

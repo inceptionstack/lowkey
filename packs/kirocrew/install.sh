@@ -1146,7 +1146,8 @@ NOTICE
   Commands:
     kirocrew doctor              → Verify setup
     kirocrew setup               → Reconfigure
-    kirocrew token --ttl 2h      → Generate new login token\n    systemctl status kirocrew-gateway  → Service status
+    kirocrew token --ttl 2h      → Generate new login token
+    systemctl status kirocrew-gateway  → Service status
     journalctl -u kirocrew-gateway -f  → Logs
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
