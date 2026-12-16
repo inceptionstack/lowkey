@@ -570,9 +570,10 @@ else
   fail_test "CFN template: loki:profile instance tag missing"
 fi
 
-# The instance role must read the Kiro API key secret (KiroFromSecret) for
-# all profiles, on that one secret only, and with no grant when it is empty.
-# account_assistant must exempt the same ARN from DenySecretValues.
+# The instance role must read the Kiro API key secret (KiroFromSecret) and the
+# Telegram secrets (KirocrewTgBotTokenSecret, TelegramBotTokenSecret) for all profiles, each on
+# that one secret only, and with no grant when the parameter is empty.
+# account_assistant must exempt the same ARNs from DenySecretValues.
 kiro_secret_out=$(python3 - "$CFN_TEMPLATE" <<'PY' 2>&1
 import sys
 try:
@@ -609,42 +610,93 @@ expected_arn = Tag("If", [
     Tag("Sub", "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}-??????"),
 ])
 
-if "HasKiroFromSecret" not in t["Conditions"] or "KiroFromSecretIsArn" not in t["Conditions"]:
-    errors.append("missing HasKiroFromSecret or KiroFromSecretIsArn condition")
+tg_arn = Tag("If", [
+    "KirocrewTgBotTokenSecretIsArn",
+    Tag("Ref", "KirocrewTgBotTokenSecret"),
+    Tag("Sub", "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}-??????"),
+])
+rh_arn = Tag("If", [
+    "TelegramBotTokenSecretIsArn",
+    Tag("Ref", "TelegramBotTokenSecret"),
+    Tag("Sub", "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${TelegramBotTokenSecret}-??????"),
+])
+actions = ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"]
 
-# Allow statement: inline on InstanceRole (exists at role creation).
-found = None
-for pol in t["Resources"]["InstanceRole"]["Properties"]["Policies"]:
-    for st in pol["PolicyDocument"]["Statement"]:
-        if isinstance(st, Tag) and st.tag == "If" and isinstance(st.value[1], dict) \
-                and st.value[1].get("Sid") == "ReadKiroApiKey":
-            found = (pol, st)
-if not found:
-    errors.append("ReadKiroApiKey is not an inline statement on InstanceRole")
+for c in ("HasKiroFromSecret", "KiroFromSecretIsArn", "HasKirocrewTgBotTokenSecret",
+          "KirocrewTgBotTokenSecretIsArn", "HasTelegramBotTokenSecret",
+          "TelegramBotTokenSecretIsArn", "HasInstanceSecret"):
+    if c not in t["Conditions"]:
+        errors.append("missing condition %s" % c)
+if t["Conditions"].get("HasInstanceSecret") != Tag("Or", [
+        Tag("Condition", "HasKiroFromSecret"), Tag("Condition", "HasKirocrewTgBotTokenSecret"),
+        Tag("Condition", "HasTelegramBotTokenSecret")]):
+    errors.append("HasInstanceSecret is not the OR of the three secret conditions")
+
+# The secrets policy: inline on InstanceRole (exists at role creation), and
+# only when bootstrap reads a secret, so that it never has zero statements.
+policies = t["Resources"]["InstanceRole"]["Properties"]["Policies"]
+pol = None
+for p in policies:
+    if isinstance(p, Tag) and p.tag == "If" and p.value[0] == "HasInstanceSecret" \
+            and p.value[2] == no_value and isinstance(p.value[1], dict):
+        pol = p.value[1]
+if pol is None:
+    errors.append("secrets policy is not inline on InstanceRole with guard HasInstanceSecret")
+    stmts = []
 else:
-    pol, st = found
-    cond, body, other = st.value
-    if cond != "HasKiroFromSecret" or other != no_value:
-        errors.append("ReadKiroApiKey is not guarded by HasKiroFromSecret / AWS::NoValue")
-    if sorted(body["Action"]) != ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"]:
-        errors.append("ReadKiroApiKey actions: %r" % body["Action"])
-    if body["Resource"] != expected_arn:
-        errors.append("ReadKiroApiKey resource is not the KiroFromSecret ARN only")
-    # The policy must keep a statement that is not conditional, so that an
-    # empty KiroFromSecret does not give a policy with no statements.
-    if not any(isinstance(s, dict) for s in pol["PolicyDocument"]["Statement"]):
-        errors.append("policy with ReadKiroApiKey can become empty")
+    stmts = pol["PolicyDocument"]["Statement"]
+if not any(isinstance(p, dict) for p in policies):
+    errors.append("InstanceRole Policies can become empty")
 
+def guarded(sid, cond, resource):
+    for st in stmts:
+        if isinstance(st, Tag) and st.tag == "If" and isinstance(st.value[1], dict) \
+                and st.value[1].get("Sid") == sid:
+            c, body, other = st.value
+            if c != cond or other != no_value:
+                errors.append("%s is not guarded by %s / AWS::NoValue" % (sid, cond))
+            if sorted(body["Action"]) != actions:
+                errors.append("%s actions: %r" % (sid, body["Action"]))
+            if body["Resource"] != resource:
+                errors.append("%s resource is not the one secret ARN" % sid)
+            return
+    errors.append("%s is not a guarded statement in the secrets policy" % sid)
+
+guarded("ReadKiroApiKey", "HasKiroFromSecret", expected_arn)
+guarded("ReadKirocrewTelegramBotToken", "HasKirocrewTgBotTokenSecret", tg_arn)
+guarded("ReadRoundhouseTelegramBotToken", "HasTelegramBotTokenSecret", rh_arn)
+# Each statement in the secrets policy must have a guard. A statement with no
+# guard and an empty parameter gives "secret:*" (all secrets in the account).
+if any(isinstance(s, dict) for s in stmts):
+    errors.append("secrets policy has a statement with no guard")
+
+text = open(sys.argv[1]).read()
 # No wildcard on the /lowkey/<env>/ prefix anywhere in the template.
-if "/lowkey/${EnvironmentName}/*" in open(sys.argv[1]).read():
+if "/lowkey/${EnvironmentName}/*" in text:
     errors.append("template grants /lowkey/${EnvironmentName}/*")
+# No secret ARN that ends in "${Param}*": with an empty Param it is "secret:*".
+if "TokenSecret}*" in text or "FromSecret}*" in text:
+    errors.append("a secret ARN ends in ${...}* (secret:* when the parameter is empty)")
 
 deny = [s for s in t["Resources"]["AccountAssistantDenyPolicy"]["Properties"]["PolicyDocument"]["Statement"]
-        if s.get("Sid") == "DenySecretValues"][0]
-if Tag("If", ["HasKiroFromSecret", expected_arn, no_value]) not in deny["NotResource"]:
-    errors.append("DenySecretValues NotResource does not exempt the KiroFromSecret ARN")
-if not any(isinstance(r, Tag) and r.tag == "Sub" for r in deny["NotResource"]):
-    errors.append("DenySecretValues NotResource can become empty")
+        if isinstance(s, Tag) and s.tag == "If" and s.value[1].get("Sid") == "DenySecretValues"]
+if not deny:
+    errors.append("DenySecretValues is not a statement with guard HasInstanceSecret")
+else:
+    cond, with_secret, no_secret = deny[0].value
+    if cond != "HasInstanceSecret":
+        errors.append("DenySecretValues guard is %r" % cond)
+    nr = with_secret.get("NotResource", [])
+    if Tag("If", ["HasKiroFromSecret", expected_arn, no_value]) not in nr:
+        errors.append("DenySecretValues NotResource does not exempt the KiroFromSecret ARN")
+    if Tag("If", ["HasKirocrewTgBotTokenSecret", tg_arn, no_value]) not in nr:
+        errors.append("DenySecretValues NotResource does not exempt the Telegram secret ARN")
+    if Tag("If", ["HasTelegramBotTokenSecret", rh_arn, no_value]) not in nr:
+        errors.append("DenySecretValues NotResource does not exempt the roundhouse Telegram secret ARN")
+    if any(not (isinstance(r, Tag) and r.tag == "If") for r in nr):
+        errors.append("DenySecretValues NotResource has an entry with no guard")
+    if no_secret.get("Resource") != "*" or "NotResource" in no_secret:
+        errors.append("DenySecretValues does not deny Resource '*' when no secret is set")
 
 print("; ".join(errors))
 sys.exit(1 if errors else 0)
@@ -652,11 +704,202 @@ PY
 )
 kiro_secret_rc=$?
 if [[ $kiro_secret_rc -eq 0 ]]; then
-  pass "CFN template: InstanceRole reads the KiroFromSecret secret only (all profiles, no grant when empty)"
+  pass "CFN template: InstanceRole reads only the KiroFromSecret and Telegram secrets (all profiles, no grant when empty)"
 elif [[ $kiro_secret_rc -eq 2 ]]; then
-  printf "  - %s\n" "CFN template: KiroFromSecret IAM check skipped (${kiro_secret_out})"
+  printf "  - %s\n" "CFN template: instance secret IAM check skipped (${kiro_secret_out})"
 else
-  fail_test "CFN template: KiroFromSecret IAM: ${kiro_secret_out}"
+  fail_test "CFN template: instance secret IAM: ${kiro_secret_out}"
+fi
+
+# Render every IAM policy in the template for each profile and each secret
+# case, the way CloudFormation does. No policy may hold a bare "secret:*", and
+# the instance role may read only the secrets that are set.
+rendered_secret_out=$(python3 - "$CFN_TEMPLATE" <<'PY' 2>&1
+import sys
+try:
+    import yaml
+except ImportError:
+    print("SKIP: pyyaml not installed")
+    sys.exit(2)
+
+yaml.add_multi_constructor("!", lambda l, suffix, n: {("Ref" if suffix in ("Ref", "Condition") else "Fn::" + suffix): (
+    l.construct_scalar(n) if isinstance(n, yaml.ScalarNode) else
+    l.construct_sequence(n, deep=True) if isinstance(n, yaml.SequenceNode) else
+    l.construct_mapping(n, deep=True))} if suffix != "Condition" else {"Condition": l.construct_scalar(n)},
+    Loader=yaml.SafeLoader)
+t = yaml.safe_load(open(sys.argv[1]))
+import re
+NOVALUE = object()
+PSEUDO = {"AWS::Region": "us-east-1", "AWS::AccountId": "123456789012", "AWS::Partition": "aws",
+          "AWS::StackName": "env-stack", "AWS::StackId": "arn:aws:cloudformation:us-east-1:123456789012:stack/env-stack/id",
+          "AWS::URLSuffix": "amazonaws.com"}
+
+def render(params):
+    vals = {k: str(v.get("Default", "")) for k, v in t["Parameters"].items()}
+    vals.update(params)
+    vals.update(PSEUDO)
+    conds = {}
+    def cond(name):
+        if name not in conds:
+            conds[name] = ev(t["Conditions"][name])
+        return conds[name]
+    def ev(x):
+        if isinstance(x, list):
+            return [v for v in (ev(i) for i in x) if v is not NOVALUE]
+        if not isinstance(x, dict):
+            return x
+        if len(x) == 1:
+            (k, v), = x.items()
+            if k == "Ref":
+                return NOVALUE if v == "AWS::NoValue" else vals.get(v, "<%s>" % v)
+            if k == "Condition" and isinstance(v, str):
+                return cond(v)
+            if k == "Fn::If":
+                return ev(v[1] if cond(v[0]) else v[2])
+            if k == "Fn::Equals":
+                return str(ev(v[0])) == str(ev(v[1]))
+            if k == "Fn::Not":
+                return not ev(v[0])
+            if k == "Fn::And":
+                return all(ev(i) for i in v)
+            if k == "Fn::Or":
+                return any(ev(i) for i in v)
+            if k == "Fn::Split":
+                return str(ev(v[1])).split(v[0])
+            if k == "Fn::Select":
+                return ev(v[1])[int(v[0])]
+            if k == "Fn::Join":
+                return v[0].join(str(i) for i in ev(v[1]))
+            if k == "Fn::Sub":
+                s, extra = (v, {}) if isinstance(v, str) else (v[0], v[1])
+                return re.sub(r"\$\{([^!}][^}]*)\}",
+                              lambda m: str(ev(extra[m.group(1)])) if m.group(1) in extra
+                              else vals.get(m.group(1), "<%s>" % m.group(1)), s)
+            if k.startswith("Fn::"):
+                return "<%s>" % k
+        return {k: v for k, v in ((k, ev(v)) for k, v in x.items()) if v is not NOVALUE}
+    docs = []
+    for name, res in t["Resources"].items():
+        if "Condition" in res and not cond(res["Condition"]):
+            continue
+        props = res.get("Properties", {})
+        if res["Type"] == "AWS::IAM::Role":
+            for p in ev(props.get("Policies", [])):
+                docs.append(("%s/%s" % (name, p["PolicyName"]), p["PolicyDocument"]))
+        elif res["Type"] in ("AWS::IAM::Policy", "AWS::IAM::ManagedPolicy"):
+            docs.append((name, ev(props["PolicyDocument"])))
+    return docs
+
+def aslist(v):
+    return v if isinstance(v, list) else [v]
+
+def strings(x):
+    if isinstance(x, dict):
+        for v in x.values():
+            yield from strings(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from strings(v)
+    elif isinstance(x, str):
+        yield x
+
+ARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:"
+TG, KIRO, RH = "/lowkey/env/kirocrew-telegram-bot-token", "/lowkey/env/kiro-api-key", "/lowkey/env/telegram-bot-token"
+# (case name, parameters, the only secret ARNs the instance role may read)
+cases = [
+    ("no secret", {}, []),
+    ("Telegram name", {"KirocrewTgBotTokenSecret": TG}, [ARN + TG + "-??????"]),
+    ("Telegram ARN", {"KirocrewTgBotTokenSecret": ARN + TG + "-AbCdEf"}, [ARN + TG + "-AbCdEf"]),
+    ("Kiro key name", {"KiroFromSecret": KIRO}, [ARN + KIRO + "-??????"]),
+    ("Kiro key and Telegram", {"KiroFromSecret": KIRO, "KirocrewTgBotTokenSecret": TG},
+     [ARN + KIRO + "-??????", ARN + TG + "-??????"]),
+    ("roundhouse Telegram name", {"PackName": "roundhouse", "TelegramBotTokenSecret": RH}, [ARN + RH + "-??????"]),
+]
+errors = []
+for profile in ("builder", "account_assistant", "personal_assistant"):
+    for case, params, want in cases:
+        where = "%s, %s" % (profile, case)
+        docs = render(dict({"ProfileName": profile, "PackName": "kirocrew", "EnvironmentName": "env"}, **params))
+        got, deny = [], None
+        for name, doc in docs:
+            stmts = aslist(doc.get("Statement", []))
+            if not stmts:
+                errors.append("%s: %s has no statement" % (where, name))
+            for s in strings(doc):
+                if s.endswith(":secret:*") or s.endswith(":secret:"):
+                    errors.append("%s: %s has %s" % (where, name, s))
+            for st in stmts:
+                if "NotResource" in st and not aslist(st["NotResource"]):
+                    errors.append("%s: %s has an empty NotResource" % (where, name))
+                reads = any(a in ("*", "secretsmanager:*", "secretsmanager:GetSecretValue") for a in aslist(st.get("Action", [])))
+                if name.startswith("InstanceRole/") and st["Effect"] == "Allow" and reads:
+                    got += aslist(st["Resource"])
+                if st.get("Sid") == "DenySecretValues":
+                    deny = st
+        if sorted(got) != sorted(want):
+            errors.append("%s: instance role may read %r, want %r" % (where, sorted(got), sorted(want)))
+        if profile == "account_assistant":
+            if deny is None:
+                errors.append("%s: no DenySecretValues" % where)
+            elif want and sorted(aslist(deny.get("NotResource", []))) != sorted(want):
+                errors.append("%s: deny exempts %r, want %r" % (where, deny.get("NotResource"), want))
+            elif not want and deny.get("Resource") != "*":
+                errors.append("%s: deny is not on Resource '*'" % where)
+        elif deny is not None:
+            errors.append("%s: DenySecretValues on a profile that is not account_assistant" % where)
+print("; ".join(errors))
+sys.exit(1 if errors else 0)
+PY
+)
+rendered_secret_rc=$?
+if [[ $rendered_secret_rc -eq 0 ]]; then
+  pass "CFN template: no rendered policy has secret:* (3 profiles, 6 secret cases)"
+elif [[ $rendered_secret_rc -eq 2 ]]; then
+  printf "  - %s\n" "CFN template: rendered secret IAM check skipped (${rendered_secret_out})"
+else
+  fail_test "CFN template: rendered secret IAM: ${rendered_secret_out}"
+fi
+
+# A pack re-run can switch a KiroCrew box to Codex on Bedrock, so the role
+# must carry the one action a Codex chat needs whatever harness the stack
+# started with: non-builder profiles, that action only, account projects only.
+codex_switch_out=$(python3 - "$CFN_TEMPLATE" <<'PY' 2>&1
+import sys
+try:
+    import yaml
+except ImportError:
+    print("SKIP: pyyaml not installed")
+    sys.exit(2)
+yaml.add_multi_constructor("!", lambda l, suffix, n: {suffix: (
+    l.construct_scalar(n) if isinstance(n, yaml.ScalarNode) else
+    l.construct_sequence(n, deep=True) if isinstance(n, yaml.SequenceNode) else
+    l.construct_mapping(n, deep=True))}, Loader=yaml.SafeLoader)
+t = yaml.safe_load(open(sys.argv[1]))
+errors = []
+pol = t["Resources"].get("KiroCrewCodexSwitchPolicy", {})
+if pol.get("Condition") != "KiroCrewNotBuilder":
+    errors.append("KiroCrewCodexSwitchPolicy is missing or not under KiroCrewNotBuilder")
+elif t["Conditions"].get("KiroCrewNotBuilder") != {"And": [{"Condition": "IsKiroCrew"}, {"Condition": "IsNotBuilder"}]}:
+    errors.append("KiroCrewNotBuilder must be IsKiroCrew and IsNotBuilder only (no harness in it)")
+else:
+    props = pol["Properties"]
+    want = [{"Sid": "BedrockMantleInference", "Effect": "Allow", "Action": "bedrock-mantle:CreateInference",
+             "Resource": {"Sub": "arn:aws:bedrock-mantle:${BedrockRegion}:${AWS::AccountId}:project/*"}}]
+    if props["PolicyDocument"]["Statement"] != want:
+        errors.append("KiroCrewCodexSwitchPolicy must allow bedrock-mantle:CreateInference on this account's projects only")
+    if props["Roles"] != [{"Ref": "InstanceRole"}]:
+        errors.append("KiroCrewCodexSwitchPolicy is not on InstanceRole only")
+print("; ".join(errors))
+sys.exit(1 if errors else 0)
+PY
+)
+codex_switch_rc=$?
+if [[ $codex_switch_rc -eq 0 ]]; then
+  pass "CFN template: KiroCrew non-builder role can run Codex on Bedrock after a harness switch (one action, account projects)"
+elif [[ $codex_switch_rc -eq 2 ]]; then
+  printf "  - %s\n" "CFN template: Codex switch IAM check skipped (${codex_switch_out})"
+else
+  fail_test "CFN template: Codex switch IAM: ${codex_switch_out}"
 fi
 
 # ── bash -n syntax checks on all modified shell scripts ───────────────────────

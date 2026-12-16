@@ -218,7 +218,7 @@ d = yaml.safe_load(open('${MANIFEST}'))
 print(next(p['default'] for p in d.get('params', []) if p['name'] == 'kirocrew-version'))
 " 2>/dev/null || true)"
 
-PIN_CODE="$(sed -n 's/.*pack_config_get kirocrew-version "\([^"]*\)".*/\1/p' "${INSTALL}" | head -1)"
+PIN_CODE="$(sed -n 's/^KIROCREW_VERSION_DEFAULT="\([^"]*\)"$/\1/p' "${PACK_DIR}/options.sh" | head -1)"
 
 PIN_HELP="$(bash "${INSTALL}" --help 2>/dev/null \
   | sed -n 's/.*--kirocrew-version .*\[default: \([^]]*\)\].*/\1/p' | head -1)"
@@ -843,14 +843,27 @@ else
   fail "codex-cli + login calls wrong: $(calls_dump)"
 fi
 
-# Re-run on a box the pack moved to Claude Code, now with nothing chosen → back to Kiro CLI.
+# The harness step itself no longer undoes a harness when none is named: a
+# bare re-run reaches it with HARNESS already filled from the box (see the
+# "re-run keeps the box's options" tests below).
 harness_unit '
   KIROCREW_HOME="${HOME}/crew"; mkdir -p "${KIROCREW_HOME}"; echo claude-code > "${KIROCREW_HOME}/.lowkey-harness"
   HARNESS=kiro-cli; HARNESS_ACCESS=""; HARNESS_MODEL=""; PACK_ARG_HARNESS=""; REGION=us-east-1
   '"${STEP14B}"
+if [[ ! -s "${HT}/calls" && "$(cat "${HT}/home/crew/.lowkey-harness" 2>/dev/null)" == "claude-code" ]]; then
+  pass "harness step with no harness named: nothing is switched back, marker kept"
+else
+  fail "harness step switched a box back without being asked: $(calls_dump)"
+fi
+
+# --harness kiro-cli, by name, on a box the pack moved to Claude Code → back to Kiro CLI.
+harness_unit '
+  KIROCREW_HOME="${HOME}/crew"; mkdir -p "${KIROCREW_HOME}"; echo claude-code > "${KIROCREW_HOME}/.lowkey-harness"
+  HARNESS=kiro-cli; HARNESS_ACCESS=""; HARNESS_MODEL=""; PACK_ARG_HARNESS="kiro-cli"; REGION=us-east-1
+  '"${STEP14B}"
 if calls_has "kirocrew config set agent.acp_backend " && calls_has "kirocrew config set agent.model auto" \
    && [[ ! -e "${HT}/home/crew/.lowkey-harness" ]]; then
-  pass "re-run without a harness on a box this pack moved: back to Kiro CLI, marker removed"
+  pass "--harness kiro-cli on a box this pack moved: back to Kiro CLI, marker removed"
 else
   fail "switch back to kiro-cli wrong: $(calls_dump)"
 fi
@@ -885,6 +898,456 @@ if calls_has 'kirocrew config set --local agent.harness_sandbox {"claude":"stric
 else
   fail "Codex sandbox floor dropped other floors: $(calls_dump)"
 fi
+
+# ── A re-run keeps what the box was installed with (options.sh) ──────────────
+# deploy/bootstrap.sh deletes the pack config after the first install. A pack
+# run again by hand used to see no harness and no region, move a Claude Code
+# or Codex box back to Kiro CLI and point it at us-east-1.
+header "re-run keeps the box's options"
+
+OPTIONS_SH="${PACK_DIR}/options.sh"
+if bash -n "${OPTIONS_SH}" 2>/dev/null; then pass "options.sh passes bash -n"; else fail "options.sh has syntax errors"; fi
+HARNESS_PICK="$(sed -n '/^# Code harness: refuse a bad value/,/^# Warn about argv-leak/p' "${INSTALL}" | sed '$d')"
+STEP14C="$(sed -n '/^# ── Remember what this run used/,/^# ── Done/p' "${INSTALL}" | sed '$d')"
+if [[ -n "${HARNESS_PICK}" && -n "${STEP14C}" ]]; then
+  pass "install.sh has the harness pick and the remember step"
+else
+  fail "install.sh harness pick or remember step not found"
+fi
+save_line="$(grep -n '^kirocrew_options_save ' "${INSTALL}" | head -1 | cut -d: -f1)"
+last_fail="$(grep -n 'fail "' "${INSTALL}" | tail -1 | cut -d: -f1)"
+if [[ -n "${save_line}" && "${save_line}" -gt "${last_fail:-0}" ]]; then
+  pass "options are remembered last: an install that fails part-way is not remembered"
+else
+  fail "kirocrew_options_save (line ${save_line:-none}) must come after the last step that can fail (line ${last_fail:-none})"
+fi
+if grep -q '^kirocrew_options_resolve$' "${INSTALL}" \
+   && ! grep -qE 'pack_config_get (region|harness|harness-access|harness-model) "[^"]' "${INSTALL}"; then
+  pass "install.sh resolves options not given on the run (no default taken straight from the pack config)"
+else
+  fail "install.sh must call kirocrew_options_resolve and read region/harness with an empty default"
+fi
+
+# One box: its HOME lives from run to run. box_run 'OPTIONS' is one pack run:
+# OPTIONS sets what the run was given (PACK_ARG_*, as PACK_CONFIG and the
+# command line do), then the real resolve, harness pick, harness step and
+# remember step of install.sh run with every outside command stubbed.
+RT="$(mktemp -d)"
+trap 'rm -rf "${HT}" "${RT}"' EXIT
+OPTS_FILE="${RT}/home/.lowkey/packs/kirocrew/install-options.json"
+box_new() { rm -rf "${RT}/home" "${RT}/etc"; mkdir -p "${RT}/home" "${RT}/etc"; }
+box_run() {
+  : > "${RT}/calls"
+  ( set -euo pipefail
+    export HOME="${RT}/home" CALLS="${RT}/calls" BOX_ETC="${RT}/etc"
+    unset PACK_CONFIG KIROCREW_HOME
+    source "${REPO_DIR}/packs/common.sh"; source "${HARNESS_SH}"; source "${OPTIONS_SH}"
+    ok() { :; }; warn() { :; }; log() { :; }; step() { :; }
+    fail() { echo "FAIL: $*" >> "${CALLS}"; exit 1; }
+    # Kiro Crew: remembers agent.model, records every other call.
+    kirocrew() {
+      if [[ "$*" == "config get agent.model" ]]; then cat "${HOME}/crew-model" 2>/dev/null || echo auto; return 0; fi
+      if [[ "$*" == "config get agent.acp_backend" ]]; then cat "${HOME}/crew-backend" 2>/dev/null || true; return 0; fi
+      echo "kirocrew $*" >> "${CALLS}"
+      if [[ "${1:-} ${2:-} ${3:-}" == "config set agent.model" ]]; then echo "$4" > "${HOME}/crew-model"; fi
+      if [[ "${1:-} ${2:-} ${3:-}" == "config set agent.acp_backend" ]]; then echo "${4:-kas}" > "${HOME}/crew-backend"; fi
+    }
+    kirocrew_harness_install() { echo "install $*" >> "${CALLS}"; }
+    eval "real_$(declare -f kirocrew_region_in_effect)"
+    kirocrew_region_in_effect() { real_kirocrew_region_in_effect "${BOX_ETC}/loki-aws.sh" "${HOME}/.kiro/settings/mcp.json"; }
+    PACK_ARG_REGION=""; PACK_ARG_FROM_SECRET=""; PACK_ARG_API_KEY=""; PACK_ARG_CHANNEL=""
+    PACK_ARG_KIROCREW_VERSION=""; PACK_ARG_EXTRAS=""; PACK_ARG_GATEWAY_PORT=""; PACK_ARG_START_GATEWAY=""
+    PACK_ARG_KIROCREW_HOME=""; PACK_ARG_PROFILE=""; PACK_ARG_TG_BOT_TOKEN=""; PACK_ARG_TG_USER_ID=""
+    PACK_ARG_HARNESS=""; PACK_ARG_HARNESS_ACCESS=""; PACK_ARG_HARNESS_MODEL=""
+    eval "$1"
+    kirocrew_options_resolve
+    REGION="${PACK_ARG_REGION}"
+    eval "${HARNESS_PICK}"
+    eval "${STEP14B}"
+    eval "${STEP14C}"
+    echo "result harness=${HARNESS} access=${HARNESS_ACCESS} model=${HARNESS_MODEL} region=${REGION} kept=[${KIROCREW_OPTIONS_KEPT}]" >> "${CALLS}"
+  )
+}
+box_has() { grep -qxF -- "$1" "${RT}/calls"; }
+box_dump() { tr '\n' ';' < "${RT}/calls"; }
+box_marker() { cat "${RT}/home/.kiro/crew/.lowkey-harness" 2>/dev/null || echo none; }
+
+# Claude Code box (non-default model, region other than us-east-1), then a bare re-run.
+box_new
+box_run 'PACK_ARG_HARNESS=claude-code; PACK_ARG_HARNESS_MODEL=us.anthropic.claude-opus-5-5; PACK_ARG_REGION=us-west-2; PACK_ARG_PROFILE=personal_assistant'
+box_run ''
+if box_has "install claude-code bedrock us.anthropic.claude-opus-5-5 us-west-2" \
+   && box_has "kirocrew config set agent.acp_backend claude" \
+   && box_has "kirocrew config set agent.model us.anthropic.claude-opus-5-5" \
+   && ! box_has "kirocrew config set agent.acp_backend " && ! box_has "kirocrew config set agent.model auto" \
+   && [[ "$(box_marker)" == "claude-code" ]]; then
+  pass "bare re-run on a Claude Code box: still Claude Code, same access, model and region"
+else
+  fail "bare re-run on a Claude Code box changed it: $(box_dump)"
+fi
+if box_has "result harness=claude-code access=bedrock model=us.anthropic.claude-opus-5-5 region=us-west-2 kept=[region=us-west-2 profile=personal_assistant harness=claude-code harness-access=bedrock harness-model=us.anthropic.claude-opus-5-5]"; then
+  pass "bare re-run names what it kept from the box (region, profile, harness, access, model)"
+else
+  fail "bare re-run did not report what it kept: $(box_dump)"
+fi
+before="$(cat "${OPTS_FILE}")"; box_run ''
+if [[ "$(cat "${OPTS_FILE}")" == "${before}" ]] && box_has "install claude-code bedrock us.anthropic.claude-opus-5-5 us-west-2"; then
+  pass "a second bare re-run changes nothing either (remembered options identical)"
+else
+  fail "second bare re-run drifted: $(cat "${OPTS_FILE}") / $(box_dump)"
+fi
+
+# The remembered-options file: private, and no secret in it.
+mode_f="$(stat -c '%a' "${OPTS_FILE}" 2>/dev/null || stat -f '%Lp' "${OPTS_FILE}" 2>/dev/null)"
+mode_d="$(stat -c '%a' "$(dirname "${OPTS_FILE}")" 2>/dev/null || stat -f '%Lp' "$(dirname "${OPTS_FILE}")" 2>/dev/null)"
+if [[ "${mode_f}" == "600" && "${mode_d}" == "700" && "$(stat -c '%U' "${OPTS_FILE}" 2>/dev/null || stat -f '%Su' "${OPTS_FILE}")" == "$(id -un)" ]]; then
+  pass "remembered options: file 600 in a 700 directory, owned by the user the pack runs as"
+else
+  fail "remembered options file mode ${mode_f}, directory ${mode_d} (want 600, 700)"
+fi
+box_new
+box_run 'PACK_ARG_HARNESS=claude-code; PACK_ARG_API_KEY=ksk_TESTSECRETVALUE; PACK_ARG_TG_BOT_TOKEN=123456:TESTBOTTOKEN; PACK_ARG_TG_USER_ID=424242; PACK_ARG_PROFILE=builder'
+if ! grep -q 'TESTSECRETVALUE\|TESTBOTTOKEN\|424242' "${OPTS_FILE}" \
+   && python3 -c "
+import json, sys
+d = json.load(open(sys.argv[1]))
+allowed = {'region', 'profile', 'harness', 'harness-access', 'harness-model', 'from-secret',
+           'channel', 'kirocrew-version', 'extras', 'gateway-port', 'start-gateway', 'kirocrew-home'}
+assert set(d) <= allowed, set(d) - allowed
+assert all(isinstance(v, str) for v in d.values())
+assert d['harness'] == 'claude-code' and d['profile'] == 'builder' and d['region'] == 'us-east-1'
+assert 'channel' not in d and 'kirocrew-version' not in d   # the pack's own pin is not frozen
+" "${OPTS_FILE}" 2>/dev/null; then
+  pass "remembered options hold no key and no token, only known option names (pinned version not frozen)"
+else
+  fail "remembered options hold something they must not: $(cat "${OPTS_FILE}" 2>/dev/null)"
+fi
+( export HOME="${RT}/home"; source "${REPO_DIR}/packs/common.sh"; warn() { :; }
+  pack_options_save probe region eu-west-1 kiro-api-key ksk_X telegram-bot-token 1:T password p provider_key k from-secret my/secret-name )
+if [[ "$(jq -c . "${RT}/home/.lowkey/packs/probe/install-options.json" 2>/dev/null)" == '{"region":"eu-west-1","from-secret":"my/secret-name"}' ]]; then
+  pass "pack_options_save refuses option names that look like a secret (a secret's name is kept, never its value)"
+else
+  fail "pack_options_save wrote a secret-looking option: $(cat "${RT}/home/.lowkey/packs/probe/install-options.json" 2>/dev/null)"
+fi
+
+# A remembered builder profile is not applied again (sandbox and deny-list are
+# written only on a run that is handed the profile).
+if box_run '' && box_has "result harness=claude-code access=bedrock model=us.anthropic.claude-sonnet-5-5 region=us-east-1 kept=[region=us-east-1 profile=builder harness=claude-code harness-access=bedrock harness-model=us.anthropic.claude-sonnet-5-5]" \
+   && ! grep -q 'agent.sandbox\|denied_commands' "${RT}/calls" \
+   && grep -q 'PACK_ARG_PROFILE:-}" == "builder"' "${INSTALL}" && ! grep -q 'PACK_ARG_PROFILE=' "${OPTIONS_SH}"; then
+  pass "bare re-run on a builder box: profile remembered, sandbox and deny-list settings not written again"
+else
+  fail "bare re-run on a builder box: $(box_dump)"
+fi
+
+# Codex box, then a bare re-run.
+box_new
+box_run 'PACK_ARG_HARNESS=codex-cli; PACK_ARG_REGION=us-east-2'
+box_run ''
+if box_has "install codex-cli bedrock openai.gpt-5.5 us-east-2" && box_has "kirocrew config set agent.acp_backend codex" \
+   && box_has 'kirocrew config set --local agent.harness_sandbox {"codex":"auto"}' \
+   && ! box_has "kirocrew config set agent.acp_backend " && [[ "$(box_marker)" == "codex-cli" ]]; then
+  pass "bare re-run on a Codex box: still Codex, same model and region, sandbox floor kept"
+else
+  fail "bare re-run on a Codex box changed it: $(box_dump)"
+fi
+
+# Kiro CLI box, then a bare re-run: no Kiro Crew setting is touched.
+box_new
+box_run 'PACK_ARG_REGION=eu-west-1'
+box_run ''
+if ! grep -q '^kirocrew \|^install ' "${RT}/calls" && [[ "$(box_marker)" == "none" ]] \
+   && box_has "result harness=kiro-cli access= model= region=eu-west-1 kept=[region=eu-west-1]"; then
+  pass "bare re-run on a Kiro CLI box: still Kiro CLI, no Kiro Crew setting touched, region kept"
+else
+  fail "bare re-run on a Kiro CLI box did something: $(box_dump)"
+fi
+
+# An option given on the re-run wins.
+box_new
+box_run 'PACK_ARG_HARNESS=claude-code; PACK_ARG_HARNESS_MODEL=us.anthropic.claude-opus-5-5; PACK_ARG_REGION=us-west-2'
+box_run 'PACK_ARG_HARNESS=codex-cli'
+if box_has "install codex-cli bedrock openai.gpt-5.5 us-west-2" && box_has "kirocrew config set agent.acp_backend codex" \
+   && box_has "kirocrew config set agent.model openai.gpt-5.5" && [[ "$(box_marker)" == "codex-cli" ]]; then
+  pass "re-run with another harness named: switches, takes that harness's model (not the old one), keeps the region"
+else
+  fail "re-run with --harness codex-cli on a Claude Code box: $(box_dump)"
+fi
+box_run ''
+if box_has "install codex-cli bedrock openai.gpt-5.5 us-west-2" && [[ "$(box_marker)" == "codex-cli" ]]; then
+  pass "the switch is remembered: the next bare re-run stays on the new harness"
+else
+  fail "bare re-run after a switch: $(box_dump)"
+fi
+box_run 'PACK_ARG_HARNESS=kiro-cli'
+if box_has "kirocrew config set agent.acp_backend " && box_has "kirocrew config set agent.model auto" \
+   && ! grep -q '^install ' "${RT}/calls" && [[ "$(box_marker)" == "none" ]]; then
+  pass "re-run with --harness kiro-cli, by name: back to Kiro CLI, marker removed"
+else
+  fail "--harness kiro-cli did not switch back: $(box_dump)"
+fi
+box_run ''
+if ! grep -q '^kirocrew \|^install ' "${RT}/calls" && box_has "result harness=kiro-cli access= model= region=us-west-2 kept=[region=us-west-2]"; then
+  pass "after the switch back a bare re-run stays on Kiro CLI"
+else
+  fail "bare re-run after switching back: $(box_dump)"
+fi
+
+# A model given on the re-run: harness, access and region kept, model changed, and remembered.
+box_new
+box_run 'PACK_ARG_HARNESS=claude-code; PACK_ARG_REGION=us-west-2'
+box_run 'PACK_ARG_HARNESS_MODEL=us.anthropic.claude-opus-5-5'
+if box_has "install claude-code bedrock us.anthropic.claude-opus-5-5 us-west-2" \
+   && box_has "kirocrew config set agent.model us.anthropic.claude-opus-5-5" && [[ "$(box_marker)" == "claude-code" ]]; then
+  pass "re-run with a model named: model changes, harness and region kept"
+else
+  fail "re-run with --harness-model: $(box_dump)"
+fi
+box_run ''
+if box_has "install claude-code bedrock us.anthropic.claude-opus-5-5 us-west-2"; then
+  pass "the new model is remembered by the next bare re-run"
+else
+  fail "bare re-run lost the model given on the run before: $(box_dump)"
+fi
+# Access changed by name: the Bedrock model id does not follow to login.
+box_run 'PACK_ARG_HARNESS_ACCESS=login'
+if box_has "install claude-code login  us-west-2" && ! grep -q 'config set agent.model us\.' "${RT}/calls"; then
+  pass "re-run with another access named: the old access's model id is not carried over"
+else
+  fail "re-run with --harness-access login: $(box_dump)"
+fi
+# A region given on the re-run wins and is remembered.
+box_run 'PACK_ARG_REGION=eu-central-1'; box_run ''
+if box_has "install claude-code login  eu-central-1"; then
+  pass "re-run with a region named: region changes and the next bare re-run keeps it"
+else
+  fail "region given on a re-run was not kept: $(box_dump)"
+fi
+
+# Kiro Crew's own settings, changed by the owner after the install, are not undone.
+box_new
+box_run 'PACK_ARG_HARNESS=claude-code; PACK_ARG_REGION=us-west-2'
+echo us.anthropic.claude-opus-5-5 > "${RT}/home/crew-model"     # Settings: another model
+box_run ''
+if box_has "install claude-code bedrock us.anthropic.claude-opus-5-5 us-west-2" \
+   && box_has "kirocrew config set agent.model us.anthropic.claude-opus-5-5" \
+   && ! grep -q 'claude-sonnet-5-5' "${RT}/calls" && [[ "$(jq -r '.["harness-model"]' "${OPTS_FILE}")" == "us.anthropic.claude-opus-5-5" ]]; then
+  pass "model changed in Kiro Crew's settings since the install: a bare re-run keeps it"
+else
+  fail "bare re-run put the installed model back over the owner's choice: $(box_dump)"
+fi
+echo auto > "${RT}/home/crew-model"                             # Settings: model "auto"
+box_run ''
+if box_has "install claude-code bedrock  us-west-2" && ! grep -q 'config set agent.model' "${RT}/calls" \
+   && grep -q 'harness-model=auto\]' "${RT}/calls"; then
+  pass "model set to auto in Kiro Crew's settings: a bare re-run sets no model"
+else
+  fail "bare re-run put a model back over 'auto': $(box_dump)"
+fi
+box_run ''
+if box_has "install claude-code bedrock  us-west-2" && ! grep -q 'config set agent.model' "${RT}/calls"; then
+  pass "and the next bare re-run leaves 'auto' alone as well"
+else
+  fail "second bare re-run after 'auto': $(box_dump)"
+fi
+box_run 'PACK_ARG_HARNESS_MODEL=us.anthropic.claude-opus-5-5'
+if box_has "kirocrew config set agent.model us.anthropic.claude-opus-5-5"; then
+  pass "a model named on the run still wins over 'auto'"
+else
+  fail "--harness-model after 'auto': $(box_dump)"
+fi
+echo kas > "${RT}/home/crew-backend"                            # Settings: back to Kiro CLI
+box_run ''
+if ! grep -q '^kirocrew \|^install ' "${RT}/calls" && grep -q "kept=\[region=us-west-2 harness=(Kiro Crew's own setting 'kas'" "${RT}/calls"; then
+  pass "harness changed in Kiro Crew's settings since the install: a bare re-run leaves it alone"
+else
+  fail "bare re-run put the installed harness back over the owner's choice: $(box_dump)"
+fi
+box_run 'PACK_ARG_HARNESS=claude-code'
+if box_has "install claude-code bedrock us.anthropic.claude-sonnet-5-5 us-west-2" && box_has "kirocrew config set agent.acp_backend claude"; then
+  pass "and a harness named on the run still wins over that setting"
+else
+  fail "--harness claude-code after a settings change: $(box_dump)"
+fi
+
+# Boxes installed before options were remembered: no file. What is in effect
+# on the box is kept: harness marker, access, Kiro Crew's agent.model, region.
+old_box() {   # HARNESS MODEL REGION — a box as the pack left it before this fix
+  box_new
+  mkdir -p "${RT}/home/.kiro/crew" "${RT}/home/.kiro/settings" "${RT}/home/.claude" "${RT}/home/.codex"
+  [[ "$1" == "kiro-cli" ]] || echo "$1" > "${RT}/home/.kiro/crew/.lowkey-harness"
+  echo "$2" > "${RT}/home/crew-model"
+  case "$1" in claude-code) echo claude ;; codex-cli) echo codex ;; *) echo kas ;; esac > "${RT}/home/crew-backend"
+  printf 'export AWS_PROFILE="${AWS_PROFILE:-default}"\nexport AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-%s}"\n' "$3" > "${RT}/etc/loki-aws.sh"
+  # What a bare re-run from before the fix left behind: the wrong region.
+  printf '{"mcpServers":{"aws":{"args":["x","https://aws-mcp.us-east-1.api.aws/mcp","--metadata","AWS_REGION=us-east-1"]}}}\n' > "${RT}/home/.kiro/settings/mcp.json"
+}
+old_box claude-code us.anthropic.claude-opus-5-5 us-west-2
+echo '{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}' > "${RT}/home/.claude/settings.json"
+box_run ''
+if box_has "install claude-code bedrock us.anthropic.claude-opus-5-5 us-west-2" && box_has "kirocrew config set agent.acp_backend claude" \
+   && ! box_has "kirocrew config set agent.acp_backend " && [[ "$(box_marker)" == "claude-code" ]] \
+   && [[ "$(jq -r '.harness + " " + .["harness-access"] + " " + .["harness-model"] + " " + .region' "${OPTS_FILE}")" == "claude-code bedrock us.anthropic.claude-opus-5-5 us-west-2" ]]; then
+  pass "box from before the fix, Claude Code: bare re-run keeps harness, access, model and region, and remembers them"
+else
+  fail "old Claude Code box: $(box_dump) file: $(cat "${OPTS_FILE}" 2>/dev/null)"
+fi
+old_box claude-code auto us-east-1
+echo '{}' > "${RT}/home/.claude/settings.json"
+box_run ''
+if box_has "install claude-code login  us-east-1" && ! grep -q 'config set agent.model' "${RT}/calls"; then
+  pass "box from before the fix, Claude Code with login: stays on login, no Bedrock model forced"
+else
+  fail "old Claude Code login box: $(box_dump)"
+fi
+old_box codex-cli openai.gpt-5.5 eu-west-1
+printf 'model_provider = "amazon-bedrock"\n' > "${RT}/home/.codex/config.toml"
+box_run ''
+if box_has "install codex-cli bedrock openai.gpt-5.5 eu-west-1" && box_has "kirocrew config set agent.acp_backend codex" \
+   && ! box_has "kirocrew config set agent.acp_backend " && [[ "$(box_marker)" == "codex-cli" ]]; then
+  pass "box from before the fix, Codex: bare re-run keeps harness, access, model and region"
+else
+  fail "old Codex box: $(box_dump)"
+fi
+old_box codex-cli gpt-5.4 us-east-1
+: > "${RT}/home/.codex/config.toml"
+box_run ''
+if box_has "install codex-cli login gpt-5.4 us-east-1"; then
+  pass "box from before the fix, Codex with login: stays on login with its OpenAI model"
+else
+  fail "old Codex login box: $(box_dump)"
+fi
+# Kiro CLI box from before the fix, whose owner picked a model in Kiro Crew's
+# own settings: the pack never set a harness there and sets nothing now.
+old_box kiro-cli claude-sonnet-4.5 ap-southeast-1
+box_run ''
+if ! grep -q '^kirocrew \|^install ' "${RT}/calls" && box_has "result harness=kiro-cli access= model= region=ap-southeast-1 kept=[region=ap-southeast-1]"; then
+  pass "box from before the fix, Kiro CLI: no Kiro Crew setting touched, region kept"
+else
+  fail "old Kiro CLI box: $(box_dump)"
+fi
+# Options remembered as Kiro CLI, then a pack from before the fix moved the box
+# to Claude Code (marker, no update to the remembered options): the marker wins.
+box_new; box_run ''
+mkdir -p "${RT}/home/.kiro/crew" "${RT}/home/.claude"; echo claude-code > "${RT}/home/.kiro/crew/.lowkey-harness"; echo claude > "${RT}/home/crew-backend"
+echo us.anthropic.claude-sonnet-5-5 > "${RT}/home/crew-model"; echo '{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}' > "${RT}/home/.claude/settings.json"
+box_run ''
+if box_has "install claude-code bedrock us.anthropic.claude-sonnet-5-5 us-east-1" && ! box_has "kirocrew config set agent.acp_backend " \
+   && [[ "$(box_marker)" == "claude-code" && "$(jq -r .harness "${OPTS_FILE}")" == "claude-code" ]]; then
+  pass "remembered Kiro CLI but the box was moved since by an older pack: the marker wins, the box is kept"
+else
+  fail "marker did not win over a remembered kiro-cli: $(box_dump)"
+fi
+# The marker file with something else in it is not a harness.
+old_box kiro-cli auto us-east-1; echo 'not-a-harness' > "${RT}/home/.kiro/crew/.lowkey-harness"
+box_run ''
+if ! grep -q '^kirocrew \|^install ' "${RT}/calls"; then
+  pass "a harness marker with an unknown value is ignored (nothing switched)"
+else
+  fail "a bad marker made the pack act: $(box_dump)"
+fi
+
+# Region of the box: the bootstrap's value for login shells first, then the
+# pack's own AWS MCP config, else nothing (the pack default applies).
+region_of() { ( export HOME="${RT}/home"; source "${REPO_DIR}/packs/common.sh"; source "${HARNESS_SH}"; source "${OPTIONS_SH}"; kirocrew_region_in_effect "$@" ); }
+old_box kiro-cli auto eu-north-1
+if [[ "$(region_of "${RT}/etc/loki-aws.sh" "${RT}/home/.kiro/settings/mcp.json")" == "eu-north-1" \
+      && "$(region_of "${RT}/etc/none" "${RT}/home/.kiro/settings/mcp.json")" == "us-east-1" \
+      && -z "$(region_of "${RT}/etc/none" "${RT}/etc/none2")" ]]; then
+  pass "region in effect: bootstrap's login-shell region, else the AWS MCP config, else none"
+else
+  fail "kirocrew_region_in_effect is wrong"
+fi
+box_new; box_run ''
+if box_has "result harness=kiro-cli access= model= region=us-east-1 kept=[]"; then
+  pass "new box, nothing given, nothing to keep: the pack defaults (Kiro CLI, us-east-1)"
+else
+  fail "defaults on a new box: $(box_dump)"
+fi
+
+# The Kiro key's secret name is remembered; every other option not given and
+# not remembered falls back to the pack default.
+resolved="$( ( export HOME="${RT}/home"; source "${REPO_DIR}/packs/common.sh"; source "${HARNESS_SH}"; source "${OPTIONS_SH}"
+  pack_options_save kirocrew from-secret my/kiro-key
+  PACK_ARG_REGION=x; PACK_ARG_FROM_SECRET=""; PACK_ARG_API_KEY=""; PACK_ARG_CHANNEL=""; PACK_ARG_KIROCREW_VERSION=""
+  PACK_ARG_EXTRAS=""; PACK_ARG_GATEWAY_PORT=""; PACK_ARG_START_GATEWAY=""; PACK_ARG_KIROCREW_HOME=""; PACK_ARG_PROFILE=""
+  PACK_ARG_HARNESS=""; PACK_ARG_HARNESS_ACCESS=""; PACK_ARG_HARNESS_MODEL=""
+  kirocrew_options_resolve
+  echo "${PACK_ARG_FROM_SECRET} ${FROM_SECRET_REMEMBERED} ${PACK_ARG_CHANNEL} ${PACK_ARG_KIROCREW_VERSION} ${PACK_ARG_EXTRAS} ${PACK_ARG_GATEWAY_PORT} ${PACK_ARG_START_GATEWAY}" ) )"
+if [[ "${resolved}" == "my/kiro-key true stable ${PIN_CODE} aws,voice 5476 true" ]] \
+   && grep -q 'FROM_SECRET_REMEMBERED}" == "true"' "${INSTALL}"; then
+  pass "the Kiro key's secret name is remembered (never the key); other options fall back to the pack defaults"
+else
+  fail "from-secret / default resolution is wrong: ${resolved}"
+fi
+rm -rf "${RT}"
+
+# ── Step counter ─────────────────────────────────────────────────────────────
+# The counter lives in /tmp and survives the bootstrap: a pack run again used
+# to count on from it ("[52/36]").
+header "step counter never passes its total"
+
+ST="$(mktemp -d)"
+cp /tmp/loki-step-counter "${ST}/saved-counter" 2>/dev/null || true
+cp /tmp/loki-step-total "${ST}/saved-total" 2>/dev/null || true
+cat > "${ST}/pack.sh" <<PACK
+source "${REPO_DIR}/packs/common.sh"
+aws() { :; }
+pack_banner "probe" >/dev/null
+step "one"
+if true; then
+  step "two (inside an if)"
+fi
+[[ -z "\${RUN_CHILD:-}" ]] || LOWKEY_PARENT_PACK=probe bash "${ST}/child.sh"
+step "three"
+PACK
+cat > "${ST}/child.sh" <<PACK
+source "${REPO_DIR}/packs/common.sh"
+aws() { :; }
+pack_banner "child" >/dev/null
+step "child one"
+step "child two"
+PACK
+steps_of() { grep -oE '\[[0-9]+/[0-9]+\]' | tr '\n' ' '; }
+never_past() { awk -F'[][/ ]+' '{ for (i = 2; i < NF; i += 2) if ($i + 0 > $(i+1) + 0) bad = 1 } END { exit bad }'; }
+
+echo 36 > /tmp/loki-step-counter; echo 36 > /tmp/loki-step-total
+got="$(env -u LOWKEY_PARENT_PACK PACK_CONFIG="${ST}/no-such-config.json" bash "${ST}/pack.sh" | steps_of)"
+if [[ "${got}" == "[1/3] [2/3] [3/3] " ]]; then
+  pass "pack run by hand after a bootstrap: starts again at 1, total is its own steps (${got% })"
+else
+  fail "pack run by hand counted: ${got}"
+fi
+got="$(env -u LOWKEY_PARENT_PACK PACK_CONFIG="${ST}/no-such-config.json" bash "${ST}/pack.sh" | steps_of)"
+[[ "${got}" == "[1/3] [2/3] [3/3] " ]] && pass "a second run by hand counts the same" || fail "second run by hand counted: ${got}"
+got="$(env -u LOWKEY_PARENT_PACK PACK_CONFIG="${ST}/no-such-config.json" RUN_CHILD=1 bash "${ST}/pack.sh" | steps_of)"
+if [[ "${got}" == "[1/3] [2/3] [3/5] [4/5] [5/5] " ]]; then
+  pass "a pack run inside another pack adds its steps to the total (${got% })"
+else
+  fail "pack inside a pack counted: ${got}"
+fi
+# Under the bootstrap: it counted the top-level steps (2 here) and has 4 of its own.
+echo '{}' > "${ST}/config.json"; echo 2 > /tmp/loki-step-counter; echo 6 > /tmp/loki-step-total
+got="$(env -u LOWKEY_PARENT_PACK PACK_CONFIG="${ST}/config.json" RUN_CHILD=1 bash "${ST}/pack.sh" | steps_of)"
+if [[ "${got}" == "[3/7] [4/7] [5/9] [6/9] [7/9] " ]] && echo "${got}" | never_past; then
+  pass "first install under the bootstrap: steps it did not count are added, the counter is not reset (${got% })"
+else
+  fail "pack under the bootstrap counted: ${got}"
+fi
+# A step nothing counted still never shows above the total.
+echo 9 > /tmp/loki-step-counter; echo 9 > /tmp/loki-step-total
+got="$( (source "${REPO_DIR}/packs/common.sh"; aws() { :; }; step "extra"; step "extra") | steps_of)"
+[[ "${got}" == "[10/10] [11/11] " ]] && pass "an uncounted step raises the total instead of passing it" || fail "uncounted step shows: ${got}"
+if grep -q 'LOWKEY_PARENT_PACK=kirocrew bash "${packs_dir}/claude-code/install.sh"' "${HARNESS_SH}" \
+   && grep -q 'LOWKEY_PARENT_PACK=kirocrew bash "${packs_dir}/codex-cli/install.sh"' "${HARNESS_SH}"; then
+  pass "harness.sh runs the sibling packs as part of this pack (their steps are counted)"
+else
+  fail "harness.sh must run the sibling packs with LOWKEY_PARENT_PACK=kirocrew"
+fi
+rm -f /tmp/loki-step-counter /tmp/loki-step-total
+[[ ! -f "${ST}/saved-counter" ]] || cp "${ST}/saved-counter" /tmp/loki-step-counter
+[[ ! -f "${ST}/saved-total" ]] || cp "${ST}/saved-total" /tmp/loki-step-total
+rm -rf "${ST}"
 
 # Builder profile (steps 15 and 15b), run for real with stubs around them.
 # Kiro Crew holds a settings file edited by another program: the sandbox and
@@ -1065,6 +1528,42 @@ wiz_case "Codex on Bedrock: free text, unchanged"           "openai.gpt-5.5|text
 wiz_case "Codex with login: free text, unchanged"           "gpt-5.4|text:gpt-5.4"   codex-cli login 0
 wiz_case "Kiro CLI: no model step"                           "|"                      kiro-cli "" 0
 
+# The harness step, with gum stubbed. wiz_harness PICK [HARNESS_FLAG] [AUTO_YES] [GUM_RC]
+# prints "<harness>|<access>|<model>|<preselected harness entry>". PICK is a
+# prefix of the harness entry to take; "" presses Enter there. Every later
+# menu takes its preselected entry. An empty harness means Kiro CLI.
+wiz_harness() {
+  ( eval "${WIZ_BLOCK}"; eval "${WIZ_COLLECT}"
+    ok() { :; }; info() { :; }; GUM=gum; preselected=""
+    AUTO_YES="${3:-false}"; PROFILE_NAME=""; PRESELECT_PACK=""; pick="$1"; gum_rc="${4:-0}"
+    _KC_FLAG_HARNESS="${2:-}"; _KC_FLAG_HARNESS_ACCESS=""; _KC_FLAG_HARNESS_MODEL=""
+    _gum_or_die() {  # VAR gum choose --header H --selected S CHOICE...
+      local var="$1" header="$5" selected="$7" c; shift 7
+      [[ "${gum_rc}" == "0" ]] || { printf -v "${var}" '%s' ""; return "${gum_rc}"; }
+      printf -v "${var}" '%s' "${selected}"
+      [[ "${header}" == "Which code harness"* ]] || return 0
+      preselected="${selected}"
+      [[ -n "${pick}" ]] || return 0
+      for c in "$@"; do [[ "${c}" != "${pick}"* ]] || printf -v "${var}" '%s' "${c}"; done
+    }
+    prompt() { printf -v "$2" '%s' "$3"; }
+    collect_kirocrew_harness >/dev/null
+    echo "${KIROCREW_HARNESS}|${KIROCREW_HARNESS_ACCESS}|${KIROCREW_HARNESS_MODEL}|${preselected}" )
+}
+wiz_h_case() {  # wiz_h_case NAME WANT ARGS...
+  local name="$1" want="$2" got; shift 2
+  got="$(wiz_harness "$@")"
+  [[ "${got}" == "${want}" ]] && pass "wizard harness step: ${name}" || fail "wizard harness step: ${name}: got '${got}', want '${want}'"
+}
+CC_PRE="Claude Code (default, experimental)"
+wiz_h_case "Enter → Claude Code on Bedrock, Sonnet 5.5" "claude-code|bedrock|us.anthropic.claude-sonnet-5-5|${CC_PRE}" ""
+wiz_h_case "Kiro CLI picked by hand still works"        "|||${CC_PRE}"                                "Kiro CLI"
+wiz_h_case "Codex picked by hand still works"           "codex-cli|bedrock|openai.gpt-5.5|${CC_PRE}"  "Codex"
+wiz_h_case "menu fails (Escape) → the preselected Claude Code" "claude-code|bedrock|us.anthropic.claude-sonnet-5-5|" "" "" false 1
+wiz_h_case "-y, no harness flag → Kiro CLI, nothing asked (headless default unchanged)" "|||" "" "" true
+wiz_h_case "-y --kirocrew-harness kiro-cli → Kiro CLI, nothing asked"                  "kiro-cli|||" "" kiro-cli true
+wiz_h_case "harness flag in the wizard → harness menu not shown" "codex-cli|bedrock|openai.gpt-5.5|" "" codex-cli
+
 # Plumbing: wizard flag → CloudFormation parameter → bootstrap flag → pack config key.
 TEMPLATE="${REPO_DIR}/deploy/cloudformation/template.yaml"
 BOOTSTRAP="${REPO_DIR}/deploy/bootstrap.sh"
@@ -1090,6 +1589,632 @@ then pass "template harness parameters default to empty (existing stacks unchang
 else fail "template harness parameters must default to empty"; fi
 
 # ── Registry consistency ─────────────────────────────────────────────────────
+header "dashboard.url (stack Lambda)"
+
+# The on-instance command of the stack's dashboard-config Lambda, rendered the
+# way its f-string renders it, then run with every outside command stubbed.
+# Kiro Crew holds a config.json edited by hand, so the dashboard would refuse
+# the stack's own host ("Host header not allowed.").
+TEMPLATE="${REPO_DIR}/deploy/cloudformation/template.yaml"
+DT="$(mktemp -d)"; mkdir -p "${DT}/bin" "${DT}/crew"
+DASH_URL="https://d111example.cloudfront.net"
+if python3 - "${TEMPLATE}" "${DASH_URL}" "${DT}" > "${DT}/size" 2>/dev/null <<'PY'
+import re, sys, yaml
+class Loader(yaml.SafeLoader): pass
+Loader.add_multi_constructor("!", lambda loader, suffix, node: None)
+template, url, out = sys.argv[1:4]
+doc = yaml.load(open(template), Loader)
+code = doc["Resources"]["KiroCrewDashboardConfigFunction"]["Properties"]["Code"]["ZipFile"]
+compile(code, "index.py", "exec")
+body = re.search(r'command = f"""(.*?)"""', code, re.S).group(1)
+cmd = body.replace("{dashboard_url}", url).replace("{{", "{").replace("}}", "}")
+cmd = cmd.encode().decode("unicode_escape").replace("/home/ec2-user/.kiro/crew", out + "/crew")
+open(out + "/cmd.sh", "w").write(cmd)
+print(len(code))
+PY
+then
+  pass "dashboard Lambda code compiles and its instance command renders"
+else
+  fail "could not render the dashboard Lambda's instance command"
+fi
+if [[ "$(cat "${DT}/size" 2>/dev/null || echo 9999)" -le 4096 ]]; then
+  pass "dashboard Lambda inline code fits CloudFormation's 4096 characters"
+else
+  fail "dashboard Lambda inline code is over 4096 characters: $(cat "${DT}/size")"
+fi
+
+cat > "${DT}/bin/sudo" <<'STUB'
+#!/bin/bash
+# sudo -u ec2-user bash -lc CMD
+exec bash -c "$5"
+STUB
+cat > "${DT}/bin/kirocrew" <<'STUB'
+#!/bin/bash
+echo "kirocrew $*" >> "${DT}/calls"
+# A held config.json makes Kiro Crew refuse the save.
+[[ ! -s "${DT}/held" ]]
+STUB
+cat > "${DT}/bin/systemctl" <<'STUB'
+#!/bin/bash
+echo "systemctl $*" >> "${DT}/calls"
+STUB
+cat > "${DT}/bin/curl" <<'STUB'
+#!/bin/bash
+echo "curl $*" >> "${DT}/calls"
+cat "${DT}/body"
+STUB
+printf '#!/bin/bash\n' > "${DT}/bin/sleep"; cp "${DT}/bin/sleep" "${DT}/bin/chown"
+chmod +x "${DT}/bin/"*
+
+# dashcfg_run HELD BODY — run the command; exit code in ${DT}/ec.
+dashcfg_run() {
+  : > "${DT}/calls"; printf '%s' "$1" > "${DT}/held"; printf '%s' "$2" > "${DT}/body"
+  ( DT="${DT}" PATH="${DT}/bin:${PATH}" bash "${DT}/cmd.sh" >/dev/null 2>&1; echo $? > "${DT}/ec" ) || true
+}
+dash_has() { grep -qxF -- "$1" "${DT}/calls"; }
+
+dashcfg_run "" "<!DOCTYPE html>"
+if dash_has "kirocrew config set dashboard.url ${DASH_URL}" && ! grep -q "pending apply" "${DT}/calls" \
+   && dash_has "systemctl restart kirocrew-gateway" && [[ "$(cat "${DT}/ec")" == "0" ]]; then
+  pass "fresh box: dashboard.url goes through kirocrew config set, then the gateway restarts"
+else
+  fail "fresh box: expected kirocrew config set dashboard.url: $(tr '\n' ';' < "${DT}/calls")"
+fi
+if dash_has "curl -s -m 3 -H Host: ${DASH_URL#https://} 127.0.0.1:5476/"; then
+  pass "the dashboard is asked with the stack's exact host"
+else
+  fail "the host check does not send the stack's exact host: $(tr '\n' ';' < "${DT}/calls")"
+fi
+
+dashcfg_run "held" "<!DOCTYPE html>"
+if [[ "$(cat "${DT}/ec")" != "0" ]] && ! grep -q "pending apply" "${DT}/calls" && ! grep -q "^systemctl restart" "${DT}/calls"; then
+  pass "a refused save fails the stack; held settings are left for the owner to review"
+else
+  fail "a refused kirocrew config set must fail the command: $(tr '\n' ';' < "${DT}/calls")"
+fi
+
+dashcfg_run "" "Host header not allowed."
+if [[ "$(cat "${DT}/ec")" != "0" ]]; then
+  pass "a dashboard that refuses its own host fails the stack (no dead link printed)"
+else
+  fail "a refused host must fail the Lambda's command"
+fi
+rm -rf "${DT}"
+
+# ── Second run of the pack (repeat-safe steps) ───────────────────────────────
+header "second run: Kiro CLI step (tool already present, no terminal)"
+COMMON_SH="${REPO_DIR}/packs/common.sh"
+RT="$(mktemp -d)"
+
+# kiro_cli_unit HAVE LATEST — run kiro_cli_install with no terminal (setsid),
+#   HAVE:   version the fake kiro-cli on PATH reports ("" = not installed)
+#   LATEST: version the fake release manifest names ("" = cannot be read)
+# The fake installer behaves like the upstream one: with a kiro-cli present it
+# exits 1 unless it gets --force or a terminal. ${RT}/ran records its args.
+kiro_cli_unit() {
+  rm -rf "${RT}/bin" "${RT}/ran" "${RT}/out"; mkdir -p "${RT}/bin"
+  if [[ -n "$1" ]]; then
+    printf '#!/bin/sh\necho "kiro-cli %s"\n' "$1" > "${RT}/bin/kiro-cli"; chmod +x "${RT}/bin/kiro-cli"
+  fi
+  cat > "${RT}/bin/curl" <<CURL
+#!/usr/bin/env bash
+out=""; while [[ \$# -gt 0 ]]; do [[ "\$1" == "-o" ]] && out="\$2"; shift; done
+if [[ -n "\${out}" ]]; then
+  cat > "\${out}" <<'INSTALLER'
+echo "installer \$*" >> "${RT}/ran"
+if [ -x "${RT}/bin/kiro-cli" ] && [ "\$1" != "--force" ] && ! { : < /dev/tty; } 2>/dev/null; then
+  echo "No terminal to confirm replacing the existing Kiro CLI installation." >&2; exit 1
+fi
+INSTALLER
+elif [[ -n "$2" ]]; then
+  printf '{\n  "version": "%s",\n  "packages": []\n}\n' "$2"
+else
+  exit 22
+fi
+CURL
+  chmod +x "${RT}/bin/curl"
+  PATH="${RT}/bin:/usr/bin:/bin" setsid bash -c 'set -euo pipefail; source "$1"; kiro_cli_install bash' _ "${COMMON_SH}" > "${RT}/out" 2>&1
+}
+
+if kiro_cli_unit "3.10.3" "3.10.3" && [[ ! -e "${RT}/ran" ]] && grep -q "not reinstalled" "${RT}/out"; then
+  pass "Kiro CLI already at the latest version, no terminal: exit 0, installer not run"
+else
+  fail "Kiro CLI at latest was not skipped: $(cat "${RT}/out" "${RT}/ran" 2>/dev/null | tr '\n' ';')"
+fi
+
+if kiro_cli_unit "3.9.0" "3.10.3" && grep -qxF "installer --force" "${RT}/ran"; then
+  pass "Kiro CLI below the latest version, no terminal: upgraded with --force, exit 0"
+else
+  fail "older Kiro CLI was not upgraded with --force: $(cat "${RT}/out" "${RT}/ran" 2>/dev/null | tr '\n' ';')"
+fi
+
+if kiro_cli_unit "3.10.3" "3.9.0" && [[ ! -e "${RT}/ran" ]]; then
+  pass "Kiro CLI newer than the channel's latest is never downgraded"
+else
+  fail "newer Kiro CLI was replaced: $(cat "${RT}/out" "${RT}/ran" 2>/dev/null | tr '\n' ';')"
+fi
+
+if kiro_cli_unit "3.10.3" "" && [[ ! -e "${RT}/ran" ]] && grep -q "keeping the installed one" "${RT}/out"; then
+  pass "Kiro CLI present, latest version unreadable: kept, exit 0"
+else
+  fail "unreadable latest version did not keep the install: $(cat "${RT}/out" "${RT}/ran" 2>/dev/null | tr '\n' ';')"
+fi
+
+if kiro_cli_unit "" "3.10.3" && grep -q "^installer" "${RT}/ran"; then
+  pass "no Kiro CLI on the box: the upstream installer runs (first install)"
+else
+  fail "first install did not run the installer: $(cat "${RT}/out" 2>/dev/null | tr '\n' ';')"
+fi
+
+for f in "${INSTALL}" "${REPO_DIR}/packs/kiro-cli/install.sh"; do
+  if grep -q '^ *kiro_cli_install ' "${f}" && ! grep -q 'bash /tmp/install-kiro-cli.sh' "${f}"; then
+    pass "$(basename "$(dirname "${f}")")/install.sh installs Kiro CLI through kiro_cli_install only"
+  else
+    fail "$(basename "$(dirname "${f}")")/install.sh still runs the upstream Kiro CLI installer directly"
+  fi
+done
+
+header "second run: Kiro Crew step (pinned version already present)"
+STEP9="$(sed -n '/^# ── Step 9:/,/^# Refresh PATH$/p' "${INSTALL}" | sed '$d')"
+# crew_step_unit HAVE WANT — run step 9 with kirocrew/curl/sh stubbed; prints
+# the installer call (if any) and the final KIROCREW_REPLACED.
+crew_step_unit() {
+  ( set -euo pipefail
+    HOME="${RT}"; CHANNEL=stable; KIROCREW_VERSION="$2"; KIROCREW_HOME_OVERRIDE=""; KIROCREW_PY=""
+    step() { :; }; ok() { :; }; log() { :; }; fail() { echo "FAIL $*"; exit 1; }
+    curl() { :; }; rm() { :; }; sh() { echo "installer ${*:2}"; }
+    if [[ -n "$1" ]]; then eval "kirocrew() { echo \"kirocrew $1\"; }"
+    else command() { [[ "$2" != kirocrew ]] && builtin command "$@"; }; fi  # hide a real one
+    eval "${STEP9}"
+    echo "replaced=${KIROCREW_REPLACED}" )
+}
+if [[ -n "${STEP9}" && "$(crew_step_unit 0.15.0 0.15.0 | tr '\n' ';')" == "replaced=false;" ]]; then
+  pass "pinned Kiro Crew already installed: upstream installer not run"
+else
+  fail "pinned Kiro Crew already installed, but: $(crew_step_unit 0.15.0 0.15.0 | tr '\n' ';')"
+fi
+if [[ "$(crew_step_unit 0.14.2 0.15.0 | tr '\n' ';')" == "installer --channel stable --version 0.15.0;replaced=true;" ]]; then
+  pass "Kiro Crew below the pin: upgraded, gateway marked for restart"
+else
+  fail "Kiro Crew below the pin: $(crew_step_unit 0.14.2 0.15.0 | tr '\n' ';')"
+fi
+if [[ "$(crew_step_unit "" 0.15.0 | tr '\n' ';')" == "installer --channel stable --version 0.15.0;replaced=false;" ]]; then
+  pass "no Kiro Crew on the box: installer runs, no restart asked (first install)"
+else
+  fail "first Kiro Crew install: $(crew_step_unit "" 0.15.0 | tr '\n' ';')"
+fi
+if [[ "$(crew_step_unit "broken" 0.15.0 | tr '\n' ';')" == "installer --channel stable --version 0.15.0;replaced=true;" ]]; then
+  pass "Kiro Crew present with an unreadable version: reinstalled, gateway marked for restart"
+else
+  fail "Kiro Crew with an unreadable version: $(crew_step_unit "broken" 0.15.0 | tr '\n' ';')"
+fi
+if grep -q '\[\[ "${KIROCREW_REPLACED}" == "true" \]\] && gw_action=restart' "${INSTALL}" \
+   && grep -q 'sudo systemctl "${gw_action}" kirocrew-gateway.service' "${INSTALL}"; then
+  pass "gateway service is restarted after an upgrade, started otherwise"
+else
+  fail "gateway service start/restart choice not found in install.sh"
+fi
+
+header "second run: embedding model preload (model already present)"
+STEP14="$(sed -n '/^# ── Step 14:/,/^# ── Step 14b:/p' "${INSTALL}" | sed '$d')"
+# preload_unit — run step 14 with kirocrew stubbed; prints every kirocrew call.
+preload_unit() {
+  ( set -euo pipefail
+    HOME="${RT}/home"; GATEWAY_PORT=5476
+    step() { :; }; ok() { :; }; log() { :; }; warn() { :; }; sleep() { :; }
+    kirocrew() { echo "kirocrew $*"; }; timeout() { shift; "$@"; }
+    eval "${STEP14}" )
+}
+rm -rf "${RT}/home"; mkdir -p "${RT}/home/.kiro/crew/models"
+truncate -s 501M "${RT}/home/.kiro/crew/models/model.bin"   # sparse: takes no disk space
+if [[ -n "${STEP14}" && -z "$(preload_unit)" ]]; then
+  pass "embedding model already present: no gateway is started for a preload"
+else
+  fail "embedding model present, but the preload step ran: $(preload_unit | tr '\n' ';')"
+fi
+rm -rf "${RT}/home"
+if [[ "$(preload_unit)" == *"kirocrew gateway"* ]]; then
+  pass "no embedding model yet: the preload still runs (first install)"
+else
+  fail "first install: the preload step did not run"
+fi
+
+header "second run: Telegram step (no hand edit of config.json)"
+STEP15C="$(sed -n '/^# Step 15c:/,/^# ── Step 16:/p' "${INSTALL}" | sed '$d')"
+# telegram_unit USER_ID — run step 15c with kirocrew stubbed; prints its calls on one line.
+telegram_unit() {
+  ( set -euo pipefail
+    HOME="${RT}/tg"; KIROCREW_HOME="${RT}/tg/crew"; KIRO_USER="$(id -un)"
+    PACK_ARG_TG_BOT_TOKEN="000:made-up"; PACK_ARG_TG_USER_ID="$1"
+    step() { :; }; ok() { :; }; warn() { :; }; fail() { echo "FAIL $*"; exit 1; }
+    kirocrew() { echo "kirocrew $*" >> "${RT}/tg/calls"; }
+    eval "${STEP15C}" ) || return 1
+  tr '\n' ';' < "${RT}/tg/calls"; : > "${RT}/tg/calls"
+}
+rm -rf "${RT}/tg"; mkdir -p "${RT}/tg"
+tg_first="$(telegram_unit 42)"; tg_second="$(telegram_unit 42)"
+if [[ "${tg_first}" == "kirocrew config set telegram.allowed_user_ids [42];kirocrew config set telegram.enabled true;" ]]; then
+  pass "Telegram settings go through 'kirocrew config set' (a hand edit is held by Kiro Crew)"
+else
+  fail "Telegram step calls: ${tg_first}"
+fi
+if [[ ! -e "${RT}/tg/crew/config.json" ]] && ! grep -q 'jq .*telegram' "${INSTALL}"; then
+  pass "Telegram step never writes config.json by hand"
+else
+  fail "Telegram step still writes config.json by hand"
+fi
+if [[ "${tg_second}" == "${tg_first}" && "$(grep -c '^TELEGRAM_BOT_TOKEN=' "${RT}/tg/crew/.env")" == "1" ]]; then
+  pass "Telegram step twice: same calls, one TELEGRAM_BOT_TOKEN line in .env"
+else
+  fail "Telegram step twice: ${tg_second} / $(grep -c '^TELEGRAM_BOT_TOKEN=' "${RT}/tg/crew/.env" 2>/dev/null) token lines"
+fi
+if [[ "$(telegram_unit 'x]' 2>&1)" == FAIL* ]]; then
+  pass "Telegram user id that is not a number is refused"
+else
+  fail "Telegram user id that is not a number was accepted"
+fi
+rm -rf "${RT}"
+
+# ── AWS Agent Toolkit skills step (install_aws_toolkit_skills, common.sh) ────
+# 'npx skills add' writes ./.agents, ./.claude and skills-lock.json into its
+# working directory. Packs start in "/" under cloud-init and SSM, so the step
+# must give it a directory of its own and copy the skills to the target.
+# ── Tool links in ~/.local/bin (pack_link_tool, common.sh) ───────────────────
+# ~/.local/bin is first on PATH in the pack. On a second run `command -v node`
+# is the link the first run made, and linking it again pointed it at itself.
+header "tool links: first run, re-run, self-link, tool missing"
+LT="$(mktemp -d)"
+mkdir -p "${LT}/real" "${LT}/link"
+printf '#!/bin/sh\necho v26.0.0\n' > "${LT}/real/node"; chmod +x "${LT}/real/node"
+# link_unit PATH — run pack_link_tool node ${LT}/link with that PATH; prints its exit code.
+link_unit() {
+  PATH="$1" /bin/bash -c 'set -uo pipefail; source "$1"; pack_link_tool node "$2"; echo "rc=$?"' _ "${COMMON_SH}" "${LT}/link" 2>&1
+}
+link_ok() { [[ "$(readlink "${LT}/link/node")" == "${LT}/real/node" && "$("${LT}/link/node" 2>&1)" == "v26.0.0" ]]; }
+LPATH="${LT}/link:${LT}/real:/usr/bin:/bin"
+
+if [[ "$(link_unit "${LPATH}")" == "rc=0" ]] && link_ok; then
+  pass "first run: the link points at the real node and runs"
+else
+  fail "first run did not link node: $(ls -la "${LT}/link" | tr '\n' ' ')"
+fi
+if [[ "$(link_unit "${LPATH}")" == "rc=0" && "$(link_unit "${LPATH}")" == "rc=0" ]] && link_ok; then
+  pass "second and third run, link already there and first on PATH: still points at the real node"
+else
+  fail "re-run broke the link: node -> $(readlink "${LT}/link/node")"
+fi
+ln -sfn "${LT}/link/node" "${LT}/link/node"
+if [[ "$(link_unit "${LPATH}")" == "rc=0" ]] && link_ok; then
+  pass "link points at itself (left by an earlier broken re-run): repaired"
+else
+  fail "self-link was not repaired: node -> $(readlink "${LT}/link/node")"
+fi
+ln -sfn "${LT}/gone/node" "${LT}/link/node"
+if [[ "$(link_unit "${LPATH}")" == "rc=0" ]] && link_ok; then
+  pass "dangling link: repaired"
+else
+  fail "dangling link was not repaired: node -> $(readlink "${LT}/link/node")"
+fi
+if [[ "$(link_unit "${LT}/link:/usr/bin:/bin")" == "rc=0" ]] && link_ok; then
+  pass "node only reachable through the link: the working link is kept"
+else
+  fail "a working link was dropped: $(ls -la "${LT}/link" | tr '\n' ' ')"
+fi
+ln -sfn "${LT}/link/node" "${LT}/link/node"
+if [[ "$(link_unit "${LT}/link:/usr/bin:/bin")" == "rc=1" && ! -L "${LT}/link/node" && ! -e "${LT}/link/node" ]]; then
+  pass "node missing: exit 1, and a self-link is removed, not left to break PATH"
+else
+  fail "missing node was not handled: $(ls -la "${LT}/link" | tr '\n' ' ')"
+fi
+if [[ "$(link_unit "${LT}/link:/usr/bin:/bin")" == "rc=1" && ! -e "${LT}/link/node" ]]; then
+  pass "node missing, no link: exit 1, nothing made"
+else
+  fail "missing node made something: $(ls -la "${LT}/link" | tr '\n' ' ')"
+fi
+printf '#!/bin/sh\necho own\n' > "${LT}/link/node"; chmod +x "${LT}/link/node"
+if [[ "$(link_unit "${LPATH}")" == "rc=0" && ! -L "${LT}/link/node" && "$("${LT}/link/node")" == "own" ]]; then
+  pass "a real file at the link's place is left alone"
+else
+  fail "a real file was replaced by a link"
+fi
+rm -rf "${LT}"
+
+if ! grep -nE 'ln -s[a-z]* .*command -v|ln -s[a-z]* "\$\{_(node|pw)_bin\}"' "${INSTALL}" "${PACK_DIR}/harness.sh" \
+   && grep -q 'pack_link_tool node "${_PW_LINK_DIR}"' "${INSTALL}" \
+   && grep -q 'pack_link_tool playwright-cli "${_PW_LINK_DIR}"' "${INSTALL}" \
+   && grep -q 'pack_link_tool "${name}" "${HOME}/.local/bin"' "${PACK_DIR}/harness.sh"; then
+  pass "install.sh and harness.sh make their ~/.local/bin links through pack_link_tool only"
+else
+  fail "a ~/.local/bin link is still made from a plain 'command -v'"
+fi
+# The early repair, run as the pack runs it: a self-link and a dangling link go,
+# a working link stays.
+EARLY="$(sed -n '/^for _broken_link in/,/^done$/p' "${INSTALL}")"
+ET="$(mktemp -d)"; mkdir -p "${ET}/.local/bin"
+ln -s "${ET}/.local/bin/node" "${ET}/.local/bin/node"
+ln -s "${ET}/gone" "${ET}/.local/bin/playwright-cli"
+ln -s /bin/sh "${ET}/.local/bin/sh"
+early_out="$(HOME="${ET}" /bin/bash -c 'set -euo pipefail; warn() { echo "warn: $1"; }; eval "$1"' _ "${EARLY}" 2>&1)" || early_out="failed: ${early_out}"
+if [[ -n "${EARLY}" && ! -L "${ET}/.local/bin/node" && ! -L "${ET}/.local/bin/playwright-cli" && -L "${ET}/.local/bin/sh" ]] \
+   && [[ "$(grep -c '^warn: Removed broken link' <<< "${early_out}")" == "2" ]] \
+   && [[ "$(grep -n '^for _broken_link in' "${INSTALL}" | cut -d: -f1)" -lt "$(grep -n '^  kiro_cli_install' "${INSTALL}" | head -1 | cut -d: -f1)" ]]; then
+  pass "a broken node or playwright-cli link is removed before the first step that needs node"
+else
+  fail "the early repair of ~/.local/bin/node is missing, wrong or too late: ${early_out}"
+fi
+rm -rf "${ET}"
+
+header "skills step: working directory, user, re-run, HOME unset, failing npx"
+ST="$(mktemp -d)"
+# skills_unit NPX GIT TARGET [env args...] — run the step from ${ST}/start with
+# npx and git stubbed. NPX: ok | fail | none. GIT: ok | fail.
+# The npx stub records its working directory, user, HOME and arguments.
+skills_unit() {
+  local npx_mode="$1" git_mode="$2" target="$3"; shift 3
+  rm -rf "${ST}/bin" "${ST}/npx.ran" "${ST}/git.ran" "${ST}/out" "${ST}/start"
+  mkdir -p "${ST}/bin" "${ST}/start"
+  if [[ "${npx_mode}" != "none" ]]; then
+    cat > "${ST}/bin/npx" <<NPX
+#!/usr/bin/env bash
+{ echo "cwd=\$(pwd)"; echo "user=\$(id -un)"; echo "home=\${HOME:-}"; echo "args=\$*"; } > "${ST}/npx.ran"
+echo "npm warn exec The following package was not found and will be installed: skills"
+if [[ "${npx_mode}" == "fail" ]]; then
+  for i in \$(seq 1 3000); do echo "EACCES: permission denied, mkdir '/.agents'" >&2; done
+  exit 243
+fi
+mkdir -p .agents/skills/alpha .agents/skills/beta/references .claude/skills
+echo "alpha from npx" > .agents/skills/alpha/SKILL.md
+echo "beta from npx"  > .agents/skills/beta/SKILL.md
+echo "ref" > .agents/skills/beta/references/notes.md
+ln -s ../../.agents/skills/alpha .claude/skills/alpha
+echo '{}' > skills-lock.json
+NPX
+    chmod +x "${ST}/bin/npx"
+  fi
+  cat > "${ST}/bin/git" <<GIT
+#!/usr/bin/env bash
+echo "git \$*" >> "${ST}/git.ran"
+[[ "${git_mode}" == "ok" ]] || exit 128
+if [[ "\$1" == "clone" ]]; then
+  dest="\${@: -1}"
+  mkdir -p "\${dest}/skills/core-skills/alpha" "\${dest}/skills/specialized-skills/data/gamma"
+  echo "alpha from git" > "\${dest}/skills/core-skills/alpha/SKILL.md"
+  echo "gamma from git" > "\${dest}/skills/specialized-skills/data/gamma/SKILL.md"
+fi
+GIT
+  chmod +x "${ST}/bin/git"
+  (cd "${ST}/start" && env "$@" PATH="${ST}/bin:/usr/bin:/bin" bash -c \
+    'set -euo pipefail; source "$1"; install_aws_toolkit_skills "$2"' _ "${COMMON_SH}" "${target}") > "${ST}/out" 2>&1
+}
+skills_out() { { cat "${ST}/out" "${ST}/npx.ran" "${ST}/git.ran" 2>/dev/null || true; } | head -12 | tr '\n' ';'; }
+ran() { sed -n "s/^$1=//p" "${ST}/npx.ran" 2>/dev/null; }
+
+T1="${ST}/home/.kiro/skills"
+if skills_unit ok ok "${T1}" HOME="${ST}/home" \
+   && [[ "$(cat "${T1}/alpha/SKILL.md")" == "alpha from npx" && -f "${T1}/beta/references/notes.md" ]]; then
+  pass "skills land in <target>/<skill-name>/SKILL.md"
+else
+  fail "skills did not land in the target: $(skills_out)"
+fi
+if [[ "$(ran cwd)" == "${T1}".staging.* && "$(ran cwd)" != "${ST}/start" ]]; then
+  pass "npx runs in a staging directory beside the target, not in the caller's directory"
+else
+  fail "npx ran in the wrong directory: $(ran cwd)"
+fi
+if [[ -z "$(ls -A "${ST}/start")" ]] && ! compgen -G "${T1}.staging.*" > /dev/null \
+   && [[ ! -e "${T1}/.agents" && ! -e "${T1}/skills-lock.json" ]]; then
+  pass "nothing is left in the caller's directory, and the staging directory is removed"
+else
+  fail "the step left files behind: start=[$(ls -A "${ST}/start" | tr '\n' ' ')] $(ls -d "${T1}".staging.* 2>/dev/null)"
+fi
+if [[ "$(ran user)" == "$(id -un)" ]] && ! sed -n '/^install_aws_toolkit_skills()/,/^}/p' "${COMMON_SH}" | grep -q 'sudo'; then
+  pass "npx runs as the pack's own user, without sudo"
+else
+  fail "npx ran as $(ran user), or the step uses sudo"
+fi
+if [[ "$(ran args)" == "--yes skills add aws/agent-toolkit-for-aws/skills --yes" ]] && [[ ! -e "${ST}/git.ran" ]]; then
+  pass "same source as before (aws/agent-toolkit-for-aws/skills); no git clone when npx works"
+else
+  fail "npx arguments changed, or git ran as well: $(skills_out)"
+fi
+
+# Target already there: an old copy of a toolkit skill, the user's own skill,
+# and the folder tree earlier versions of this step left behind.
+mkdir -p "${T1}/mine" "${T1}/core-skills/alpha"
+echo "stale" > "${T1}/alpha/old-file.md"; echo "mine" > "${T1}/mine/SKILL.md"
+echo "nested" > "${T1}/core-skills/alpha/SKILL.md"
+if skills_unit ok ok "${T1}" HOME="${ST}/home" && skills_unit ok ok "${T1}" HOME="${ST}/home" \
+   && [[ "$(cat "${T1}/alpha/SKILL.md")" == "alpha from npx" && ! -e "${T1}/alpha/old-file.md" ]] \
+   && [[ "$(cat "${T1}/mine/SKILL.md")" == "mine" && ! -e "${T1}/core-skills" ]]; then
+  pass "target already exists: toolkit skills replaced, other skills kept, old nested tree removed"
+else
+  fail "re-run over an existing target went wrong: $(ls -R "${T1}" | head -20 | tr '\n' ' ') $(skills_out)"
+fi
+
+# HOME unset, as cloud-init can leave it. npm and git need a HOME.
+if skills_unit ok ok "${ST}/nohome/skills" -u HOME && [[ -f "${ST}/nohome/skills/alpha/SKILL.md" ]] \
+   && [[ -n "$(ran home)" && "$(ran home)" == "$(getent passwd "$(id -u)" | cut -d: -f6)" ]]; then
+  pass "HOME unset: npx gets the user's home from the passwd entry, skills still land in the target"
+else
+  fail "HOME unset was not handled: home=[$(ran home)] $(skills_out)"
+fi
+if skills_unit ok ok ".kiro/skills" -u HOME && [[ ! -e "${ST}/npx.ran" && -z "$(ls -A "${ST}/start")" ]] \
+   && [[ "$(grep -c 'skipping' "${ST}/out")" == "1" ]]; then
+  pass "a target that is not an absolute path (HOME was empty in the caller): one warning, nothing written, exit 0"
+else
+  fail "relative target was not refused cleanly: $(skills_out)"
+fi
+
+# npx fails with thousands of lines: one warning, then the git clone fallback.
+T2="${ST}/home2/skills"
+if skills_unit fail ok "${T2}" HOME="${ST}/home2" \
+   && [[ "$(grep -c 'npx skills add failed (exit 243' "${ST}/out")" == "1" ]] \
+   && [[ "$(grep -c 'EACCES' "${ST}/out")" -le 1 && "$(wc -l < "${ST}/out")" -lt 10 ]]; then
+  pass "failing npx: reported once with its exit code and last line, not thousands of lines"
+else
+  fail "failing npx was not reported once: $(wc -l < "${ST}/out") lines; $(skills_out)"
+fi
+if [[ "$(cat "${T2}/alpha/SKILL.md" 2>/dev/null)" == "alpha from git" && -f "${T2}/gamma/SKILL.md" && ! -e "${T2}/core-skills" ]]; then
+  pass "git clone fallback lands skills in the same flat layout"
+else
+  fail "fallback layout is wrong: $(ls -R "${T2}" 2>/dev/null | head -12 | tr '\n' ' ')"
+fi
+if skills_unit none ok "${ST}/home3/skills" HOME="${ST}/home3" && [[ -f "${ST}/home3/skills/gamma/SKILL.md" ]]; then
+  pass "no npx on the box: git clone fallback, exit 0"
+else
+  fail "missing npx broke the step: $(skills_out)"
+fi
+if skills_unit fail fail "${ST}/home4/skills" HOME="${ST}/home4" \
+   && [[ "$(grep -c 'git clone failed' "${ST}/out")" == "1" && -z "$(ls -A "${ST}/home4/skills")" ]] \
+   && ! compgen -G "${ST}/home4/skills.staging.*" > /dev/null; then
+  pass "npx and git both fail: two warnings, empty target, exit 0 (the pack goes on)"
+else
+  fail "double failure was not handled: $(skills_out)"
+fi
+rm -rf "${ST}"
+
+# ── AWS CLI default profile (pack_aws_default_profile, common.sh) ────────────
+# bootstrap exports AWS_PROFILE=default in /etc/profile.d/loki-aws.sh and
+# ~/.bashrc. For personal_assistant it wrote no ~/.aws/config, so in a login
+# shell `aws` stopped with "The config profile (default) could not be found".
+header "AWS default profile: files written, each shell kind, re-run, old box"
+AT="$(mktemp -d)"; mkdir -p "${AT}/bin" "${AT}/etc"
+BOOTSTRAP="${REPO_DIR}/deploy/bootstrap.sh"
+# The AWS CLI's own rule: a profile named in AWS_PROFILE must be in the config file.
+cat > "${AT}/bin/aws" <<'STUB'
+#!/bin/bash
+cfg="${HOME}/.aws/config"
+if [[ -n "${AWS_PROFILE:-}" ]] && ! grep -qE "^\[(profile )?${AWS_PROFILE}\]" "${cfg}" 2>/dev/null; then
+  echo "The config profile (${AWS_PROFILE}) could not be found" >&2; exit 255
+fi
+echo "instance-role region=${AWS_DEFAULT_REGION:-$(sed -n 's/^region = //p' "${cfg}" 2>/dev/null | head -1)}"
+STUB
+chmod +x "${AT}/bin/aws"
+# aws_render START_REGEX END_WORD — the AWS export lines of one bootstrap
+# heredoc, rendered the way the heredoc renders them (REGION filled in).
+aws_render() {
+  REGION=us-west-2 /bin/bash -c 'eval "cat <<__EOF__
+$(awk -v s="$1" -v e="$2" "\$0 ~ s {on=1; next} on && \$0 == e {exit} on" "$3" | grep "^export AWS_")
+__EOF__"' _ "$1" "$2" "${BOOTSTRAP}"
+}
+aws_render 'cat > /etc/profile.d/loki-aws.sh' AWSPROFILE > "${AT}/etc/loki-aws.sh"
+aws_render 'tee -a /home/ec2-user/.bashrc > /dev/null << ALIASES_BLOCK' ALIASES_BLOCK > "${AT}/etc/bashrc"
+# aws_in KIND HOME — run `aws` the way that shell kind sees it.
+aws_in() {
+  local files=""
+  case "$1" in
+    login)     files="${AT}/etc/loki-aws.sh ${AT}/etc/bashrc" ;;  # sudo -iu ec2-user, an SSM session
+    non-login) files="${AT}/etc/bashrc" ;;                        # bash started from a shell or a harness
+    service)   files="" ;;                                        # systemd unit, SSM Run Command
+  esac
+  env -i HOME="$2" PATH="${AT}/bin:/usr/bin:/bin" /bin/bash -c 'for f in $1; do source "$f"; done; aws sts get-caller-identity' _ "${files}" 2>&1
+}
+# aws_profile_unit HOME — run the helper; prints its exit code.
+aws_profile_unit() {
+  HOME="$1" /bin/bash -c 'set -uo pipefail; source "$1"; pack_aws_default_profile; echo "rc=$?"' _ "${COMMON_SH}" 2>&1
+}
+AWS_ADDED=$'# LowKey: the profile AWS_PROFILE=default names. No keys: the instance role is used.\n[default]'
+AWS_NOT_FOUND="The config profile (default) could not be found"
+AWS_WORKS="instance-role region=us-west-2"
+
+if grep -q '^export AWS_PROFILE=' "${AT}/etc/loki-aws.sh" && grep -q '^export AWS_PROFILE=' "${AT}/etc/bashrc" \
+   && grep -qxF 'export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-us-west-2}"' "${AT}/etc/loki-aws.sh"; then
+  pass "bootstrap's shell files still export AWS_PROFILE and the stack's region (unchanged)"
+else
+  fail "could not render bootstrap's shell files: $(cat "${AT}/etc/loki-aws.sh" "${AT}/etc/bashrc" | tr '\n' ' ')"
+fi
+
+mkdir -p "${AT}/old"
+if [[ "$(aws_in login "${AT}/old")" == "${AWS_NOT_FOUND}" && "$(aws_in non-login "${AT}/old")" == "${AWS_NOT_FOUND}" \
+   && "$(aws_in service "${AT}/old")" == "instance-role region=" ]]; then
+  pass "box from before the fix: login and non-login shells fail, the service environment works"
+else
+  fail "old box not reproduced: login=$(aws_in login "${AT}/old") non-login=$(aws_in non-login "${AT}/old") service=$(aws_in service "${AT}/old")"
+fi
+
+if [[ "$(aws_profile_unit "${AT}/old")" == "rc=0" && "$(cat "${AT}/old/.aws/config")" == "${AWS_ADDED}" \
+   && "$(stat -c '%a' "${AT}/old/.aws/config")" == "600" && "$(stat -c '%a' "${AT}/old/.aws")" == "700" \
+   && "$(ls -A "${AT}/old/.aws")" == "config" ]]; then
+  pass "pack run on that box: ~/.aws/config gets an empty [default], mode 600, and nothing else is written"
+else
+  fail "helper wrote: $(ls -lA "${AT}/old/.aws" 2>&1 | tr '\n' ' ') $(tr '\n' ' ' < "${AT}/old/.aws/config" 2>&1)"
+fi
+if ! grep -rqiE 'aws_access_key_id|aws_secret_access_key|aws_session_token|credential_process' "${AT}/old/.aws"; then
+  pass "no key, token or credential command in ~/.aws (credentials stay with the instance role)"
+else
+  fail "~/.aws holds a credential setting"
+fi
+aws_all_ok=1
+for kind in login non-login; do
+  [[ "$(aws_in "${kind}" "${AT}/old")" == "${AWS_WORKS}" ]] || { aws_all_ok=0; fail "${kind} after the pack run: $(aws_in "${kind}" "${AT}/old")"; }
+done
+[[ "${aws_all_ok}" == "1" ]] && pass "after the pack run: aws works in a login shell and a non-login shell, region from the shell files"
+if [[ "$(aws_in service "${AT}/old")" == "instance-role region=" ]]; then
+  pass "after the pack run: the service environment works as before, and the file gives it no region of its own"
+else
+  fail "service environment after the pack run: $(aws_in service "${AT}/old")"
+fi
+
+AWS_CFG_SUM="$(sha256sum "${AT}/old/.aws/config")"
+if [[ "$(aws_profile_unit "${AT}/old")" == "rc=0" && "$(aws_profile_unit "${AT}/old")" == "rc=0" \
+   && "$(sha256sum "${AT}/old/.aws/config")" == "${AWS_CFG_SUM}" ]]; then
+  pass "second and third run: the file is byte-for-byte the same (an existing [default] is never rewritten)"
+else
+  fail "re-run changed ~/.aws/config: $(tr '\n' ' ' < "${AT}/old/.aws/config")"
+fi
+
+mkdir -p "${AT}/own/.aws"; printf '[profile work]\nregion = eu-central-1' > "${AT}/own/.aws/config"
+if [[ "$(aws_profile_unit "${AT}/own")" == "rc=0" \
+   && "$(cat "${AT}/own/.aws/config")" == $'[profile work]\nregion = eu-central-1\n'"${AWS_ADDED}" \
+   && "$(aws_in login "${AT}/own")" == "${AWS_WORKS}" ]]; then
+  pass "config with the owner's own profile and no [default]: [default] is added, their profile is kept"
+else
+  fail "owner's config was not kept: $(tr '\n' ' ' < "${AT}/own/.aws/config")"
+fi
+
+# bootstrap's own step, cut out and run for the profile that used to be skipped.
+mkdir -p "${AT}/fresh" "${AT}/builder/.aws"
+printf '[default]\nregion = eu-west-1\noutput = json\n' > "${AT}/builder/.aws/config"
+AWS_CFG_SUM="$(sha256sum "${AT}/builder/.aws/config")"
+if [[ "$(aws_profile_unit "${AT}/builder")" == "rc=0" && "$(sha256sum "${AT}/builder/.aws/config")" == "${AWS_CFG_SUM}" ]]; then
+  pass "box that already has [default] (builder, account_assistant, a fresh install): the pack run does not touch the file"
+else
+  fail "an existing [default] was changed: $(tr '\n' ' ' < "${AT}/builder/.aws/config")"
+fi
+awk '/^# ---- AWS CLI default profile ----$/ {on=1} /^# ---- Enable linger/ {on=0} on' "${BOOTSTRAP}" > "${AT}/aws-step.sh"
+if [[ -s "${AT}/aws-step.sh" ]] \
+   && OC_HOME="${AT}/fresh" REGION=us-west-2 PROFILE_NAME=personal_assistant /bin/bash -c 'set -euo pipefail; step() { :; }; ok() { :; }; info() { :; }; chown() { :; }; source "$1"' _ "${AT}/aws-step.sh" >/dev/null 2>&1 \
+   && [[ "$(cat "${AT}/fresh/.aws/config")" == $'[default]\nregion = us-west-2\noutput = json' ]] \
+   && [[ "$(stat -c '%a' "${AT}/fresh/.aws/config")" == "600" && "$(ls -A "${AT}/fresh/.aws")" == "config" ]] \
+   && [[ "$(aws_in login "${AT}/fresh")" == "${AWS_WORKS}" ]]; then
+  pass "fresh install, personal_assistant: bootstrap writes ~/.aws/config with the stack's region and a login shell works"
+else
+  fail "bootstrap's AWS CLI step did not write a default profile for personal_assistant"
+fi
+# bootstrap's step run again, and on a box whose config holds the owner's profile.
+aws_bootstrap_step() {  # aws_bootstrap_step HOME
+  OC_HOME="$1" REGION=us-west-2 PROFILE_NAME=personal_assistant /bin/bash -c 'set -euo pipefail; step() { :; }; ok() { :; }; info() { :; }; chown() { :; }; source "$1"' _ "${AT}/aws-step.sh" >/dev/null 2>&1
+}
+AWS_CFG_SUM="$(sha256sum "${AT}/fresh/.aws/config")"
+mkdir -p "${AT}/sso/.aws"; printf '[profile work]\nsso_region = eu-central-1' > "${AT}/sso/.aws/config"  # no newline at the end
+if aws_bootstrap_step "${AT}/fresh" && [[ "$(sha256sum "${AT}/fresh/.aws/config")" == "${AWS_CFG_SUM}" ]] \
+   && aws_bootstrap_step "${AT}/sso" \
+   && [[ "$(cat "${AT}/sso/.aws/config")" == $'[profile work]\nsso_region = eu-central-1\n[default]\nregion = us-west-2\noutput = json' ]]; then
+  pass "bootstrap run again: the file is unchanged, and a config with the owner's own profile keeps it"
+else
+  fail "bootstrap's AWS CLI step rewrote an existing config: $(tr '\n' ' ' < "${AT}/sso/.aws/config")"
+fi
+# The repair has to come before the pack's first `aws` call (--from-secret),
+# or a re-run from a login shell on an old box stops before it is repaired.
+aws_fix_line="$(grep -nE '^if pack_aws_default_profile; then' "${INSTALL}" | head -1 | cut -d: -f1)"
+aws_first_call="$(grep -nE '(^|[^[:alnum:]_"-])aws [a-z0-9-]+ [a-z]' "${INSTALL}" | grep -v '^[0-9]*:[[:space:]]*#' | head -1 | cut -d: -f1)"
+if [[ -n "${aws_fix_line}" && -n "${aws_first_call}" && "${aws_fix_line}" -lt "${aws_first_call}" ]]; then
+  pass "install.sh calls pack_aws_default_profile before its first aws call"
+else
+  fail "install.sh must call pack_aws_default_profile before its first aws call (helper line ${aws_fix_line:-none}, first aws call line ${aws_first_call:-none})"
+fi
+rm -rf "${AT}"
+
 header "registry consistency"
 
 if grep -q "^  kirocrew:" "${REPO_DIR}/packs/registry.yaml" 2>/dev/null; then

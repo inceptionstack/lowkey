@@ -25,14 +25,19 @@ source "${SCRIPT_DIR}/../common.sh"
 # Installer accepts stable|latest|X.Y.Z (verified against claude.ai/install.sh).
 CLAUDE_CODE_VERSION_DEFAULT="2.1.332"
 PACK_ARG_VERSION="$(pack_config_get version "${CLAUDE_CODE_VERSION_DEFAULT}")"
-PACK_ARG_REGION="$(pack_config_get region "us-east-1")"
-PACK_ARG_MODEL="$(pack_config_get model "us.anthropic.claude-sonnet-4-6")"
-PACK_ARG_HAIKU_MODEL="$(pack_config_get "haiku-model" "us.anthropic.claude-haiku-4-5-20251001-v1:0")"
+# pack_option_get: not given on this run → as on the last run (common.sh).
+PACK_ARG_REGION="$(pack_option_get claude-code region "us-east-1")"
+PACK_ARG_MODEL="$(pack_option_get claude-code model "us.anthropic.claude-sonnet-4-6")"
+PACK_ARG_HAIKU_MODEL="$(pack_option_get claude-code "haiku-model" "us.anthropic.claude-haiku-4-5-20251001-v1:0")"
 SKIP_SMOKE_TEST=0
 # How Claude Code reaches its models. Flag only (not read from PACK_CONFIG):
 # a pack that installs Claude Code for its own use passes it explicitly.
-ACCESS="bedrock"
-TOOL_APPROVALS="allow-all"
+# Not given on this run → as on the last run: a bare re-run on a box where
+# Kiro Crew runs Claude Code must not pre-approve tools again.
+ACCESS="$(pack_option_remembered claude-code access)"
+case "${ACCESS}" in bedrock|login) ;; *) ACCESS="bedrock" ;; esac
+TOOL_APPROVALS="$(pack_option_remembered claude-code tool-approvals)"
+case "${TOOL_APPROVALS}" in allow-all|ask) ;; *) TOOL_APPROVALS="allow-all" ;; esac
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -121,19 +126,25 @@ fi
 # ── Install Claude Code ───────────────────────────────────────────────────────
 step "Installing Claude Code"
 
-if command -v claude &>/dev/null; then
-  CLAUDE_EXISTING="$(claude --version 2>/dev/null || echo unknown)"
-  log "claude already installed (${CLAUDE_EXISTING}) — reinstalling"
-fi
-
-# Use the official Claude Code native installer with a pinned version.
-# Download first, then execute — avoids partial-download execution race.
-curl -fsSL https://claude.ai/install.sh -o /tmp/claude-code-install.sh
-bash /tmp/claude-code-install.sh "${CC_VERSION}"
-rm -f /tmp/claude-code-install.sh
-
 # Add ~/.local/bin to PATH for current session (installer places binary there)
 export PATH="${HOME}/.local/bin:${PATH}"
+
+CLAUDE_EXISTING=""
+if command -v claude &>/dev/null; then
+  CLAUDE_EXISTING="$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+fi
+
+if [[ -n "${CLAUDE_EXISTING}" && "${CLAUDE_EXISTING}" == "${CC_VERSION}" ]]; then
+  # A re-run of the pack: the pinned version is already here.
+  ok "Claude Code ${CLAUDE_EXISTING} already installed — not reinstalled"
+else
+  [[ -z "${CLAUDE_EXISTING}" ]] || log "claude ${CLAUDE_EXISTING} installed, wanted ${CC_VERSION} — replacing"
+  # Use the official Claude Code native installer with a pinned version.
+  # Download first, then execute — avoids partial-download execution race.
+  curl -fsSL https://claude.ai/install.sh -o /tmp/claude-code-install.sh
+  bash /tmp/claude-code-install.sh "${CC_VERSION}"
+  rm -f /tmp/claude-code-install.sh
+fi
 
 if ! command -v claude &>/dev/null; then
   fail "claude command not found after install. Check PATH or install output."
@@ -393,6 +404,8 @@ else
 fi
 
 # ── Done ─────────────────────────────────────────────────────────────────────
+pack_options_save claude-code region "${REGION}" model "${MODEL}" haiku-model "${HAIKU_MODEL}" \
+  access "${ACCESS}" tool-approvals "${TOOL_APPROVALS}"
 write_done_marker "claude-code"
 if [[ "${ACCESS}" == "login" ]]; then
   printf "\n[PACK:claude-code] INSTALLED — claude %s ready (sign in with: claude, then /login)\n" "${CLAUDE_VERSION:-}"

@@ -14,7 +14,8 @@
 #                                    floor for Codex (Crew refuses Codex unsandboxed)
 #
 # The CLIs come from the sibling packs (packs/claude-code, packs/codex-cli):
-# this file runs their install.sh, it does not copy them.
+# this file runs their install.sh, it does not copy them. LOWKEY_PARENT_PACK
+# tells the sibling it runs inside this pack (step count, see common.sh).
 
 KIROCREW_HARNESSES=(kiro-cli claude-code codex-cli)
 KIROCREW_HARNESS_ACCESSES=(bedrock login)
@@ -144,11 +145,8 @@ kirocrew_harness_npm_global() {
 # kirocrew_harness_link_bin NAME — put an npm-global command where the
 # kirocrew-gateway unit's PATH finds it (~/.local/bin).
 kirocrew_harness_link_bin() {
-  local name="$1" src
-  src="$(command -v "${name}" 2>/dev/null || true)"
-  [[ -n "${src}" ]] || fail "${name} not found on PATH after install"
-  mkdir -p "${HOME}/.local/bin"
-  [[ "${src}" == "${HOME}/.local/bin/${name}" ]] || ln -sfn "${src}" "${HOME}/.local/bin/${name}"
+  local name="$1"
+  pack_link_tool "${name}" "${HOME}/.local/bin" || fail "${name} not found on PATH after install"
 }
 
 # kirocrew_harness_install HARNESS ACCESS MODEL REGION — install the harness
@@ -166,7 +164,7 @@ kirocrew_harness_install() {
       # would skip Kiro Crew's approval, deny and audit steps.
       local -a cc_args=(--region "${region}" --access "${access}" --tool-approvals ask)
       [[ -n "${model}" && "${access}" == "bedrock" ]] && cc_args+=(--model "${model}")
-      bash "${packs_dir}/claude-code/install.sh" "${cc_args[@]}"
+      LOWKEY_PARENT_PACK=kirocrew bash "${packs_dir}/claude-code/install.sh" "${cc_args[@]}"
       export PATH="${HOME}/.local/bin:${PATH}"
       # Fail here, not at the first chat: Kiro Crew's adapter runs this claude.
       local cc_have
@@ -178,7 +176,7 @@ kirocrew_harness_install() {
       kirocrew_harness_link_bin claude-agent-acp
       ;;
     codex-cli)
-      bash "${packs_dir}/codex-cli/install.sh" --region "${region}" --model "${model}"
+      LOWKEY_PARENT_PACK=kirocrew bash "${packs_dir}/codex-cli/install.sh" --region "${region}" --model "${model}"
       export PATH="$(npm prefix -g)/bin:${PATH}"
       if [[ "${access}" == "bedrock" ]]; then
         # Codex's built-in amazon-bedrock provider uses the AWS credential

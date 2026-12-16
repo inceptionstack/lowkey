@@ -13,7 +13,9 @@ Simple mode (`--simple`, or the default when you pass `-y`) asks you for only tw
 | `account_assistant` | `t4g.medium` (2 vCPU, 4 GiB) |
 | `personal_assistant` | `t4g.medium` |
 
-All instances are arm64 Graviton by default.
+All instances are arm64 Graviton.
+
+With the `builder` profile, an interactive simple install also lets you choose a bigger machine, up to `m7g.16xlarge` (64 vCPU, 256 GiB), and shows the monthly cost of each before you choose. See [builder instance sizes](/profiles/builder#instance-sizes). With `-y` there is no prompt: you get the default above unless you pass `--instance-type <type>`. A pack that needs more than the profile default (for example `openclaw` needs `t4g.xlarge`) is bumped to its minimum.
 
 ## Security services
 
@@ -22,6 +24,8 @@ All instances are arm64 Graviton by default.
 | `builder` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `account_assistant` | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `personal_assistant` | ❌ | ❌ | ❌ | ❌ | ❌ |
+
+These are account-wide: they cover the whole AWS account, not only the agent. The installer warns, shows the rough cost, and lets you say no before it turns anything on. With `-y` they stay on unless you pass `--security-services off`.
 
 See [Security services](/reference/security-services) for what each one does.
 
@@ -44,7 +48,9 @@ Default: `us-east-1`. Override with `AWS_REGION` / `AWS_DEFAULT_REGION` env var,
 
 ## VPC
 
-Simple mode creates a **new VPC** by default. Advanced mode prompts for VPC reuse if any tagged `loki:managed=true` VPC exists in the region.
+Simple mode and every `-y` install create a **new VPC**, also when other LowKey deployments exist in the region. To reuse a VPC, name it with `--vpc-id <vpc-id>`: the installer checks that it is `available`, that the stack that owns it (if any) is not being deleted and has not failed, and that it has public subnet(s) with an internet gateway route, and stops if it is not usable. Advanced mode without `-y` prompts for VPC reuse if a usable VPC tagged `loki:managed=true` exists in the region.
+
+A reused VPC stays owned by the deployment that created it. Uninstall that deployment last: deleting it removes the VPC's routes and subnets.
 
 | Setting | Default |
 |---|---|
@@ -60,7 +66,7 @@ The EC2 instance gets an instance profile with the profile-appropriate policy:
 | Profile | Managed policy |
 |---|---|
 | `builder` | `arn:aws:iam::aws:policy/AdministratorAccess` |
-| `account_assistant` | `arn:aws:iam::aws:policy/ReadOnlyAccess` + targeted tag/log writes |
+| `account_assistant` | `arn:aws:iam::aws:policy/ReadOnlyAccess` + Bedrock inference |
 | `personal_assistant` | Inline policy: Bedrock `InvokeModel` only |
 
 All profiles also get `AmazonSSMManagedInstanceCore` so you can SSM in.
@@ -88,7 +94,7 @@ Each pack has its own default model. The installer threads the right default per
 
 ## Environment naming
 
-Simple mode auto-generates an environment name: `<pack>-<sequence>-<timestamp-suffix>`.
+Simple mode auto-generates an environment name: `<pack>-<sequence>-<4 random hex digits>`. The suffix is random, so two installs started at the same moment get different names, and a name whose stack already exists is never picked.
 
 Example: `openclaw-1-4521`.
 

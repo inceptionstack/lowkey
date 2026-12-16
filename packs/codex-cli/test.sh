@@ -117,6 +117,104 @@ else
 fi
 
 # ── shell-profile.sh ─────────────────────────────────────────────────────────
+header "second run: config.toml merge"
+# The merge script inside install.sh, run for real on a file shaped like the
+# one a first run leaves: Codex wrote its marketplace table above our END line.
+CT="$(mktemp -d)"
+sed -n "/<<'PYEOF'/,/^PYEOF/p" "${INSTALL}" | sed '1d;$d' > "${CT}/merge.py"
+cat > "${CT}/config.toml" <<'TOML'
+# >>> managed by lowkey codex-cli pack >>>
+# Keys below are managed by packs/codex-cli/install.sh (builder agent).
+# Edits inside this block will be overwritten on pack re-run.
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+[marketplaces.agent-toolkit-for-aws]
+source_type = "git"
+source = "https://github.com/aws/agent-toolkit-for-aws.git"
+# <<< managed by lowkey codex-cli pack <<<
+TOML
+if [[ -s "${CT}/merge.py" ]] && PACK_MODEL=gpt-5.4 python3 "${CT}/merge.py" "${CT}/config.toml" >/dev/null \
+   && grep -q '^\[marketplaces.agent-toolkit-for-aws\]' "${CT}/config.toml" \
+   && grep -q '^source = "https://github.com/aws/agent-toolkit-for-aws.git"' "${CT}/config.toml"; then
+  pass "second run keeps a table Codex wrote inside the managed block"
+else
+  fail "second run dropped the marketplace table Codex wrote"
+fi
+cp "${CT}/config.toml" "${CT}/after-second.toml"
+if PACK_MODEL=gpt-5.4 python3 "${CT}/merge.py" "${CT}/config.toml" >/dev/null && cmp -s "${CT}/config.toml" "${CT}/after-second.toml" \
+   && [[ "$(grep -c '^approval_policy' "${CT}/config.toml")" == "1" && "$(grep -c '^\[marketplaces' "${CT}/config.toml")" == "1" ]]; then
+  pass "third run changes nothing in config.toml (no duplicate keys or tables)"
+else
+  fail "third run changed config.toml: $(tr '\n' ';' < "${CT}/config.toml")"
+fi
+# Bare keys must stay above the first [table], or TOML scopes them into it.
+if [[ "$(awk '/^\[/{t=1} /^(model|approval_policy|sandbox_mode) =/{ if (t) bad=1; n++ } END{ print (bad ? "bad" : n) }' "${CT}/config.toml")" == "3" ]]; then
+  pass "managed keys stay at the top level, above the kept table"
+else
+  fail "managed keys ended up under a table: $(tr '\n' ';' < "${CT}/config.toml")"
+fi
+# Codex on Bedrock: both merges run on every pack run, and Codex drops the
+# comment line above a [table] it re-adds, which is the END line of whichever
+# block is last. The file must stay one valid, unchanged file run after run.
+BEDROCK_PY="${PACK_DIR}/resources/bedrock-config.py"
+cat > "${CT}/config.toml" <<'TOML'
+# >>> managed by lowkey kirocrew pack (bedrock) >>>
+# Bedrock provider — managed by packs/kirocrew/install.sh.
+# Edits inside this block will be overwritten on pack re-run.
+model_provider = "amazon-bedrock"
+model = "openai.gpt-5.5"
+model_providers.amazon-bedrock.aws.region = "us-east-1"
+# <<< managed by lowkey kirocrew pack (bedrock) <<<
+
+# >>> managed by lowkey codex-cli pack >>>
+# Keys below are managed by packs/codex-cli/install.sh (builder agent).
+# Edits inside this block will be overwritten on pack re-run.
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+[marketplaces.agent-toolkit-for-aws]
+source_type = "git"
+source = "https://github.com/aws/agent-toolkit-for-aws.git"
+# <<< managed by lowkey codex-cli pack <<<
+TOML
+bedrock_rerun() {
+  PACK_MODEL=gpt-5.4 python3 "${CT}/merge.py" "${CT}/config.toml" >/dev/null || return 1
+  # Stand-in for Codex: the comment and blank lines above the table go.
+  python3 - "${CT}/config.toml" <<'PY' || return 1
+import re, sys
+s = open(sys.argv[1]).read()
+open(sys.argv[1], "w").write(re.sub(r"(?:#[^\n]*\n|\n)+(\[marketplaces)", r"\n\1", s))
+PY
+  python3 "${BEDROCK_PY}" "${CT}/config.toml" openai.gpt-5.5 --owner kirocrew --region us-east-1 >/dev/null
+}
+one_of_each() {
+  [[ "$(grep -c '^model_provider = ' "${CT}/config.toml")" == "1" \
+     && "$(grep -c '^model = ' "${CT}/config.toml")" == "1" \
+     && "$(grep -c '^approval_policy = ' "${CT}/config.toml")" == "1" \
+     && "$(grep -c '^# >>> managed by lowkey kirocrew pack (bedrock) >>>' "${CT}/config.toml")" == "1" \
+     && "$(grep -c '^# >>> managed by lowkey codex-cli pack >>>' "${CT}/config.toml")" == "1" \
+     && "$(grep -c '^\[marketplaces' "${CT}/config.toml")" == "1" ]]
+}
+if bedrock_rerun && bedrock_rerun && one_of_each; then
+  pass "Bedrock: a lost END line leaves no second model_provider key or headless block"
+else
+  fail "Bedrock: re-run left duplicate keys or blocks: $(tr '\n' ';' < "${CT}/config.toml")"
+fi
+cp "${CT}/config.toml" "${CT}/after-second.toml"
+if bedrock_rerun && cmp -s "${CT}/config.toml" "${CT}/after-second.toml"; then
+  pass "Bedrock: a further run changes nothing (no blank lines added)"
+else
+  fail "Bedrock: a further run changed config.toml: $(tr '\n' ';' < "${CT}/config.toml")"
+fi
+if python3 "${BEDROCK_PY}" "${CT}/config.toml" --remove --owner kirocrew >/dev/null \
+   && ! grep -q 'bedrock' "${CT}/config.toml" && grep -q '^approval_policy = ' "${CT}/config.toml"; then
+  pass "Bedrock: --remove takes the whole block out, with or without its END line"
+else
+  fail "Bedrock: --remove left lines behind: $(tr '\n' ';' < "${CT}/config.toml")"
+fi
+rm -rf "${CT}"
+
 header "resources/shell-profile.sh"
 PROFILE="${PACK_DIR}/resources/shell-profile.sh"
 

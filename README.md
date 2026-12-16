@@ -66,15 +66,16 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 | `--pack <name>` | Agent pack: `openclaw`, `claude-code`, `hermes`, `nemoclaw`, `kiro-cli`, `codex-cli`, `pi`, `ironclaw`, `roundhouse` |
 | `--profile <name>` | Permission profile: `builder`, `account_assistant`, `personal_assistant` |
 | `--method <method>` | Deploy method: `cfn` (CloudFormation) |
-| `--kirocrew-harness <name>` | `kirocrew` pack only. Code harness new chats start on: `kiro-cli` (default), `claude-code`, `codex-cli` |
+| `--kirocrew-harness <name>` | `kirocrew` pack only. Code harness new chats start on: `kiro-cli`, `claude-code`, `codex-cli`. Without the flag, the wizard preselects `claude-code` and a headless `-y` install keeps `kiro-cli` |
 | `--kirocrew-harness-access <type>` | Model access for `claude-code` / `codex-cli`: `bedrock` (default, instance role, no stored key) or `login` (sign in on the instance) |
 | `--kirocrew-harness-model <id>` | Default model of the first agent (a per-harness default is used when omitted). Claude Code on Bedrock defaults to `us.anthropic.claude-sonnet-5-5`; the wizard offers Sonnet 5.5, Opus 5.5 and Fable 5.2 |
+| `--security-services <on\|off>` | `builder` and `account_assistant` turn on five account-wide AWS security services (Security Hub, GuardDuty, Inspector, IAM Access Analyzer, AWS Config recorder; about $13 per month for a small account). `off` leaves all of them as they are. Default: the wizard asks; `-y` keeps them on and prints the warning |
 
 **Permission profiles:**
 
 | Profile | IAM | Instance | Use case |
 |---------|-----|----------|----------|
-| 🔴 `builder` | AdministratorAccess | t4g.xlarge | Build apps, deploy infra, manage pipelines |
+| 🔴 `builder` | AdministratorAccess | t4g.xlarge (choose up to m7g.16xlarge: 64 vCPU, 256GB) | Build apps, deploy infra, manage pipelines |
 | 🟡 `account_assistant` | ReadOnlyAccess + Bedrock | t4g.medium | Cost analysis, architecture review, debugging |
 | 🟢 `personal_assistant` | Bedrock only | t4g.medium | Writing, research, coding help, daily tasks |
 
@@ -469,13 +470,22 @@ Full details, wire-level schema, and source references: **[Telemetry & Privacy](
 
 | Component | Estimated Monthly Cost |
 |-----------|------------------------|
-| EC2 t4g.medium (24/7) | \~$25                  |
-| EC2 t4g.xlarge (24/7) (recommended for complex dev work) | \~$100                 |
+| EC2 t4g.medium (24/7), 2 vCPU / 4GB | \~$25                  |
+| EC2 t4g.large (24/7), 2 vCPU / 8GB | \~$49                  |
+| EC2 t4g.xlarge (24/7), 4 vCPU / 16GB (recommended for complex dev work) | \~$98                  |
+| EC2 t4g.2xlarge (24/7), 8 vCPU / 32GB (builder only) | \~$196                 |
+| EC2 m7g.2xlarge (24/7), 8 vCPU / 32GB, steady CPU at a flat price (builder only) | \~$238                 |
+| EC2 m7g.4xlarge (24/7), 16 vCPU / 64GB (builder only) | \~$477                 |
+| EC2 m7g.8xlarge (24/7), 32 vCPU / 128GB (builder only) | \~$953                 |
+| EC2 m7g.12xlarge (24/7), 48 vCPU / 192GB (builder only) | \~$1,430               |
+| EC2 m7g.16xlarge (24/7), 64 vCPU / 256GB, the monster for many agents (builder only) | \~$1,906               |
 | EBS volumes (40GB + 80GB) | \~$10                  |
 | Bedrock (moderate use, sonnet 4.6) (recommended: opus 4.6 for main tasks, sonnet 4.6 for subagents) assuming you're building every day. | $300–$2000 (or much more if you're very active on opus 4.6)             |
-| Security services | \~$5 (individually toggleable) |
+| Security services (account-wide, optional: the installer asks first; `--security-services off`) | \~$13 |
 |           |                        |
 |           |                        |
+
+EC2 prices are us-east-1 on-demand estimates for running 24/7, compute only; other regions cost up to about 60% more. t4g sizes are burstable: sustained CPU above their baseline bills extra (about $0.04 per vCPU-hour), while m7g has a flat price. The installer shows the monthly cost of every size before you choose, and asks you to confirm any size above about $300 a month. Pick a size up front with `--instance-type <type>`.
 
 Lowkey can estimate costs before provisioning resources and summarize your actual AWS spend at any time. Set [AWS Budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html) alerts during setup.
 

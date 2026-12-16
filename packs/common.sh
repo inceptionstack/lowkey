@@ -112,8 +112,14 @@ step() {
   local n total
   n=$(cat "$counter_file" 2>/dev/null || echo 0)
   n=$((n + 1))
-  echo "$n" > "$counter_file"
+  echo "$n" > "$counter_file" 2>/dev/null || true
   total=$(cat "$total_file" 2>/dev/null || echo "?")
+  # Never show a step number above the total: pack_banner sets the total, and
+  # this covers a step it could not count.
+  if [[ "$total" =~ ^[0-9]+$ ]] && (( n > total )); then
+    total="$n"
+    echo "$total" > "$total_file" 2>/dev/null || true
+  fi
   printf "\n${_CLR_BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${_CLR_NC}\n"
   printf "${_CLR_BOLD}  [%s/%s] %s${_CLR_NC}\n" "$n" "$total" "$1"
   printf "${_CLR_BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${_CLR_NC}\n\n"
@@ -155,6 +161,101 @@ pack_config_get() {
   echo "$default"
 }
 
+# ── Step counter ──────────────────────────────────────────────────────────────
+# _pack_steps_begin SCRIPT — make the total in /tmp/loki-step-total cover the
+# steps of SCRIPT (a pack's install.sh), so step() never counts past it.
+#   run by deploy/bootstrap.sh: it counted this pack's top-level `step` lines;
+#                               add the indented ones it did not count
+#   run by another pack:        add all of this pack's steps
+#                               (the caller sets LOWKEY_PARENT_PACK)
+#   run by hand:                start again at 0. The counter the bootstrap
+#                               left in /tmp is still there, and a re-run used
+#                               to count on from it ("[52/36]").
+# Steps inside an `if` are counted too, so the last step can be below the total.
+_pack_steps_begin() {
+  local script="$1" counter_file="/tmp/loki-step-counter" total_file="/tmp/loki-step-total"
+  local all=0 nested=0 total
+  [[ -f "${script}" ]] || return 0
+  all="$(grep -cE '^[[:space:]]*step ' "${script}" 2>/dev/null || true)"
+  nested="$(grep -cE '^[[:space:]]+step ' "${script}" 2>/dev/null || true)"
+  total="$(cat "${total_file}" 2>/dev/null || echo 0)"
+  [[ "${total}" =~ ^[0-9]+$ ]] || total=0
+  if [[ -n "${LOWKEY_PARENT_PACK:-}" ]]; then
+    total=$((total + ${all:-0}))
+  elif [[ -f "${PACK_CONFIG:-/tmp/loki-pack-config.json}" ]]; then
+    total=$((total + ${nested:-0}))
+  else
+    total="${all:-0}"
+    echo 0 > "${counter_file}" 2>/dev/null || true
+  fi
+  echo "${total}" > "${total_file}" 2>/dev/null || true
+}
+
+# ── Remembered install options ────────────────────────────────────────────────
+# deploy/bootstrap.sh hands a pack its options in PACK_CONFIG and deletes that
+# file when the install ends (it can hold secrets). A pack run again by hand
+# then saw no options and fell back to its defaults: another region, another
+# model, and for kirocrew another harness.
+#
+# So a pack saves the options it ran with, and a later run reads them for every
+# option it was not given:
+#   option on the command line  >  PACK_CONFIG  >  remembered  >  pack default
+#
+# The file is ~/.lowkey/packs/<pack>/install-options.json, owned by the user
+# the pack runs as, mode 600 in a 700 directory. It holds no secret: a pack
+# passes only names, ids and choices, and a key that looks like a secret is
+# refused here as well.
+
+# pack_options_file PACK — path of PACK's remembered options.
+pack_options_file() {
+  printf '%s\n' "${HOME}/.lowkey/packs/$1/install-options.json"
+}
+
+# pack_option_remembered PACK KEY — the remembered value, or nothing.
+pack_option_remembered() {
+  local file; file="$(pack_options_file "$1")"
+  [[ -f "${file}" ]] && command -v jq &>/dev/null || return 0
+  jq -r --arg k "$2" '.[$k] | select(type == "string")' "${file}" 2>/dev/null || true
+}
+
+# pack_option_get PACK KEY [DEFAULT] — KEY from this run's PACK_CONFIG, else
+# the remembered value, else DEFAULT.
+pack_option_get() {
+  local val; val="$(pack_config_get "$2" "")"
+  [[ -n "${val}" ]] || val="$(pack_option_remembered "$1" "$2")"
+  printf '%s\n' "${val:-${3:-}}"
+}
+
+# pack_options_save PACK KEY VALUE [KEY VALUE]... — replace PACK's remembered
+# options with the pairs given. Empty values are left out. Never fails the
+# install: a box that cannot save them behaves as it did before.
+pack_options_save() {
+  local pack="$1" file dir tmp json='{}'; shift
+  file="$(pack_options_file "${pack}")"; dir="$(dirname "${file}")"
+  if ! command -v jq &>/dev/null; then
+    warn "jq not found — install options not remembered for a later run"
+    return 0
+  fi
+  while (( $# >= 2 )); do
+    case "$1" in
+      from-secret) ;;   # the name of a secret, not its value
+      *key*|*token*|*password*|*secret*)
+        warn "install option '$1' looks like a secret — not remembered"; shift 2; continue ;;
+    esac
+    [[ -z "$2" ]] || json="$(jq -c --arg k "$1" --arg v "$2" '. + {($k): $v}' <<<"${json}")"
+    shift 2
+  done
+  if ( umask 077
+       mkdir -p "${dir}" && tmp="$(mktemp "${file}.XXXXXX")" \
+         && printf '%s\n' "${json}" > "${tmp}" && mv -f "${tmp}" "${file}" ) 2>/dev/null; then
+    chmod 700 "${dir}" 2>/dev/null || true
+    chmod 600 "${file}" 2>/dev/null || true
+  else
+    warn "Could not write ${file} — install options not remembered for a later run"
+  fi
+  return 0
+}
+
 # check_bedrockify_health PORT
 # Verify bedrockify is running and healthy on the given port.
 # Fails with a clear message if not reachable.
@@ -172,6 +273,7 @@ check_bedrockify_health() {
 pack_banner() {
   local name="$1"
   local action="${2:-INSTALLING}"
+  _pack_steps_begin "${BASH_SOURCE[1]:-}"
   printf "\n${_CLR_CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${_CLR_NC}\n"
   printf "${_CLR_CYAN}  [PACK:%s] %s${_CLR_NC}\n" "$name" "$action"
   printf "${_CLR_CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${_CLR_NC}\n\n"
@@ -280,40 +382,134 @@ run_optional_sidecar() {
 # Prefers 'npx skills add' (official method). Falls back to sparse git clone.
 # Best-effort: never fails the parent installer.
 # Duplicate loki-skills are overwritten by the toolkit (newer, preferred).
+#
+# 'skills add' has no target option: it writes ./.agents, ./.claude and
+# skills-lock.json into its working directory. cloud-init and SSM start a pack
+# in "/", where the pack's user cannot write. So it runs in a private staging
+# directory beside the target, and each skill is then copied to
+# <target_dir>/<skill-name>/SKILL.md, the one layout every agent reads.
 install_aws_toolkit_skills() {
   local target_dir="$1"
   local toolkit_repo="aws/agent-toolkit-for-aws"
   local toolkit_skills_path="skills"
 
-  mkdir -p "${target_dir}"
+  # cloud-init can start a pack with HOME unset; npm and git both need one.
+  local home="${HOME:-}"
+  [[ -n "${home}" ]] || home="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6 || true)"
 
+  local stage=""
+  if [[ "${target_dir}" != /* || -z "${home}" ]] || ! mkdir -p "${target_dir}" 2>/dev/null \
+     || ! stage="$(mktemp -d "${target_dir%/}.staging.XXXXXX" 2>/dev/null)"; then
+    warn "AWS Agent Toolkit skills: cannot write ${target_dir:-<empty path>} as $(id -un) — skipping (non-fatal)"
+    return 0
+  fi
+
+  local installed=0
   if command -v npx &>/dev/null; then
     log "Installing AWS Agent Toolkit skills via npx → ${target_dir}"
-    SKILLS_DIR="${target_dir}" npx --yes skills add "${toolkit_repo}/${toolkit_skills_path}" --yes \
-      2>&1 | grep -v "^npm warn" || true
-    if [[ -d "${target_dir}/core-skills" || -d "${target_dir}/specialized-skills" ]]; then
+    local rc=0
+    (cd "${stage}" && HOME="${home}" npx --yes skills add "${toolkit_repo}/${toolkit_skills_path}" --yes) \
+      > "${stage}/npx.log" 2>&1 || rc=$?
+    if [[ "${rc}" -eq 0 ]] && _toolkit_skills_copy "${stage}/.agents/skills" "${target_dir}"; then
+      installed=1
       ok "AWS Agent Toolkit skills installed → ${target_dir}"
-      return 0
+    else
+      # One line, not the tool's whole output.
+      local why
+      why="$(sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "${stage}/npx.log" | grep -v '^npm \(warn\|notice\)' | grep '[[:alnum:]]' | tail -1 | cut -c1-200 || true)"
+      warn "npx skills add failed (exit ${rc}${why:+: ${why}}) — falling back to git clone"
     fi
-    warn "npx skills add returned but skills dirs not found — falling back to git clone"
   fi
 
   # Fallback: sparse git clone of skills subtree
-  local tmp_clone; tmp_clone="$(mktemp -d)"
-  if git clone --depth=1 --filter=blob:none --sparse \
-      "https://github.com/${toolkit_repo}.git" "${tmp_clone}" 2>/dev/null; then
-    git -C "${tmp_clone}" sparse-checkout set "${toolkit_skills_path}" 2>/dev/null
-    if [[ -d "${tmp_clone}/${toolkit_skills_path}" ]]; then
-      cp -r "${tmp_clone}/${toolkit_skills_path}/." "${target_dir}/"
-      ok "AWS Agent Toolkit skills installed (git clone fallback) → ${target_dir}"
+  if [[ "${installed}" -eq 0 ]]; then
+    if HOME="${home}" git clone --depth=1 --filter=blob:none --sparse \
+        "https://github.com/${toolkit_repo}.git" "${stage}/clone" 2>/dev/null \
+       && HOME="${home}" git -C "${stage}/clone" sparse-checkout set "${toolkit_skills_path}" 2>/dev/null; then
+      if _toolkit_skills_copy "${stage}/clone/${toolkit_skills_path}" "${target_dir}"; then
+        installed=1
+        ok "AWS Agent Toolkit skills installed (git clone fallback) → ${target_dir}"
+      else
+        warn "AWS Agent Toolkit skills: sparse checkout empty — skipping"
+      fi
     else
-      warn "AWS Agent Toolkit skills: sparse checkout empty — skipping"
+      warn "AWS Agent Toolkit skills: git clone failed — skipping (non-fatal)"
     fi
-  else
-    warn "AWS Agent Toolkit skills: git clone failed — skipping (non-fatal)"
   fi
-  rm -rf "${tmp_clone}"
+
+  # Earlier versions of this step left the toolkit's own folder tree here
+  # (<target>/core-skills/<skill>/...), which no agent reads.
+  if [[ "${installed}" -eq 1 ]]; then
+    rm -rf "${target_dir}/core-skills" "${target_dir}/specialized-skills"
+  fi
+  rm -rf "${stage}"
   return 0
+}
+
+# Copy every skill under <src> (a directory that holds SKILL.md, at any depth)
+# to <target>/<skill-name>, replacing a skill of the same name.
+# Returns 1 when <src> holds no skill.
+_toolkit_skills_copy() {
+  local src="$1" target="$2" skill_md dir name n=0
+  [[ -d "${src}" ]] || return 1
+  while IFS= read -r skill_md; do
+    dir="$(dirname "${skill_md}")"; name="$(basename "${dir}")"
+    rm -rf "${target:?}/${name}"
+    cp -R "${dir}" "${target}/${name}" || return 1
+    n=$((n+1))
+  done < <(find "${src}" -name SKILL.md -type f | sort)
+  [[ "${n}" -gt 0 ]]
+}
+
+# ── pack_link_tool ────────────────────────────────────────────────────────────
+# Link a tool into a directory that is itself on PATH (e.g. ~/.local/bin).
+# Usage: pack_link_tool <name> <dir>
+# The tool is looked up with <dir> left out of PATH. On a second run <dir> is
+# first on PATH, so a plain `command -v` returns the link the first run made,
+# and `ln -sfn` would then point that link at itself.
+# A real file at <dir>/<name> is left alone.
+# Returns 0 when <dir>/<name> runs afterwards. Returns 1 when the tool is not
+# found; a link that is broken or points at itself is then removed.
+pack_link_tool() {
+  local name="$1" dir="${2%/}" link src="" path_without_dir
+  link="${dir}/${name}"
+  if [[ -e "${link}" && ! -L "${link}" ]]; then
+    [[ -x "${link}" ]]; return
+  fi
+  path_without_dir="$(printf '%s' "${PATH}" | tr ':' '\n' | grep -vxF -e "${dir}" -e "${dir}/" | paste -sd: - || true)"
+  if [[ -n "${path_without_dir}" ]]; then
+    src="$(PATH="${path_without_dir}" command -v "${name}" 2>/dev/null || true)"
+  fi
+  if [[ "${src}" == /* ]]; then
+    mkdir -p "${dir}" && ln -sfn "${src}" "${link}"
+    return
+  fi
+  # Not found elsewhere: keep a link that still works, drop one that does not.
+  [[ -x "${link}" ]] && return 0
+  [[ ! -L "${link}" ]] || rm -f "${link}"
+  return 1
+}
+
+# ── pack_aws_default_profile ──────────────────────────────────────────────────
+# Make sure ~/.aws/config has a [default] profile.
+# Usage: pack_aws_default_profile
+# deploy/bootstrap.sh exports AWS_PROFILE=default in /etc/profile.d/loki-aws.sh
+# and ~/.bashrc (OpenClaw's SDK check wants the variable set). With it set, the
+# AWS CLI and botocore refuse to run unless the config file has that profile:
+# "The config profile (default) could not be found".
+# The profile added here is empty on purpose. No keys: credentials still come
+# from the EC2 instance role. No region: a pack run by hand may not know the
+# stack's region, so the region keeps coming from where it came from before
+# (AWS_DEFAULT_REGION in the shell files, else the instance metadata).
+# A [default] profile that is already there is left as it is, and
+# ~/.aws/credentials is never read or written.
+pack_aws_default_profile() {
+  local cfg="${HOME}/.aws/config"
+  grep -qE '^\[default\]' "${cfg}" 2>/dev/null && return 0
+  ( umask 077
+    mkdir -p "${HOME}/.aws"
+    [[ ! -s "${cfg}" ]] || printf '\n' >> "${cfg}"
+    printf '# LowKey: the profile AWS_PROFILE=default names. No keys: the instance role is used.\n[default]\n' >> "${cfg}" )
 }
 
 # ── install_aws_mcp_proxy ─────────────────────────────────────────────────────
@@ -362,4 +558,49 @@ MCPJSON
   ${uvx_cmd} "mcp-proxy-for-aws@${MCP_PROXY_VERSION}" --help &>/dev/null &
   ok "mcp-proxy-for-aws@${MCP_PROXY_VERSION} configured (region: ${region})"
   return 0
+}
+
+# ── kiro_cli_install ──────────────────────────────────────────────────────────
+# Install Kiro CLI with the upstream installer, also on a box that has it.
+#
+# The upstream installer asks on a terminal before it replaces an existing
+# install, and exits 1 when there is no terminal (SSM run-command, cloud-init).
+# A second pack run used to stop there. So:
+#   - already at the stable channel's latest version → nothing is installed
+#   - older, or version unknown                      → replaced with --force
+#   - present, but the latest version cannot be read → kept as it is
+#
+# Usage: kiro_cli_install [RUNNER...]
+#   RUNNER: the command that runs the installer script (default: bash),
+#           for example: sudo -H -u ec2-user bash
+KIRO_CLI_INSTALLER_URL="${KIRO_CLI_INSTALLER_URL:-https://cli.kiro.dev/install}"
+KIRO_CLI_MANIFEST_URL="${KIRO_CLI_MANIFEST_URL:-https://prod.download.cli.kiro.dev/stable/latest/manifest.json}"
+kiro_cli_install() {
+  local -a runner=("$@")
+  [[ ${#runner[@]} -gt 0 ]] || runner=(bash)
+  local semver='[0-9]+\.[0-9]+\.[0-9]+' have="" want=""
+
+  if command -v kiro-cli &>/dev/null; then
+    have="$(kiro-cli --version 2>/dev/null | grep -oE "${semver}" | head -1 || true)"
+    want="$(curl -fsSL --retry 2 --max-time 30 "${KIRO_CLI_MANIFEST_URL}" 2>/dev/null \
+      | grep -oE "\"version\"[[:space:]]*:[[:space:]]*\"${semver}\"" | head -1 | grep -oE "${semver}" || true)"
+    if [[ -z "${want}" ]]; then
+      warn "Could not read the latest Kiro CLI version — keeping the installed one (${have:-unknown})"
+      return 0
+    fi
+    if [[ -n "${have}" && "$(printf '%s\n%s\n' "${have}" "${want}" | sort -V | tail -1)" == "${have}" ]]; then
+      ok "Kiro CLI ${have} already installed (latest: ${want}) — not reinstalled"
+      return 0
+    fi
+    log "kiro-cli ${have:-unknown} installed, latest is ${want} — upgrading"
+  fi
+
+  local script; script="$(mktemp /tmp/install-kiro-cli.XXXXXX)"
+  chmod 644 "${script}"   # RUNNER may be another user
+  curl -fsSL "${KIRO_CLI_INSTALLER_URL}" -o "${script}" || { rm -f "${script}"; return 1; }
+  # --force: replace without asking. On a box without Kiro CLI it changes nothing.
+  local rc=0
+  "${runner[@]}" "${script}" --force || rc=$?
+  rm -f "${script}"
+  return "${rc}"
 }
