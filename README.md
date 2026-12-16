@@ -66,7 +66,7 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 | `--pack <name>` | Agent pack: `openclaw`, `claude-code`, `hermes`, `nemoclaw`, `kiro-cli`, `codex-cli`, `pi`, `ironclaw`, `roundhouse` |
 | `--profile <name>` | Permission profile: `builder`, `account_assistant`, `personal_assistant` |
 | `--method <method>` | Deploy method: `cfn` (CloudFormation) |
-| `--kirocrew-harness <name>` | `kirocrew` pack only. Code harness new chats start on: `kiro-cli` (default), `claude-code`, `codex-cli` |
+| `--kirocrew-harness <name>` | `kirocrew` pack only. Code harness new chats start on: `kiro-cli`, `claude-code`, `codex-cli`. Without the flag, the wizard preselects `claude-code` and a headless `-y` install keeps `kiro-cli` |
 | `--kirocrew-harness-access <type>` | Model access for `claude-code` / `codex-cli`: `bedrock` (default, instance role, no stored key) or `login` (sign in on the instance) |
 | `--kirocrew-harness-model <id>` | Default model of the first agent (a per-harness default is used when omitted). Claude Code on Bedrock defaults to `us.anthropic.claude-sonnet-5-5`; the wizard offers Sonnet 5.5, Opus 5.5 and Fable 5.2 |
 | `--security-services <on\|off>` | `builder` and `account_assistant` turn on five account-wide AWS security services (Security Hub, GuardDuty, Inspector, IAM Access Analyzer, AWS Config recorder; about $13 per month for a small account). `off` leaves all of them as they are. Default: the wizard asks; `-y` keeps them on and prints the warning |
