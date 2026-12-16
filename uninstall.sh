@@ -24,17 +24,32 @@ ok()    { echo -e "${GREEN}✓${NC} $1"; }
 warn()  { echo -e "${YELLOW}⚠${NC} $1"; }
 fail()  { echo -e "${RED}✗${NC} $1"; exit 1; }
 
+# Where questions are read from. Standard input by default. With
+# `curl ... | bash`, standard input is this script itself, so
+# use_terminal_when_piped moves the questions to the terminal.
+ASK_FD=0
+SCRIPT_ON_STDIN=false
+[[ -z "${BASH_SOURCE[0]:-}" ]] && SCRIPT_ON_STDIN=true
+
+use_terminal_when_piped() {
+  $SCRIPT_ON_STDIN || return 0
+  if ! { exec 3</dev/tty; } 2>/dev/null; then
+    fail "No terminal to ask questions on, so nothing was removed. Run this from a terminal, or save the script first and run: bash uninstall.sh"
+  fi
+  ASK_FD=3
+}
+
 prompt() {
   local text="$1" var="$2" default="${3:-}"
   local display="$text"; [[ -n "$default" ]] && display="$text [$default]"
-  read -rp "$(echo -e "${BOLD}${display}:${NC} ")" value
+  read -u "$ASK_FD" -rp "$(echo -e "${BOLD}${display}:${NC} ")" value
   eval "$var=\"\${value:-$default}\""
 }
 
 confirm() {
   local text="$1" default="${2:-default_no}"
   local hint="[y/N]"; [[ "$default" == "default_yes" ]] && hint="[Y/n]"
-  read -rp "$(echo -e "${BOLD}${text} ${hint}:${NC} ")" answer
+  read -u "$ASK_FD" -rp "$(echo -e "${BOLD}${text} ${hint}:${NC} ")" answer
   case "$default" in
     default_yes) [[ ! "$answer" =~ ^[Nn]$ ]] ;;
     *)           [[ "$answer" =~ ^[Yy]$ ]] ;;
@@ -94,7 +109,7 @@ resolve_tf_state() {
 
 # Check if TF state file exists at the resolved location.
 tf_state_exists() {
-  aws s3api head-bucket --bucket "$_TF_BUCKET" --region "$SCAN_REGION" 2>/dev/null \
+  aws s3api head-bucket --bucket "$_TF_BUCKET" --region "$SCAN_REGION" &>/dev/null \
     && aws s3api head-object --bucket "$_TF_BUCKET" --key "$_TF_KEY" --region "$SCAN_REGION" &>/dev/null
 }
 
@@ -108,7 +123,7 @@ show_banner() {
   printf "${RED}║${NC}  %-42s${RED}║${NC}\n" "v${UNINSTALLER_VERSION}"
   echo -e "${RED}╚══════════════════════════════════════════════╝${NC}"
   echo ""
-  warn "This script ${BOLD}permanently destroys${NC}${YELLOW} Lowkey deployments and all their resources."
+  warn "This script ${BOLD}permanently destroys${NC}${YELLOW} Lowkey deployments."
   warn "There is NO undo. Data on EC2 instances will be LOST."
   echo ""
 }
@@ -384,21 +399,22 @@ confirm_destruction() {
   echo ""
 
   for i in "${TARGETS[@]}"; do
-    echo -e "    ${RED}✗${NC} ${VPC_IDS[$i]}  (${WATERMARKS[$i]}) — VPC, EC2, IAM, all resources"
+    echo -e "    ${RED}✗${NC} ${VPC_IDS[$i]}  (${WATERMARKS[$i]}) — VPC, EC2 instance, IAM"
     print_teardown_plan "$i"
     warn_shared_vpc_bpa "$i"
   done
 
   echo ""
-  warn "EC2 instance data will be LOST. EBS volumes will be DELETED."
-  warn "Security services (GuardDuty, SecurityHub, etc.) may be disabled."
+  warn "The EC2 instance and its root volume will be DELETED: data on them is LOST."
+  warn "A separate data volume is NOT deleted. It stays in EC2 → Volumes, and is billed, until you delete it."
+  warn "Security services (GuardDuty, SecurityHub, etc.) are NOT disabled. They stay on."
   echo ""
 
   confirm "Are you SURE you want to destroy these deployments?" || { echo "Aborted."; exit 0; }
   echo ""
   echo -e "  ${RED}Type the word ${BOLD}DESTROY${NC}${RED} to confirm:${NC}"
   local answer
-  read -rp "  > " answer
+  read -u "$ASK_FD" -rp "  > " answer
   [[ "$answer" == "DESTROY" ]] || { echo "Aborted."; exit 0; }
   echo ""
 }
@@ -492,13 +508,16 @@ try_delete_cfn_stack() {
 
   while true; do
     local status
-    status=$(aws cloudformation describe-stacks --stack-name "$stack_name" --region "$SCAN_REGION" \
-      --query 'Stacks[0].StackStatus' --output text 2>&1 || echo "DELETE_COMPLETE")
+    if ! status=$(aws cloudformation describe-stacks --stack-name "$stack_name" --region "$SCAN_REGION" \
+      --query 'Stacks[0].StackStatus' --output text 2>&1); then
+      # A deleted stack answers "does not exist". Any other error: ask again.
+      if [[ "$status" == *"does not exist"* ]]; then status="DELETE_COMPLETE"
+      else status="could not read the stack status, trying again"; fi
+    fi
     echo -ne "\r  Status: ${status}              "
     case "$status" in
       DELETE_COMPLETE)     echo ""; return 0 ;;
       *DELETE_FAILED*)     echo ""; warn "Stack delete failed — will try manual cleanup"; return 1 ;;
-      *does\ not\ exist*) echo ""; return 0 ;;
       *)                   sleep 15 ;;
     esac
   done
@@ -767,14 +786,14 @@ offer_state_cleanup() {
 
     # TF state bucket (tagged or conventional)
     resolve_tf_state "$i"
-    if aws s3api head-bucket --bucket "$_TF_BUCKET" --region "$SCAN_REGION" 2>/dev/null; then
+    if aws s3api head-bucket --bucket "$_TF_BUCKET" --region "$SCAN_REGION" &>/dev/null; then
       found=true; buckets+=("$_TF_BUCKET")
       echo -e "    Terraform state bucket: ${YELLOW}${_TF_BUCKET}${NC}"
     fi
 
     # CFN template bucket
     local cfn_bucket="${wm}-cfn-templates-${ACCOUNT_ID}"
-    if aws s3api head-bucket --bucket "$cfn_bucket" --region "$SCAN_REGION" 2>/dev/null; then
+    if aws s3api head-bucket --bucket "$cfn_bucket" --region "$SCAN_REGION" &>/dev/null; then
       found=true; buckets+=("$cfn_bucket")
       echo -e "    CFN template bucket:    ${YELLOW}${cfn_bucket}${NC}"
     fi
@@ -783,11 +802,37 @@ offer_state_cleanup() {
   $found || { ok "No leftover state resources found"; return; }
 
   echo ""
-  confirm "Delete these state/template resources too?" || return
+  # "return 0": a plain return would pass on the "no" and end the run with exit 1.
+  confirm "Delete these state/template resources too?" || return 0
 
   for b in "${buckets[@]}"; do
-    aws s3 rb "s3://${b}" --force --region "$SCAN_REGION" 2>/dev/null || warn "Could not delete ${b}"
-    ok "Deleted bucket: ${b}"
+    # "Deleted" is printed only after a check that the bucket is gone.
+    if empty_bucket_versions "$b" \
+      && aws s3 rb "s3://${b}" --force --region "$SCAN_REGION" &>/dev/null \
+      && ! aws s3api head-bucket --bucket "$b" --region "$SCAN_REGION" &>/dev/null; then
+      ok "Deleted bucket: ${b}"
+    else
+      warn "Could not delete ${b}: it is still there"
+    fi
+  done
+}
+
+# Remove every object version and delete marker from a bucket. The template
+# bucket is versioned, and `aws s3 rb --force` cannot empty a versioned bucket.
+empty_bucket_versions() {
+  local b="$1" kind batch out
+  for kind in Versions DeleteMarkers; do
+    while true; do
+      # shortcut: 100 per call keeps the request inside one command-line
+      # argument; move to a file:// payload if keys get very long.
+      batch=$(aws s3api list-object-versions --bucket "$b" --region "$SCAN_REGION" --max-items 100 \
+        --query "{Objects: ${kind}[].{Key: Key, VersionId: VersionId}, Quiet: \`true\`}" \
+        --output json 2>/dev/null) || return 1
+      [[ "$batch" == *'"Key"'* ]] || break
+      # delete-objects exits 0 even when some keys are refused; it lists them.
+      out=$(aws s3api delete-objects --bucket "$b" --region "$SCAN_REGION" --delete "$batch" 2>/dev/null) || return 1
+      [[ "$out" != *'"Errors"'* ]] || return 1
+    done
   done
 }
 
@@ -812,6 +857,7 @@ show_done() {
 # Main
 # ============================================================================
 main() {
+  use_terminal_when_piped
   show_banner
   preflight
   discover_deployments
