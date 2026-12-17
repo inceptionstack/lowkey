@@ -551,12 +551,11 @@ fi
 DATA_VOL_GB="$(registry_get_data_vol "${PACK_NAME}")"
 step "Data Volume (pack requests ${DATA_VOL_GB}GB)"
 if [[ "${DATA_VOL_GB}" -gt 0 ]]; then
+  # The template attaches the data disk at launch, so it is here by now or it
+  # will never be: new installs have none (DataVolumeSize 0), older ones do.
   DATA_DEV=""
-  for attempt in 1 2 3; do
-    for dev in /dev/sdb /dev/nvme1n1 /dev/xvdb; do
-      [ -b "$dev" ] && DATA_DEV="$dev" && break 2
-    done
-    info "Waiting for data volume (attempt $attempt)..." && sleep 10
+  for dev in /dev/sdb /dev/nvme1n1 /dev/xvdb; do
+    [ -b "$dev" ] && DATA_DEV="$dev" && break
   done
   if [ -n "$DATA_DEV" ]; then
     blkid "$DATA_DEV" | grep -q ext4 || mkfs.ext4 "$DATA_DEV"
@@ -565,7 +564,7 @@ if [[ "${DATA_VOL_GB}" -gt 0 ]]; then
     UUID=$(blkid -s UUID -o value "$DATA_DEV")
     grep -q "$UUID" /etc/fstab || echo "UUID=$UUID /mnt/ebs-data ext4 defaults,nofail 0 2" >> /etc/fstab
   else
-    fail "Data volume not found (expected ${DATA_VOL_GB}GB EBS)!"
+    info "No data disk on this machine — the pack's data folder stays on the root disk"
   fi
 else
   info "Pack requests no data volume — skipping mount"

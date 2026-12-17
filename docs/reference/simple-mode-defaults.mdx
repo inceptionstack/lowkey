@@ -37,15 +37,15 @@ Default: `us-east-1`. Override with `AWS_REGION` / `AWS_DEFAULT_REGION` env var,
 
 The root volume is the disk the machine works on: home, repos, builds, Docker and caches. Its size follows the profile, not the pack or the instance size:
 
-| Profile | Root volume (encrypted gp3) | About, per month (us-east-1) |
-|---|---|---|
-| `builder` | 500 GB | $40 |
-| `account_assistant` | 40 GB | $3 |
-| `personal_assistant` | 40 GB | $3 |
+| Profile | Root volume (encrypted gp3) | Data volume | Disks, per month (us-east-1, gp3 at $0.08 per GB-month) |
+|---|---|---|---|
+| `builder` | 500 GB | none | $40.00 |
+| `account_assistant` | 256 GB | none | $20.48 |
+| `personal_assistant` | 80 GB | none | $6.40 |
 
-Every pack also gets the template's 80 GB data volume (about $6 a month). Only OpenClaw and Troika mount it, at `/mnt/ebs-data`, for `~/.openclaw`.
+The same holds for every pack. No install gets a separate data volume: OpenClaw and Troika keep `~/.openclaw` on the root volume.
 
-A machine installed before the 500 GB default keeps its 40 GB root volume. See [growing a disk in place](/reference/cloudformation#growing-a-disk-in-place).
+A machine installed before December 2026 keeps what it has: a 40 GB root volume (500 GB for a builder installed on 17 December 2026) and an 80 GB data volume, which only OpenClaw and Troika mount, at `/mnt/ebs-data`. See [growing a disk in place](/reference/cloudformation#growing-a-disk-in-place).
 
 ## VPC
 
