@@ -1626,6 +1626,20 @@ for side in wizard pack; do
     || fail "${side}: codex-cli on bedrock default is '${got}', not openai.gpt-6.2-sol"
 done
 
+# A Codex model with no quota: the preflight warns (429) and goes on.
+WIZ_THROTTLE="$(sed -n '/^_warn_codex_model_throttled() {/,/^}/p' "${WIZARD}")"
+wiz_throttle() {  # wiz_throttle AWS_OUTPUT AWS_RC → what the check printed, then its exit code
+  ( eval "${WIZ_THROTTLE}"; warn() { echo "WARN $1"; }
+    aws() { echo "probed ${4}" >&3; echo "$AWS_OUT" >&2; return "$AWS_RC"; }
+    AWS_OUT="$1" AWS_RC="$2"; _warn_codex_model_throttled openai.gpt-6.3-astra us-east-1 3>/dev/null; echo "rc=$?" )
+}
+got="$(wiz_throttle "An error occurred (ThrottlingException) when calling the Converse operation: Too many tokens" 254)"
+[[ "${got}" == "WARN "*"openai.gpt-6.3-astra"*"429 Too Many Requests"*"rc=0" ]] && pass "wizard: a throttled Codex model gets a 429 quota warning, install goes on" \
+  || fail "wizard: throttled Codex model: got '${got}'"
+[[ "$(wiz_throttle "An error occurred (ValidationException): The provided request is not valid" 254)" == "rc=0" ]] \
+  && pass "wizard: a Codex model with quota gets no quota warning" || fail "wizard: quota warning shown for a model that is not throttled"
+[[ "$(wiz_throttle "" 0)" == "rc=0" ]] && pass "wizard: a Codex model that answers gets no quota warning" || fail "wizard: quota warning shown for a model that answered"
+
 # The model step itself, with gum stubbed. wiz_model HARNESS ACCESS PICK [MODEL_FLAG] [AUTO_YES]
 # prints "<model>|<what the model step showed>". PICK is the 1-based entry of
 # the model list to take; 0 presses Enter (takes the preselected entry).
@@ -1633,6 +1647,7 @@ WIZ_COLLECT="$(sed -n '/^collect_kirocrew_harness() {/,/^}/p' "${WIZARD}")"
 wiz_model() {
   ( eval "${WIZ_BLOCK}"; eval "${WIZ_COLLECT}"
     ok() { :; }; info() { :; }; GUM=gum; shown=""
+    _warn_codex_model_throttled() { echo "$1" >> "${WIZ_PROBED}"; }
     AUTO_YES="${5:-false}"; PROFILE_NAME=""; PRESELECT_PACK=""; pick="$3"
     _KC_FLAG_HARNESS="$1"; _KC_FLAG_HARNESS_ACCESS="$2"; _KC_FLAG_HARNESS_MODEL="${4:-}"
     _gum_or_die() {  # VAR gum choose --header H --selected S CHOICE...
@@ -1644,6 +1659,7 @@ wiz_model() {
     collect_kirocrew_harness >/dev/null
     echo "${KIROCREW_HARNESS_MODEL}|${shown}" )
 }
+WIZ_PROBED="$(mktemp)"
 CC_LIST="list:Claude Sonnet 5.5 (default),Claude Opus 5.5,Claude Fable 5.2"
 wiz_case() {  # wiz_case NAME WANT ARGS...
   local name="$1" want="$2" got; shift 2
@@ -1662,6 +1678,10 @@ wiz_case "Codex on Bedrock, 2nd entry → GPT-6.3 Astra"      "openai.gpt-6.3-as
 wiz_case "Codex on Bedrock, 3rd entry → GPT-6.1 Terra"      "openai.gpt-6.1-terra|${CX_LIST}" codex-cli bedrock 3
 wiz_case "Codex on Bedrock, -y → GPT-6.2 Sol, nothing asked" "openai.gpt-6.2-sol|" codex-cli bedrock 0 "" true
 wiz_case "Codex on Bedrock, model flag kept, nothing asked" "openai.gpt-5.5|" codex-cli bedrock 0 "openai.gpt-5.5"
+[[ "$(tr '\n' ' ' < "${WIZ_PROBED}")" == "openai.gpt-6.2-sol openai.gpt-6.3-astra openai.gpt-6.1-terra " ]] \
+  && pass "wizard model step: a picked Codex model gets the quota check; Claude, -y and a model flag do not" \
+  || fail "wizard model step: quota check ran for: $(tr '\n' ' ' < "${WIZ_PROBED}")"
+rm -f "${WIZ_PROBED}"
 wiz_case "Codex with login: free text, unchanged"           "gpt-5.4|text:gpt-5.4"   codex-cli login 0
 wiz_case "Kiro CLI: no model step"                           "|"                      kiro-cli "" 0
 
@@ -1672,6 +1692,7 @@ wiz_case "Kiro CLI: no model step"                           "|"                
 wiz_harness() {
   ( eval "${WIZ_BLOCK}"; eval "${WIZ_COLLECT}"
     ok() { :; }; info() { :; }; GUM=gum; preselected=""
+    _warn_codex_model_throttled() { :; }
     AUTO_YES="${3:-false}"; PROFILE_NAME=""; PRESELECT_PACK=""; pick="$1"; gum_rc="${4:-0}"
     _KC_FLAG_HARNESS="${2:-}"; _KC_FLAG_HARNESS_ACCESS=""; _KC_FLAG_HARNESS_MODEL=""
     _gum_or_die() {  # VAR gum choose --header H --selected S CHOICE...

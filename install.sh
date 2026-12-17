@@ -2075,6 +2075,25 @@ _bedrock_access_guidance() {
   confirm_or_abort "Continue with the install anyway?" "default_yes"
 }
 
+# A model whose tokens-per-minute quota is 0 (a new model the account was never
+# granted) answers every Codex chat with "429 Too Many Requests". A one-token
+# converse on the model's global inference profile is throttled the same way;
+# a model with quota answers or refuses the request as invalid. Non-fatal.
+_warn_codex_model_throttled() {
+  local codex_model="$1" probe_region="$2" err=""
+  err=$(aws bedrock-runtime converse \
+      --model-id "global.${codex_model}" \
+      --messages '[{"role":"user","content":[{"text":"ping"}]}]' \
+      --inference-config '{"maxTokens":1}' \
+      --region "$probe_region" 2>&1 >/dev/null) && return 0
+  grep -qiE "ThrottlingException|TooManyRequests" <<<"$err" || return 0
+  warn "A test request to '${codex_model}' was throttled: its tokens-per-minute quota in this account may be 0."
+  echo "  Codex chats on this model then fail with '429 Too Many Requests' until the quota is raised."
+  echo "  Check 'tokens per minute for <model name>' under Amazon Bedrock in Service Quotas:"
+  echo "  https://${probe_region}.console.aws.amazon.com/servicequotas/home/services/bedrock/quotas"
+  echo "  The install will continue. Choose another model if this one must answer now."
+}
+
 # Phase 5: Probe Bedrock Mantle (openai.*) model access for Troika's Codex CLI.
 # Mantle models use the OpenAI-compatible Responses API, NOT bedrock-runtime
 # converse — attempt converse first; fall back to list-foundation-models grep
@@ -2114,6 +2133,7 @@ _check_codex_model_access() {
   if [[ -n "$openai_ids" ]]; then
     ok "Bedrock Mantle models visible (openai.* ids found in ${probe_region})"
     info "Codex CLI uses the OpenAI-compatible Responses API — converse probe does not apply."
+    _warn_codex_model_throttled "$codex_model" "$probe_region"
   else
     warn "Codex Mantle model '${codex_model}' may not be accessible in ${probe_region}."
     echo -e "    ${DIM}$(echo "$codex_err" | head -1)${NC}"
@@ -3604,6 +3624,9 @@ collect_kirocrew_harness() {
         --selected "${_kc_m_labels[0]}" \
         "${_kc_m_labels[@]}" || _kc_m_choice="${_kc_m_labels[0]}"
       KIROCREW_HARNESS_MODEL="$(kirocrew_bedrock_model_id "${_kc_m_choice}" "${_kc_m_list[@]}")"
+      # The preflight probe ran before this choice was made.
+      [[ "${KIROCREW_HARNESS}" != "codex-cli" ]] \
+        || _warn_codex_model_throttled "${KIROCREW_HARNESS_MODEL}" "${DEPLOY_REGION:-${REGION:-us-east-1}}"
     else
       prompt "Default model for the first agent" \
         KIROCREW_HARNESS_MODEL "${_kc_default_model}"
