@@ -9,8 +9,10 @@
 # Tests:
 #   1. Profile gate: builder runs the Docker step, every other profile
 #      (account_assistant, personal_assistant, empty, unknown) runs nothing
-#   2. builder: compose missing -> pinned download, checksum checked, installed
-#   3. Re-run on a machine that already has Docker and both plugins: no download,
+#   2. builder: compose missing and the package's buildx too old for it ->
+#      both pinned downloads, checksum checked, installed where Docker looks
+#      first
+#   3. Re-run on a machine that already has the pinned plugins: no download,
 #      no restart of ec2-user's systemd user manager (a first run restarts it)
 #   4. Failures stop the step with a [FAIL] line and a non-zero return
 #   5. Pins: one https URL + sha256 per plugin per architecture
@@ -63,7 +65,8 @@ done
 
 # ── Stubs ────────────────────────────────────────────────────────────────────
 # Each stub appends its call to $CALLS. State lives in $STATE:
-#   plugins/<name>  the plugin is present (docker <name> version works)
+#   plugins/<name>  the plugin is present; the file holds what
+#                   `docker <name> version` prints
 #   manager-has-group  ec2-user's systemd user manager already holds the
 #                   docker group (it started after the group was added)
 #   no-user-manager ec2-user's systemd user manager is not running
@@ -82,7 +85,7 @@ cat > "${STUBS}/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$CALLS"
 case "$1" in
-  compose|buildx) [[ -e "$STATE/plugins/$1" ]] ;;
+  compose|buildx) cat "$STATE/plugins/$1" 2>/dev/null ;;
   ps)             [[ ! -e "$STATE/fail/docker-ps" ]] ;;
   --version)      echo "Docker version 25.0.0-stub" ;;
 esac
@@ -149,13 +152,15 @@ done
 cp "$STATE/payload" "$out"
 EOF
 
-# install -D -m 0755 <src> <dest>: log it, and the plugin is now present
+# install -D -m 0755 <src> <dest>: log it, and the plugin is now what was
+# downloaded (the stub payload names the versions it stands for)
 cat > "${STUBS}/install" <<'EOF'
 #!/usr/bin/env bash
 echo "install $*" >> "$CALLS"
 [[ -e "$STATE/fail/install" ]] && exit 1
-dest="${*: -1}"
-touch "$STATE/plugins/${dest##*/docker-}"
+args=("$@")
+dest="${args[-1]}"; src="${args[-2]}"
+cp "$src" "$STATE/plugins/${dest##*/docker-}"
 EOF
 
 chmod +x "${STUBS}"/*
@@ -169,11 +174,23 @@ run_setup() {
   calls="$(cat "${WORK}/calls")"
 }
 
-# new_machine — no plugins, nothing failing, a payload that matches no pin
+# new_machine — no plugins, nothing failing, and a download that reports the
+# pinned versions but whose hash matches no real pin
 new_machine() {
   rm -rf "${WORK}/state"
   mkdir -p "${WORK}/state/plugins" "${WORK}/state/fail"
-  echo "not the real binary" > "${WORK}/state/payload"
+  echo "stub plugin v5.8.1 v0.39.1" > "${WORK}/state/payload"
+}
+
+# package_buildx — the old buildx the AL2023 docker package ships
+package_buildx() {
+  echo "github.com/docker/buildx 0.12.2-m.2 e9943654268c" > "${WORK}/state/plugins/buildx"
+}
+
+# pinned_plugins — both plugins already at the pinned versions
+pinned_plugins() {
+  echo "Docker Compose version v5.8.1" > "${WORK}/state/plugins/compose"
+  echo "github.com/docker/buildx v0.39.1 a1b2c3" > "${WORK}/state/plugins/buildx"
 }
 
 # pin_payload_to PLUGIN — rewrite that plugin's pinned hashes in the copy under
@@ -199,12 +216,13 @@ for profile in account_assistant personal_assistant "" unknown_profile Builder; 
   assert_contains "${label}: says Docker is not installed" "Docker not installed" "$out"
 done
 
-# ── Test 2: builder on a new machine (package has buildx, not compose) ───────
-header "Test: builder gets Docker, compose and buildx"
+# ── Test 2: builder on a new machine (package has an old buildx, no compose) ─
+header "Test: builder gets Docker, compose and a buildx that compose accepts"
 
 new_machine
-touch "${WORK}/state/plugins/buildx"      # as the AL2023 docker package ships it
+package_buildx
 pin_payload_to compose
+pin_payload_to buildx
 run_setup builder
 
 assert_eq "builder: step succeeds" "0" "$rc"
@@ -214,7 +232,12 @@ assert_contains "builder: downloads the pinned compose for arm64" \
 assert_contains "builder: installs compose for all users" \
   "/usr/local/lib/docker/cli-plugins/docker-compose" "$calls"
 assert_contains "builder: compose is mode 0755" "install -D -m 0755" "$calls"
-assert_not_contains "builder: buildx from the package is kept (no download)" "buildx/releases" "$calls"
+assert_contains "builder: the package's old buildx is replaced by the pinned one" \
+  "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-arm64" "$calls"
+assert_contains "builder: pinned buildx goes where Docker looks before the package's copy" \
+  "/usr/local/lib/docker/cli-plugins/docker-buildx" "$calls"
+assert_contains "builder: says buildx is the pinned version" "[OK]    docker buildx v0.39.1 installed" "$out"
+assert_contains "builder: says compose is the pinned version" "[OK]    docker compose v5.8.1 installed" "$out"
 assert_contains "builder: ec2-user joins the docker group" "usermod -aG docker ec2-user" "$calls"
 assert_contains "builder: docker service enabled and started" "systemctl enable --now docker" "$calls"
 assert_contains "builder: docker ps checked as ec2-user" "sudo -u ec2-user docker ps" "$calls"
@@ -230,8 +253,8 @@ assert_eq "builder: package, group, service, user-manager restart, then the ec2-
   "dnf install,usermod -aG,systemctl enable,systemctl restart,sudo -u," "$order"
 
 new_machine
-touch "${WORK}/state/plugins/buildx" "${WORK}/state/no-user-manager"
-pin_payload_to compose
+pinned_plugins
+touch "${WORK}/state/no-user-manager"
 run_setup builder
 assert_eq "no user manager running: step succeeds" "0" "$rc"
 assert_not_contains "no user manager running: nothing to restart" "systemctl restart" "$calls"
@@ -239,7 +262,7 @@ assert_not_contains "no user manager running: nothing to restart" "systemctl res
 # A retry after a run that added the group and then failed: ec2-user is in the
 # group already, but the running user manager still is not.
 new_machine
-touch "${WORK}/state/plugins/compose" "${WORK}/state/plugins/buildx"
+pinned_plugins
 run_setup builder
 assert_eq "retry after a half-done run: step succeeds" "0" "$rc"
 assert_contains "retry after a half-done run: the stale user manager is restarted" \
@@ -263,14 +286,40 @@ header "Test: a second bootstrap run changes nothing"
 
 cp "$PRISTINE" "$FUNCTIONS"
 new_machine
-touch "${WORK}/state/plugins/compose" "${WORK}/state/plugins/buildx" "${WORK}/state/manager-has-group"
+pinned_plugins
+touch "${WORK}/state/manager-has-group"
 run_setup builder
 assert_eq "re-run: step succeeds" "0" "$rc"
 assert_not_contains "re-run: the user manager (and the services in it) is not restarted" "systemctl restart" "$calls"
 assert_not_contains "re-run: downloads nothing" "curl" "$calls"
 assert_not_contains "re-run: installs no plugin file" "install -D" "$calls"
-assert_contains "re-run: says compose is already present" "docker compose already present" "$out"
+assert_contains "re-run: says compose is already the pinned version" "docker compose v5.8.1 already installed" "$out"
+assert_contains "re-run: says buildx is already the pinned version" "docker buildx v0.39.1 already installed" "$out"
 assert_contains "re-run: still makes sure the service is on" "systemctl enable --now docker" "$calls"
+
+# A machine set up before this fix: pinned compose, the package's old buildx.
+new_machine
+pinned_plugins
+package_buildx
+pin_payload_to buildx
+touch "${WORK}/state/manager-has-group"
+run_setup builder
+assert_eq "machine with the old buildx: step succeeds" "0" "$rc"
+assert_contains "machine with the old buildx: gets the pinned buildx" "buildx-v0.39.1.linux-arm64" "$calls"
+assert_not_contains "machine with the old buildx: compose is not downloaded again" "compose/releases" "$calls"
+
+# The pinned copy is installed but Docker still answers with the old one
+# (say, a copy in a folder searched earlier): the step must not call it done.
+cp "$PRISTINE" "$FUNCTIONS"
+new_machine
+pinned_plugins
+package_buildx
+echo "stub plugin that is still 0.12.2" > "${WORK}/state/payload"
+pin_payload_to buildx
+run_setup builder
+assert_eq "old buildx still wins after install: step fails" "1" "$rc"
+assert_contains "old buildx still wins after install: says so" "[FAIL]  docker buildx is not v0.39.1 after install" "$out"
+assert_not_contains "old buildx still wins after install: no 'Docker ready'" "Docker ready" "$out"
 
 # ── Test 4: failures are loud and stop the step ──────────────────────────────
 header "Test: a failed Docker install stops the step"
@@ -278,7 +327,7 @@ header "Test: a failed Docker install stops the step"
 # The real pins against a wrong binary: the checksum check must refuse it.
 cp "$PRISTINE" "$FUNCTIONS"
 new_machine
-touch "${WORK}/state/plugins/buildx"
+package_buildx
 run_setup builder
 assert_eq "bad checksum: step fails" "1" "$rc"
 assert_contains "bad checksum: says so" "[FAIL]  docker compose plugin checksum mismatch" "$out"
@@ -290,8 +339,9 @@ assert_not_contains "bad checksum: no 'Docker ready'" "Docker ready" "$out"
 fail_case() {
   cp "$PRISTINE" "$FUNCTIONS"
   new_machine
-  touch "${WORK}/state/plugins/buildx"
+  package_buildx
   pin_payload_to compose
+  pin_payload_to buildx
   if [[ "$2" == no-docker-group ]]; then touch "${WORK}/state/$2"; else touch "${WORK}/state/fail/$2"; fi
   run_setup builder
   assert_eq "$1: step fails" "1" "$rc"
@@ -322,8 +372,9 @@ header "Test: every plugin is pinned by version and sha256"
 for plugin in compose buildx; do
   for arch in aarch64 x86_64; do
     pin="$(bash -c 'source "$1"; docker_plugin_pin "$2" "$3"' _ "$PRISTINE" "$plugin" "$arch")"
-    if [[ "$pin" =~ ^https://github\.com/docker/${plugin}/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/[^\ ]+\ [0-9a-f]{64}$ ]]; then
-      pass "${plugin} ${arch}: pinned release URL + sha256"
+    if [[ "$pin" =~ ^v[0-9.]+\ https://github\.com/docker/${plugin}/releases/download/(v[0-9]+\.[0-9]+\.[0-9]+)/[^\ ]+\ [0-9a-f]{64}$ ]] \
+       && [[ "${pin%% *}" == "${BASH_REMATCH[1]}" ]]; then
+      pass "${plugin} ${arch}: pinned version, matching release URL, sha256"
     else
       fail_test "${plugin} ${arch}: bad pin '${pin}'"
     fi

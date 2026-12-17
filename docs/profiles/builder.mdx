@@ -34,7 +34,7 @@ A builder machine comes with these ready for `ec2-user`, for every pack:
 |---|---|
 | Docker | The Amazon Linux 2023 `docker` package. The service is enabled and running, and `ec2-user` is in the `docker` group, so `docker ps` works without `sudo`, from a shell and from the pack's services |
 | `docker compose` | Compose v5.8.1, installed for all users in `/usr/local/lib/docker/cli-plugins` (the Amazon Linux package does not ship it). The download is pinned and checked against a sha256 before it is installed |
-| `docker buildx` | The buildx plugin from the `docker` package. If a package ever lacks it, buildx v0.39.1 is installed the same pinned, checked way |
+| `docker buildx` | Buildx v0.39.1, installed the same pinned, checked way, in the same folder. The `docker` package ships buildx 0.12, which Compose v5 refuses (`docker compose build` needs buildx 0.17 or later). Docker looks in `/usr/local/lib/docker/cli-plugins` first, so the pinned one is used and the package's copy is left in place |
 | mise | [mise](https://mise.jdx.dev) v2026.5.16 with the latest Node.js. This one is not builder-only: every profile gets it |
 
 Docker is builder-only. The `account_assistant` and `personal_assistant` profiles do not install it.
@@ -44,7 +44,7 @@ If Docker cannot be installed (a failed download, a checksum that does not match
 Check it after you connect:
 
 ```bash
-docker ps && docker compose version && docker buildx version
+docker ps && docker compose version && docker buildx version   # buildx must say v0.39.1
 mise --version
 ```
 

@@ -634,29 +634,38 @@ MISE_EOF
 ok "mise + Node.js setup complete"
 
 # ---- Docker (builder profile only) ----
-# The AL2023 `docker` package ships the engine and the buildx plugin, but not
-# compose. A plugin the package lacks is installed system-wide from its GitHub
-# release at the pinned version below, after a sha256 check of the binary (the
-# hashes are from each release's checksums.txt).
-# shortcut: pins are hand-bumped, update version and hashes together.
+# The AL2023 `docker` package ships the engine, no compose, and a buildx (0.12)
+# that is too old: compose v5 refuses to build with a buildx below 0.17
+# ("compose build requires buildx 0.17.0 or later"). So both plugins are
+# installed system-wide from their GitHub releases at the versions pinned
+# below, after a sha256 check of the binary (the hashes are from each release's
+# checksums.txt). /usr/local/lib/docker/cli-plugins is searched before the
+# package's /usr/libexec/docker/cli-plugins, so the pinned buildx wins.
+# Each line is "version url sha256".
+# shortcut: pins are hand-bumped, update version, URL and hashes together.
 docker_plugin_pin() {
   case "$1:$2" in
-    compose:aarch64) echo "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-aarch64 e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce" ;;
-    compose:x86_64)  echo "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64 cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359" ;;
-    buildx:aarch64)  echo "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-arm64 05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8" ;;
-    buildx:x86_64)   echo "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-amd64 903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4" ;;
+    compose:aarch64) echo "v5.8.1 https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-aarch64 e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce" ;;
+    compose:x86_64)  echo "v5.8.1 https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64 cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359" ;;
+    buildx:aarch64)  echo "v0.39.1 https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-arm64 05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8" ;;
+    buildx:x86_64)   echo "v0.39.1 https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-amd64 903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4" ;;
   esac
 }
 
-# install_docker_plugin NAME — download the pinned plugin for this machine's
-# architecture, check its sha256, install it for all users.
+# install_docker_plugin NAME — make `docker NAME` the pinned version: download
+# it for this machine's architecture, check its sha256, install it for all
+# users. Does nothing when `docker NAME` already is the pinned version.
 install_docker_plugin() {
-  local name="$1" arch url="" sha="" tmp rc=0
+  local name="$1" arch version="" url="" sha="" tmp rc=0
   arch="$(uname -m)"
-  read -r url sha <<< "$(docker_plugin_pin "$name" "$arch")"
-  if [[ -z "$url" || -z "$sha" ]]; then
+  read -r version url sha <<< "$(docker_plugin_pin "$name" "$arch")"
+  if [[ -z "$version" || -z "$url" || -z "$sha" ]]; then
     fail "No pinned docker ${name} plugin for architecture ${arch}"
     return 1
+  fi
+  if docker "$name" version 2>/dev/null | grep -qwF "$version"; then
+    info "docker ${name} ${version} already installed"
+    return 0
   fi
   tmp="$(mktemp)" || return 1
   if ! curl --retry 3 --retry-delay 2 -fsSL -o "$tmp" "$url"; then
@@ -670,7 +679,13 @@ install_docker_plugin() {
     rc=1
   fi
   rm -f "$tmp"
-  return "$rc"
+  [[ "$rc" -eq 0 ]] || return 1
+  # Also proves Docker picks this copy, not an older one from the package.
+  if ! docker "$name" version 2>/dev/null | grep -qwF "$version"; then
+    fail "docker ${name} is not ${version} after install: $(docker "$name" version 2>&1 | head -1)"
+    return 1
+  fi
+  ok "docker ${name} ${version} installed (pinned, checksum verified)"
 }
 
 # setup_docker PROFILE — Docker engine, compose and buildx for the builder
@@ -687,16 +702,7 @@ setup_docker() {
     return 1
   fi
   for plugin in compose buildx; do
-    if docker "$plugin" version >/dev/null 2>&1; then
-      info "docker ${plugin} already present"
-    else
-      install_docker_plugin "$plugin" || return 1
-      if ! docker "$plugin" version >/dev/null 2>&1; then
-        fail "docker ${plugin} does not run after install"
-        return 1
-      fi
-      ok "docker ${plugin} plugin installed (pinned, checksum verified)"
-    fi
+    install_docker_plugin "$plugin" || return 1
   done
   if ! usermod -aG docker ec2-user; then
     fail "Could not add ec2-user to the docker group"
