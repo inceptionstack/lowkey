@@ -1268,26 +1268,33 @@ _kc_flag_fail() { echo -e "\033[0;31m✗\033[0m $1" >&2; exit 1; }
 kirocrew_harness_default_model() {
   case "$1:$2" in
     claude-code:bedrock) echo "us.anthropic.claude-sonnet-5-5" ;;
-    codex-cli:bedrock)   echo "openai.gpt-5.5" ;;
+    codex-cli:bedrock)   echo "openai.gpt-6.2-sol" ;;
     codex-cli:login)     echo "gpt-5.4" ;;
     *)                   echo "" ;;
   esac
 }
-# Claude Code on Bedrock: the models the wizard offers, as "Name|inference
-# profile id". The first entry is the default and must equal the default above.
+# Claude Code and Codex on Bedrock: the models the wizard offers, as "Name|id".
+# The first entry is the default and must equal the default above. Claude ids
+# are inference profile ids; Codex ids are the bare Mantle ids (Mantle does not
+# know the us.openai.* profile ids).
 KIROCREW_CLAUDE_BEDROCK_MODELS=(
   "Claude Sonnet 5.5|us.anthropic.claude-sonnet-5-5"
   "Claude Opus 5.5|us.anthropic.claude-opus-5-5"
   "Claude Fable 5.2|us.anthropic.claude-fable-5-2"
 )
-# kirocrew_claude_bedrock_model_id LABEL — the id of the list entry whose name
-# starts LABEL; the first entry's id when none does.
-kirocrew_claude_bedrock_model_id() {
-  local entry
-  for entry in "${KIROCREW_CLAUDE_BEDROCK_MODELS[@]}"; do
-    [[ "$1" == "${entry%%|*}"* ]] && { echo "${entry##*|}"; return 0; }
+KIROCREW_CODEX_BEDROCK_MODELS=(
+  "GPT-6.2 Sol|openai.gpt-6.2-sol"
+  "GPT-6.3 Astra (most expensive)|openai.gpt-6.3-astra"
+  "GPT-6.1 Terra|openai.gpt-6.1-terra"
+)
+# kirocrew_bedrock_model_id LABEL ENTRY... — the id of the entry whose name
+# LABEL starts with; the first entry's id when none does.
+kirocrew_bedrock_model_id() {
+  local label="$1" entry; shift
+  for entry in "$@"; do
+    [[ "${label}" == "${entry%%|*}"* ]] && { echo "${entry##*|}"; return 0; }
   done
-  echo "${KIROCREW_CLAUDE_BEDROCK_MODELS[0]##*|}"
+  echo "${1##*|}"
 }
 validate_kirocrew_harness_flags() {
   case "${KIROCREW_HARNESS}" in
@@ -2042,7 +2049,7 @@ check_bedrock_access() {
     _check_codex_model_access "${TROIKA_CODEX_MODEL:-openai.gpt-5.5}" "$probe_region"
   elif [[ "${KIROCREW_HARNESS:-}" == "codex-cli" && "${KIROCREW_HARNESS_ACCESS:-bedrock}" == "bedrock" ]]; then
     # Same non-fatal probe for KiroCrew's Codex harness chosen by flag.
-    _check_codex_model_access "${KIROCREW_HARNESS_MODEL:-openai.gpt-5.5}" "$probe_region"
+    _check_codex_model_access "${KIROCREW_HARNESS_MODEL:-$(kirocrew_harness_default_model codex-cli bedrock)}" "$probe_region"
   fi
 }
 
@@ -3583,11 +3590,12 @@ collect_kirocrew_harness() {
     _kc_default_model="$(kirocrew_harness_default_model "${KIROCREW_HARNESS}" "${KIROCREW_HARNESS_ACCESS}")"
     if [[ "$AUTO_YES" == true ]]; then
       KIROCREW_HARNESS_MODEL="${_kc_default_model}"
-    elif [[ "${KIROCREW_HARNESS}:${KIROCREW_HARNESS_ACCESS}" == "claude-code:bedrock" ]]; then
+    elif [[ "${KIROCREW_HARNESS_ACCESS}" == "bedrock" ]]; then
       # Bedrock ids only fit Bedrock access; every other case keeps free text.
       local _kc_m_choice _kc_m_entry
-      local -a _kc_m_labels=()
-      for _kc_m_entry in "${KIROCREW_CLAUDE_BEDROCK_MODELS[@]}"; do
+      local -a _kc_m_labels=() _kc_m_list=("${KIROCREW_CLAUDE_BEDROCK_MODELS[@]}")
+      [[ "${KIROCREW_HARNESS}" != "codex-cli" ]] || _kc_m_list=("${KIROCREW_CODEX_BEDROCK_MODELS[@]}")
+      for _kc_m_entry in "${_kc_m_list[@]}"; do
         _kc_m_labels+=("${_kc_m_entry%%|*}")
       done
       _kc_m_labels[0]+=" (default)"
@@ -3595,7 +3603,7 @@ collect_kirocrew_harness() {
         --header "Default model for the first agent" \
         --selected "${_kc_m_labels[0]}" \
         "${_kc_m_labels[@]}" || _kc_m_choice="${_kc_m_labels[0]}"
-      KIROCREW_HARNESS_MODEL="$(kirocrew_claude_bedrock_model_id "${_kc_m_choice}")"
+      KIROCREW_HARNESS_MODEL="$(kirocrew_bedrock_model_id "${_kc_m_choice}" "${_kc_m_list[@]}")"
     else
       prompt "Default model for the first agent" \
         KIROCREW_HARNESS_MODEL "${_kc_default_model}"

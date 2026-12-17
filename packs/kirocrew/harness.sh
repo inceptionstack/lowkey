@@ -74,7 +74,7 @@ kirocrew_harness_backend() {
 kirocrew_harness_default_model() {
   case "$1:$2" in
     claude-code:bedrock) echo "us.anthropic.claude-sonnet-5-5" ;;  # Bedrock inference profile
-    codex-cli:bedrock)   echo "openai.gpt-5.5" ;;                  # Bedrock (Mantle) model id
+    codex-cli:bedrock)   echo "openai.gpt-6.2-sol" ;;              # Bedrock (Mantle) model id
     codex-cli:login)     echo "gpt-5.4" ;;                         # OpenAI model id
     *)                   echo "" ;;                                # kiro-cli, claude-code:login
   esac

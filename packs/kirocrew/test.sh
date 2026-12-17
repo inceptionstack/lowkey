@@ -1161,7 +1161,7 @@ fi
 box_new
 box_run 'PACK_ARG_HARNESS=codex-cli; PACK_ARG_REGION=us-east-2'
 box_run ''
-if box_has "install codex-cli bedrock openai.gpt-5.5 us-east-2" && box_has "kirocrew config set agent.acp_backend codex" \
+if box_has "install codex-cli bedrock openai.gpt-6.2-sol us-east-2" && box_has "kirocrew config set agent.acp_backend codex" \
    && box_has 'kirocrew config set --local agent.harness_sandbox {"codex":"auto"}' \
    && ! box_has "kirocrew config set agent.acp_backend " && [[ "$(box_marker)" == "codex-cli" ]]; then
   pass "bare re-run on a Codex box: still Codex, same model and region, sandbox floor kept"
@@ -1184,14 +1184,14 @@ fi
 box_new
 box_run 'PACK_ARG_HARNESS=claude-code; PACK_ARG_HARNESS_MODEL=us.anthropic.claude-opus-5-5; PACK_ARG_REGION=us-west-2'
 box_run 'PACK_ARG_HARNESS=codex-cli'
-if box_has "install codex-cli bedrock openai.gpt-5.5 us-west-2" && box_has "kirocrew config set agent.acp_backend codex" \
-   && box_has "kirocrew config set agent.model openai.gpt-5.5" && [[ "$(box_marker)" == "codex-cli" ]]; then
+if box_has "install codex-cli bedrock openai.gpt-6.2-sol us-west-2" && box_has "kirocrew config set agent.acp_backend codex" \
+   && box_has "kirocrew config set agent.model openai.gpt-6.2-sol" && [[ "$(box_marker)" == "codex-cli" ]]; then
   pass "re-run with another harness named: switches, takes that harness's model (not the old one), keeps the region"
 else
   fail "re-run with --harness codex-cli on a Claude Code box: $(box_dump)"
 fi
 box_run ''
-if box_has "install codex-cli bedrock openai.gpt-5.5 us-west-2" && [[ "$(box_marker)" == "codex-cli" ]]; then
+if box_has "install codex-cli bedrock openai.gpt-6.2-sol us-west-2" && [[ "$(box_marker)" == "codex-cli" ]]; then
   pass "the switch is remembered: the next bare re-run stays on the new harness"
 else
   fail "bare re-run after a switch: $(box_dump)"
@@ -1611,6 +1611,21 @@ got_list="$( (eval "${WIZ_BLOCK}"; printf '%s\n' "${KIROCREW_CLAUDE_BEDROCK_MODE
 [[ "$( (source "${HARNESS_SH}"; kirocrew_harness_default_model claude-code bedrock) )" == "us.anthropic.claude-sonnet-5-5" ]] \
   && pass "pack: claude-code on bedrock defaults to Sonnet 5.5" || fail "pack: claude-code on bedrock default is not Sonnet 5.5"
 
+# Codex on Bedrock: exactly three models, Sol first, Astra marked most expensive.
+# The ids are the bare Mantle ids: Mantle answers 404 for us.openai.*.
+want_list="GPT-6.2 Sol|openai.gpt-6.2-sol
+GPT-6.3 Astra (most expensive)|openai.gpt-6.3-astra
+GPT-6.1 Terra|openai.gpt-6.1-terra"
+got_list="$( (eval "${WIZ_BLOCK}"; printf '%s\n' "${KIROCREW_CODEX_BEDROCK_MODELS[@]}") )"
+[[ "${got_list}" == "${want_list}" ]] && pass "wizard: Codex on Bedrock model list is Sol, Astra (most expensive), Terra" \
+  || fail "wizard: Codex on Bedrock model list is wrong: ${got_list}"
+for side in wizard pack; do
+  if [[ "${side}" == "wizard" ]]; then got="$( (eval "${WIZ_BLOCK}"; kirocrew_harness_default_model codex-cli bedrock) )"
+  else got="$( (source "${HARNESS_SH}"; kirocrew_harness_default_model codex-cli bedrock) )"; fi
+  [[ "${got}" == "openai.gpt-6.2-sol" ]] && pass "${side}: codex-cli on bedrock defaults to GPT-6.2 Sol" \
+    || fail "${side}: codex-cli on bedrock default is '${got}', not openai.gpt-6.2-sol"
+done
+
 # The model step itself, with gum stubbed. wiz_model HARNESS ACCESS PICK [MODEL_FLAG] [AUTO_YES]
 # prints "<model>|<what the model step showed>". PICK is the 1-based entry of
 # the model list to take; 0 presses Enter (takes the preselected entry).
@@ -1641,7 +1656,12 @@ wiz_case "Claude Code on Bedrock, 3rd entry → Fable 5.2" "us.anthropic.claude-
 wiz_case "Claude Code on Bedrock, -y → Sonnet 5.5, nothing asked" "us.anthropic.claude-sonnet-5-5|" claude-code bedrock 0 "" true
 wiz_case "Claude Code on Bedrock, model flag kept, nothing asked" "us.anthropic.claude-haiku-4-5-20251001-v1:0|" claude-code bedrock 0 "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 wiz_case "Claude Code with login: free text, no Bedrock ids" "|text:"               claude-code login 0
-wiz_case "Codex on Bedrock: free text, unchanged"           "openai.gpt-5.5|text:openai.gpt-5.5" codex-cli bedrock 0
+CX_LIST="list:GPT-6.2 Sol (default),GPT-6.3 Astra (most expensive),GPT-6.1 Terra"
+wiz_case "Codex on Bedrock, Enter → GPT-6.2 Sol"            "openai.gpt-6.2-sol|${CX_LIST}"   codex-cli bedrock 0
+wiz_case "Codex on Bedrock, 2nd entry → GPT-6.3 Astra"      "openai.gpt-6.3-astra|${CX_LIST}" codex-cli bedrock 2
+wiz_case "Codex on Bedrock, 3rd entry → GPT-6.1 Terra"      "openai.gpt-6.1-terra|${CX_LIST}" codex-cli bedrock 3
+wiz_case "Codex on Bedrock, -y → GPT-6.2 Sol, nothing asked" "openai.gpt-6.2-sol|" codex-cli bedrock 0 "" true
+wiz_case "Codex on Bedrock, model flag kept, nothing asked" "openai.gpt-5.5|" codex-cli bedrock 0 "openai.gpt-5.5"
 wiz_case "Codex with login: free text, unchanged"           "gpt-5.4|text:gpt-5.4"   codex-cli login 0
 wiz_case "Kiro CLI: no model step"                           "|"                      kiro-cli "" 0
 
@@ -1675,11 +1695,11 @@ wiz_h_case() {  # wiz_h_case NAME WANT ARGS...
 CC_PRE="Claude Code (default, experimental)"
 wiz_h_case "Enter → Claude Code on Bedrock, Sonnet 5.5" "claude-code|bedrock|us.anthropic.claude-sonnet-5-5|${CC_PRE}" ""
 wiz_h_case "Kiro CLI picked by hand still works"        "|||${CC_PRE}"                                "Kiro CLI"
-wiz_h_case "Codex picked by hand still works"           "codex-cli|bedrock|openai.gpt-5.5|${CC_PRE}"  "Codex"
+wiz_h_case "Codex picked by hand still works"           "codex-cli|bedrock|openai.gpt-6.2-sol|${CC_PRE}"  "Codex"
 wiz_h_case "menu fails (Escape) → the preselected Claude Code" "claude-code|bedrock|us.anthropic.claude-sonnet-5-5|" "" "" false 1
 wiz_h_case "-y, no harness flag → Kiro CLI, nothing asked (headless default unchanged)" "|||" "" "" true
 wiz_h_case "-y --kirocrew-harness kiro-cli → Kiro CLI, nothing asked"                  "kiro-cli|||" "" kiro-cli true
-wiz_h_case "harness flag in the wizard → harness menu not shown" "codex-cli|bedrock|openai.gpt-5.5|" "" codex-cli
+wiz_h_case "harness flag in the wizard → harness menu not shown" "codex-cli|bedrock|openai.gpt-6.2-sol|" "" codex-cli
 
 # Plumbing: wizard flag → CloudFormation parameter → bootstrap flag → pack config key.
 TEMPLATE="${REPO_DIR}/deploy/cloudformation/template.yaml"
