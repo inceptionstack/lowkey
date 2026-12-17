@@ -334,7 +334,7 @@ TimeoutStartSec=300
 TimeoutStopSec=30
 KillSignal=SIGINT
 
-# Hardening (both lines are removed on the builder profile, see below)
+# Hardening. install.sh removes this line and the next for the builder profile (see below)
 NoNewPrivileges=true
 # No mount-namespace directives (ProtectSystem/ProtectHome/ReadWritePaths/
 # PrivateTmp): KiroCrew 0.7+ refuses owner tokens to callers outside the
@@ -568,7 +568,7 @@ Removed on builder (every other profile keeps them):
 
 | Limit | Where | Why removed |
 |---|---|---|
-| `NoNewPrivileges=true` in the gateway unit | template `resources/kirocrew-gateway.service:27`, taken out at `install.sh:1050-1062` | Every agent shell is a child of the gateway; under the flag the kernel refuses setuid, so `sudo` fails although sudoers allows it |
+| `NoNewPrivileges=true` in the gateway unit | template `resources/kirocrew-gateway.service:27`, taken out at `install.sh:1050-1071` | Every agent shell is a child of the gateway; under the flag the kernel refuses setuid, so `sudo` fails although sudoers allows it |
 | Agent sandbox (`agent.sandbox`) | `install.sh:930-938` sets `off` | Was already off on builder; the agent needs the whole filesystem |
 | Command deny list (`denied_commands.json`) | `install.sh:955-987` sets `disable_all=true` | Was already off on builder |
 
@@ -576,6 +576,9 @@ The unit is written on every pack run, the profile is handed over only on the
 first. Step 16 therefore goes by `KIROCREW_PROFILE` (`options.sh:113`): the
 profile of this run, else the remembered one. A bare re-run on a builder box
 keeps the flag off; a re-run that is handed another profile puts it back.
+The profile is remembered only at the end of a whole run. When no profile is
+known at all (a first builder run died after step 16, then a bare re-run),
+step 16 reads the installed unit and keeps it without the flag if it has none.
 A gateway that is already running keeps the unit it was started with: after a
 re-run that changed the unit, `sudo systemctl restart kirocrew-gateway`.
 
@@ -587,6 +590,7 @@ Left in place on builder:
 | Claude Code `--tool-approvals ask` | `harness.sh:163-165` | Keeps Kiro Crew's own approval, deny and audit steps in the path; with the deny list off it blocks no command |
 | `User=ec2-user` / `Group=ec2-user` in the unit | `resources/kirocrew-gateway.service:8-9` | Not a limit once `sudo` works; owner-token checks and file ownership need the gateway to be ec2-user |
 | Mode 600 on `.env`, `config.local.json`, `denied_commands.json`, `~/.codex/config.toml` | `install.sh:400`, `:433`, `:744`, `:974`, `:1015`, `:1029`, `harness.sh:187` | Owned by ec2-user, the user the agent runs as: they hide secrets from other users, they do not stop the agent |
+| `no-new-privileges` on Kiro Crew cron `--command` jobs | Kiro Crew itself (its own wrapper around the zero-token shell), not this repo | Not set by the deploy and not ours to change: `sudo` still fails in a cron `--command` job on builder, whatever `agent.sandbox` says. Agent chats are free. Seen on live machines |
 | Mount-namespace directives | none in the unit or `kirocrew-gateway.service.d/10-playwright.conf` | Nothing to remove |
 
 Not proven by test.sh: `sudo -n true` from a real agent shell. That needs a

@@ -1056,14 +1056,26 @@ if [[ "${START_GATEWAY}" == "true" ]]; then
     # are meant to be changed by the agent, root included. KIROCREW_PROFILE is
     # the profile of this run or the remembered one: the unit is written on
     # every run, the profile is handed over only on the first.
+    # With no profile known at all, the box itself is read: the profile is
+    # remembered only at the end of a whole run, so a first builder run that
+    # died after this step leaves a unit without the flag and no remembered
+    # profile. The next bare run keeps that unit as it is.
+    unit_existed=false
+    ! sudo test -f "${SERVICE_DST}" || unit_existed=true
+    unit_builder=false
     if [[ "${KIROCREW_PROFILE:-}" == "builder" ]]; then
-      unit_sed+=(-e '/^# Hardening$/d' -e '/^NoNewPrivileges=/d')
+      unit_builder=true
+    elif [[ -z "${KIROCREW_PROFILE:-}" && "${unit_existed}" == "true" ]] \
+         && ! sudo grep -q '^NoNewPrivileges=' "${SERVICE_DST}"; then
+      unit_builder=true
     fi
+    [[ "${unit_builder}" != "true" ]] || unit_sed+=(-e '/^# Hardening/d' -e '/^NoNewPrivileges=/d')
     sed "${unit_sed[@]}" "${SERVICE_SRC}" > /tmp/kirocrew-gateway.service
 
-    # A running gateway keeps the unit it was started with.
+    # A running gateway keeps the unit it was started with. A first install
+    # has no unit yet, so nothing changed under anything.
     unit_changed=false
-    sudo cmp -s /tmp/kirocrew-gateway.service "${SERVICE_DST}" || unit_changed=true
+    [[ "${unit_existed}" != "true" ]] || sudo cmp -s /tmp/kirocrew-gateway.service "${SERVICE_DST}" || unit_changed=true
     sudo cp /tmp/kirocrew-gateway.service "${SERVICE_DST}"
     rm -f /tmp/kirocrew-gateway.service
 

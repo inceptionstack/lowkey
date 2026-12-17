@@ -971,14 +971,22 @@ box_run() {
     eval "${HARNESS_PICK}"
     eval "${STEP14B}"
     # Service step: sudo, systemctl and sleep stubbed; the unit lands in BOX_UNIT.
+    # test, grep, cmp and cp on the installed unit act on BOX_UNIT; the rest is a no-op.
     sudo() {
-      [[ "$1" != "cmp" ]] || return 1
-      [[ "$1 ${3:-}" != "cp /etc/systemd/system/kirocrew-gateway.service" ]] || cp "$2" "${BOX_UNIT}"
+      local a=() x
+      for x in "$@"; do [[ "${x}" != "/etc/systemd/system/kirocrew-gateway.service" ]] || x="${BOX_UNIT}"; a+=("${x}"); done
+      case "$1" in
+        test|grep|cmp) "${a[@]}" ;;
+        cp) [[ "${a[2]}" != "${BOX_UNIT}" ]] || cp "${a[1]}" "${BOX_UNIT}" ;;
+      esac
     }
+    log() { [[ "$1" != *"unit file changed"* ]] || echo "restart-hint" >> "${CALLS}"; }
     systemctl() { :; }; sleep() { :; }
     export BOX_UNIT="${HOME}/installed-kirocrew-gateway.service"
     START_GATEWAY=true; GATEWAY_PORT=5476; KIROCREW_REPLACED=false; SCRIPT_DIR="${PACK_DIR_REAL}"
     eval "${STEP16}"
+    # A run that dies after the service step: nothing is remembered.
+    [[ -z "${DIE_BEFORE_REMEMBER:-}" ]] || exit 0
     eval "${STEP14C}"
     echo "result harness=${HARNESS} access=${HARNESS_ACCESS} model=${HARNESS_MODEL} region=${REGION} kept=[${KIROCREW_OPTIONS_KEPT}]" >> "${CALLS}"
   )
@@ -1075,12 +1083,23 @@ box_new
 box_run 'PACK_ARG_PROFILE=builder'
 if [[ "$(unit_nnp)" == "0" ]] && ! grep -q '__PORT__\|__HOME__\|__BINPATH__' "${BOX_UNIT}" \
    && [[ "$(diff "${RT}/unit-other" "${BOX_UNIT}" | grep -c '^[<>]')" == "2" ]] \
-   && [[ "$(diff "${RT}/unit-other" "${BOX_UNIT}" | grep '^<' | tr '\n' '|')" == "< # Hardening|< NoNewPrivileges=true|" ]]; then
-  pass "gateway unit, profile builder: no NoNewPrivileges (sudo works for the agent), nothing else differs"
+   && [[ "$(diff "${RT}/unit-other" "${BOX_UNIT}" | grep '^<' | cut -c1-11 | tr '\n' '|')" == "< # Hardeni|< NoNewPriv|" ]] \
+   && ! grep -qi 'install.sh removes\|line above\|lines above' "${BOX_UNIT}"; then
+  pass "gateway unit, profile builder: no NoNewPrivileges (sudo works for the agent), no leftover comment, nothing else differs"
 else
   fail "gateway unit, profile builder: $(diff "${RT}/unit-other" "${BOX_UNIT}" | tr '\n' ';')"
 fi
-box_run ''; rerun1="$(unit_nnp)"; box_run ''
+if ! box_has "restart-hint"; then
+  pass "gateway unit, first install: no 'unit file changed' hint (there was no unit before)"
+else
+  fail "gateway unit, first install printed the 'unit file changed' hint"
+fi
+box_run ''; rerun1="$(unit_nnp)"; hint1="$(grep -c '^restart-hint$' "${RT}/calls" || true)"; box_run ''
+if [[ "${hint1}" == "0" ]] && ! box_has "restart-hint"; then
+  pass "gateway unit, re-run with the same unit: no 'unit file changed' hint"
+else
+  fail "gateway unit, re-run with the same unit printed the 'unit file changed' hint"
+fi
 if [[ "${rerun1}" == "0" && "$(unit_nnp)" == "0" ]]; then
   pass "gateway unit, builder box, bare re-runs (no profile handed): NoNewPrivileges stays off"
 else
@@ -1092,6 +1111,29 @@ if [[ "$(unit_nnp)" == "1" ]]; then
 else
   fail "gateway unit: re-run as personal_assistant left NoNewPrivileges off"
 fi
+if [[ "$(grep -c '^restart-hint$' "${RT}/calls")" == "1" ]]; then
+  pass "gateway unit, re-run that changes an existing unit: the 'unit file changed' restart hint is printed once"
+else
+  fail "gateway unit, re-run that changed the unit did not print the restart hint once: $(box_dump)"
+fi
+# The profile is remembered only at the end of a whole run. A first builder
+# run that dies after the service step leaves nothing remembered; the next
+# bare run must not put the flag back.
+box_new
+box_run 'PACK_ARG_PROFILE=builder; DIE_BEFORE_REMEMBER=1'; died="$(unit_nnp)/$([[ -e "${OPTS_FILE}" ]] && echo remembered || echo none)"
+box_run ''; rerun1="$(unit_nnp)"; box_run ''
+if [[ "${died}" == "0/none" && "${rerun1}" == "0" && "$(unit_nnp)" == "0" ]]; then
+  pass "gateway unit, first builder run died before the profile was remembered: bare re-runs keep NoNewPrivileges off"
+else
+  fail "gateway unit, builder run died before remember: first ${died}, re-runs ${rerun1}, $(unit_nnp) (want 0/none, 0, 0)"
+fi
+box_run 'PACK_ARG_PROFILE=personal_assistant'
+[[ "$(unit_nnp)" == "1" ]] && pass "gateway unit, after that: a run handed personal_assistant still gets NoNewPrivileges back" \
+  || fail "gateway unit: a run handed personal_assistant on the died-builder box left NoNewPrivileges off"
+box_new
+box_run 'PACK_ARG_PROFILE=personal_assistant; DIE_BEFORE_REMEMBER=1'; box_run ''
+[[ "$(unit_nnp)" == "1" ]] && pass "gateway unit, first personal_assistant run died before remember: bare re-run keeps NoNewPrivileges" \
+  || fail "gateway unit, personal_assistant run died before remember: bare re-run lost NoNewPrivileges"
 for h in kiro-cli claude-code codex-cli; do
   box_new
   box_run "PACK_ARG_PROFILE=builder; PACK_ARG_HARNESS=${h}"; first="$(unit_nnp)"
