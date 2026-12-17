@@ -1285,6 +1285,7 @@ KIROCREW_CLAUDE_BEDROCK_MODELS=(
 KIROCREW_CODEX_BEDROCK_MODELS=(
   "GPT-6.2 Sol|openai.gpt-6.2-sol"
   "GPT-6.3 Astra (most expensive)|openai.gpt-6.3-astra"
+  "GPT-6.2 Astra|openai.gpt-6.2-astra"
   "GPT-6.1 Terra|openai.gpt-6.1-terra"
 )
 # kirocrew_bedrock_model_id LABEL ENTRY... — the id of the entry whose name

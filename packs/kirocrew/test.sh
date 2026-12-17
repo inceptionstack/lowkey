@@ -1611,13 +1611,14 @@ got_list="$( (eval "${WIZ_BLOCK}"; printf '%s\n' "${KIROCREW_CLAUDE_BEDROCK_MODE
 [[ "$( (source "${HARNESS_SH}"; kirocrew_harness_default_model claude-code bedrock) )" == "us.anthropic.claude-sonnet-5-5" ]] \
   && pass "pack: claude-code on bedrock defaults to Sonnet 5.5" || fail "pack: claude-code on bedrock default is not Sonnet 5.5"
 
-# Codex on Bedrock: exactly three models, Sol first, Astra marked most expensive.
+# Codex on Bedrock: exactly four models, Sol first, Astra 6.3 marked most expensive.
 # The ids are the bare Mantle ids: Mantle answers 404 for us.openai.*.
 want_list="GPT-6.2 Sol|openai.gpt-6.2-sol
 GPT-6.3 Astra (most expensive)|openai.gpt-6.3-astra
+GPT-6.2 Astra|openai.gpt-6.2-astra
 GPT-6.1 Terra|openai.gpt-6.1-terra"
 got_list="$( (eval "${WIZ_BLOCK}"; printf '%s\n' "${KIROCREW_CODEX_BEDROCK_MODELS[@]}") )"
-[[ "${got_list}" == "${want_list}" ]] && pass "wizard: Codex on Bedrock model list is Sol, Astra (most expensive), Terra" \
+[[ "${got_list}" == "${want_list}" ]] && pass "wizard: Codex on Bedrock model list is Sol, Astra 6.3 (most expensive), Astra 6.2, Terra" \
   || fail "wizard: Codex on Bedrock model list is wrong: ${got_list}"
 for side in wizard pack; do
   if [[ "${side}" == "wizard" ]]; then got="$( (eval "${WIZ_BLOCK}"; kirocrew_harness_default_model codex-cli bedrock) )"
@@ -1672,13 +1673,14 @@ wiz_case "Claude Code on Bedrock, 3rd entry → Fable 5.2" "us.anthropic.claude-
 wiz_case "Claude Code on Bedrock, -y → Sonnet 5.5, nothing asked" "us.anthropic.claude-sonnet-5-5|" claude-code bedrock 0 "" true
 wiz_case "Claude Code on Bedrock, model flag kept, nothing asked" "us.anthropic.claude-haiku-4-5-20251001-v1:0|" claude-code bedrock 0 "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 wiz_case "Claude Code with login: free text, no Bedrock ids" "|text:"               claude-code login 0
-CX_LIST="list:GPT-6.2 Sol (default),GPT-6.3 Astra (most expensive),GPT-6.1 Terra"
+CX_LIST="list:GPT-6.2 Sol (default),GPT-6.3 Astra (most expensive),GPT-6.2 Astra,GPT-6.1 Terra"
 wiz_case "Codex on Bedrock, Enter → GPT-6.2 Sol"            "openai.gpt-6.2-sol|${CX_LIST}"   codex-cli bedrock 0
 wiz_case "Codex on Bedrock, 2nd entry → GPT-6.3 Astra"      "openai.gpt-6.3-astra|${CX_LIST}" codex-cli bedrock 2
-wiz_case "Codex on Bedrock, 3rd entry → GPT-6.1 Terra"      "openai.gpt-6.1-terra|${CX_LIST}" codex-cli bedrock 3
+wiz_case "Codex on Bedrock, 3rd entry → GPT-6.2 Astra"      "openai.gpt-6.2-astra|${CX_LIST}" codex-cli bedrock 3
+wiz_case "Codex on Bedrock, 4th entry → GPT-6.1 Terra"      "openai.gpt-6.1-terra|${CX_LIST}" codex-cli bedrock 4
 wiz_case "Codex on Bedrock, -y → GPT-6.2 Sol, nothing asked" "openai.gpt-6.2-sol|" codex-cli bedrock 0 "" true
 wiz_case "Codex on Bedrock, model flag kept, nothing asked" "openai.gpt-5.5|" codex-cli bedrock 0 "openai.gpt-5.5"
-[[ "$(tr '\n' ' ' < "${WIZ_PROBED}")" == "openai.gpt-6.2-sol openai.gpt-6.3-astra openai.gpt-6.1-terra " ]] \
+[[ "$(tr '\n' ' ' < "${WIZ_PROBED}")" == "openai.gpt-6.2-sol openai.gpt-6.3-astra openai.gpt-6.2-astra openai.gpt-6.1-terra " ]] \
   && pass "wizard model step: a picked Codex model gets the quota check; Claude, -y and a model flag do not" \
   || fail "wizard model step: quota check ran for: $(tr '\n' ' ' < "${WIZ_PROBED}")"
 rm -f "${WIZ_PROBED}"
