@@ -110,6 +110,8 @@ kirocrew_options_resolve() {
   # The profile is remembered and shown, not applied again: the builder
   # profile's sandbox and deny-list settings are written only on a run that is
   # handed the profile (the first install). A re-run leaves them as they are.
+  # The gateway unit is written on every run, so it does go by KIROCREW_PROFILE
+  # (install.sh step 16: no NoNewPrivileges on builder).
   KIROCREW_PROFILE="${PACK_ARG_PROFILE:-$(pack_option_remembered "${pack}" profile)}"
   [[ -n "${PACK_ARG_PROFILE}" || -z "${KIROCREW_PROFILE}" ]] || KIROCREW_OPTIONS_KEPT+=" profile=${KIROCREW_PROFILE}"
   PACK_ARG_CHANNEL="${PACK_ARG_CHANNEL:-$(pack_option_remembered "${pack}" channel)}"

@@ -23,7 +23,7 @@ TimeoutStartSec=300
 TimeoutStopSec=30
 KillSignal=SIGINT
 
-# Hardening
+# Hardening. install.sh removes this line and the next for the builder profile: under the flag the kernel refuses setuid, so `sudo` fails in every agent shell.
 NoNewPrivileges=true
 # Do NOT add ProtectSystem=, ProtectHome=, ReadWritePaths=, PrivateTmp= or any
 # other directive that gives the gateway its own mount namespace. KiroCrew
