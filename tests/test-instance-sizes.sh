@@ -260,9 +260,12 @@ assert_contains "template: an explicit RootVolumeSize still wins" "             
 root_map=$(sed -n '/^        - DeviceName: \/dev\/xvda$/,/^        - !If$/p' "$TEMPLATE")
 assert_contains "template: root disk is gp3" "VolumeType: gp3" "$root_map"
 assert_contains "template: root disk is encrypted" "Encrypted: true" "$root_map"
-# The installer must not pass the size: a re-deploy that forced it would make
-# CloudFormation replace the instance of a stack that stored another size.
-assert_not_contains "installer passes no RootVolumeSize" "RootVolumeSize" "$(sed -n '/^PARAM_CFN_NAMES=/p' "$INSTALL_SH")"
+assert_contains "template: a root size from 1 to 19 is refused" 'AssertDescription: "RootVolumeSize must be 0 (pick by profile) or at least 20."' "$(cat "$TEMPLATE")"
+# The installer passes the number, so the stack stores 500 or 40 and a later
+# change of ProfileName cannot change the disk size (that would replace the instance).
+assert_contains "installer passes RootVolumeSize right after InstanceType" " InstanceType RootVolumeSize " "$(sed -n '/^PARAM_CFN_NAMES=/p' "$INSTALL_SH")"
+assert_contains "installer passes the size of the chosen profile" \
+  $'    "$INSTANCE_TYPE"\n    "$(root_disk_gb_for_profile "$PROFILE_NAME")"\n' "$(cat "$INSTALL_SH")"
 assert_contains "review screen shows the root disk and its cost" \
   'summary+="Root disk     $(root_disk_summary "${PROFILE_NAME:-}")' "$(cat "$INSTALL_SH")"
 assert_contains "size picker shows the root disk and its cost" \

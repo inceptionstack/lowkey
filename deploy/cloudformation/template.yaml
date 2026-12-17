@@ -200,7 +200,7 @@ Parameters:
     Default: 0
     MinValue: 0
     MaxValue: 16384
-    Description: "Root disk size in GB (encrypted gp3). 0 = pick by profile: 500 for builder, 40 for the others. Home, repos, builds, Docker and caches live on this disk. Do not change it on a stack that already runs: CloudFormation would replace the instance. Grow the disk in place instead (see docs/reference/cloudformation.mdx)."
+    Description: "Root disk size in GB (encrypted gp3), 20 or more. 0 = pick by profile: 500 for builder, 40 for the others. Home, repos, builds, Docker and caches live on this disk. Do not change it on a stack that already runs, and with 0 do not change ProfileName either: a changed size makes CloudFormation replace the instance. Grow the disk in place instead (see docs/reference/cloudformation.mdx)."
 
   DataVolumeSize:
     Type: Number
@@ -449,6 +449,14 @@ Parameters:
 # RULES
 # ============================================================================
 Rules:
+  # 0 means "pick by profile"; any other root size keeps the old floor of 20 GB.
+  RootVolumeSizeFloor:
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+              - ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19']
+              - !Ref RootVolumeSize
+        AssertDescription: "RootVolumeSize must be 0 (pick by profile) or at least 20."
   SubnetRequiredWithVpc:
     RuleCondition: !Not [!Equals [!Ref ExistingVpcId, '']]
     Assertions:

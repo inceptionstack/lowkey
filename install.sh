@@ -1046,9 +1046,11 @@ INSTANCE_PRICE_NOTE="Prices: us-east-1 on-demand estimates for running 24/7, com
 # The template sets no CreditSpecification, so t4g runs in AWS's default "unlimited" mode
 INSTANCE_BURST_NOTE="t4g sizes are burstable: sustained CPU above their baseline bills extra (about \$0.04 per vCPU-hour). m7g has a flat price."
 # Root disk (encrypted gp3): home, repos, builds, Docker and caches live on it.
-# The template picks the size by profile when RootVolumeSize is 0, its default
-# (deploy/cloudformation/template.yaml). The installer never passes
-# RootVolumeSize; these two numbers only say what the template will do.
+# Same two sizes the template picks by profile when RootVolumeSize is 0, its
+# default (deploy/cloudformation/template.yaml). The installer passes the number
+# itself, so the stack stores it and a later change of ProfileName cannot change
+# the disk (a changed size makes CloudFormation replace the instance). That is
+# safe because the installer only ever creates a stack, never updates one.
 ROOT_DISK_GB_BUILDER=500
 ROOT_DISK_GB_OTHER=40
 GP3_CENTS_PER_GB_MONTH=8                # us-east-1 gp3 storage, $0.08 per GB-month (AWS Pricing API, 2026-12-17)
@@ -3409,7 +3411,7 @@ warn_security_services_failed() {
 # Parameter source-of-truth: single mapping for CFN Console and CFN CLI
 # ============================================================================
 # ⚠ KEEP THESE TWO ARRAYS IN SYNC — same order, same count
-PARAM_CFN_NAMES=(KirocrewHarness KirocrewHarnessAccess KirocrewHarnessModel EnvironmentName PackName ProfileName InstanceType DefaultModel ModelMode BedrockRegion LokiWatermark EnableBedrockForm EnableSecurityHub EnableGuardDuty EnableInspector EnableAccessAnalyzer EnableConfigRecorder ExistingVpcId ExistingSubnetId ExistingSubnetId2 CreateVpcBpaExclusion RepoBranch KiroFromSecret TelegramBotTokenSecret TelegramUser Primary DailyDriver CodexModel EnableWebUIAuth WebUIAdminEmail EdgeLambdaVersionArn EdgeConfigSecretName EdgeConfigSecretArn SigningKeySecretName SigningKeySecretArn KirocrewTgBotTokenSecret KirocrewTgUserId)
+PARAM_CFN_NAMES=(KirocrewHarness KirocrewHarnessAccess KirocrewHarnessModel EnvironmentName PackName ProfileName InstanceType RootVolumeSize DefaultModel ModelMode BedrockRegion LokiWatermark EnableBedrockForm EnableSecurityHub EnableGuardDuty EnableInspector EnableAccessAnalyzer EnableConfigRecorder ExistingVpcId ExistingSubnetId ExistingSubnetId2 CreateVpcBpaExclusion RepoBranch KiroFromSecret TelegramBotTokenSecret TelegramUser Primary DailyDriver CodexModel EnableWebUIAuth WebUIAdminEmail EdgeLambdaVersionArn EdgeConfigSecretName EdgeConfigSecretArn SigningKeySecretName SigningKeySecretArn KirocrewTgBotTokenSecret KirocrewTgUserId)
 PARAM_VALUES=()  # populated by build_deploy_params()
 
 # Per-pack default model (passed to CFN DefaultModel / bootstrap.sh --model).
@@ -3452,6 +3454,7 @@ build_deploy_params() {
     "$PACK_NAME"
     "$PROFILE_NAME"
     "$INSTANCE_TYPE"
+    "$(root_disk_gb_for_profile "$PROFILE_NAME")"
     "${DEFAULT_MODEL:-$(pack_default_model "$PACK_NAME")}"
     "bedrock"
     "$BEDROCK_REGION"
