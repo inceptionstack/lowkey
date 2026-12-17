@@ -102,7 +102,7 @@ Metadata:
       RootVolumeSize:
         default: "Root Volume Size (GB) - 0 picks by profile (builder 500, others 40)"
       DataVolumeSize:
-        default: "Data Volume Size (GB) - set 0 to skip"
+        default: "Data Volume Size (GB) - -1 picks by profile and pack (usually none), 0 = none"
       VpcCidr:
         default: "VPC CIDR Block"
       PublicSubnetCidr:
@@ -204,10 +204,10 @@ Parameters:
 
   DataVolumeSize:
     Type: Number
-    Default: 80
-    MinValue: 0
+    Default: -1
+    MinValue: -1
     MaxValue: 500
-    Description: "Separate data volume for OpenClaw state and workspaces. Set to 0 to skip (uses root volume instead). 80GB recommended for OpenClaw, 0 for Hermes."
+    Description: "Separate encrypted gp3 data disk in GB, kept when the instance is deleted. -1 = pick by profile and pack: none for the builder profile (its 500 GB root disk holds everything) and none for packs that do not use it; 80 for OpenClaw and Troika on the other profiles. 0 = none: ~/.openclaw then lives on the root disk. Do not change it on a stack that already runs, and with -1 do not change ProfileName or PackName either: adding or removing the disk makes CloudFormation replace the instance."
 
   KeyPairName:
     Type: String
@@ -502,7 +502,24 @@ Rules:
 # ============================================================================
 Conditions:
   HasKeyPair: !Not [!Equals [!Ref KeyPairName, '']]
-  HasDataVolume: !Not [!Equals [!Ref DataVolumeSize, 0]]
+  # DataVolumeSize -1 (the default) lets profile and pack pick: a data disk only
+  # for a pack that mounts it (keep in step with data_volume_gb in
+  # packs/registry.yaml) on a profile with the small root disk. A stack made
+  # before this default existed keeps its stored size (80) on update, so the
+  # instance's BlockDeviceMappings do not change.
+  AutoDataVolumeSize: !Equals [!Ref DataVolumeSize, -1]
+  PackUsesDataVolume: !Or
+    - !Equals [!Ref PackName, 'openclaw']
+    - !Equals [!Ref PackName, 'troika']
+  HasDataVolume: !Or
+    - !And
+      - !Condition AutoDataVolumeSize
+      - !Condition IsNotBuilder
+      - !Condition PackUsesDataVolume
+    - !Not
+      - !Or
+        - !Condition AutoDataVolumeSize
+        - !Equals [!Ref DataVolumeSize, 0]
   # RootVolumeSize 0 (the default) lets the profile pick the root disk size.
   # A stack made before this default existed keeps its stored size (40) on
   # update, so the instance's BlockDeviceMappings do not change.
@@ -2296,7 +2313,7 @@ Resources:
           - HasDataVolume
           - DeviceName: /dev/sdb
             Ebs:
-              VolumeSize: !Ref DataVolumeSize
+              VolumeSize: !If [AutoDataVolumeSize, 80, !Ref DataVolumeSize]
               VolumeType: gp3
               DeleteOnTermination: false
               Encrypted: true

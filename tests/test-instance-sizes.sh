@@ -271,6 +271,55 @@ assert_contains "review screen shows the root disk and its cost" \
 assert_contains "size picker shows the root disk and its cost" \
   'root disk of $(root_disk_summary "$profile")' "$(cat "$INSTALL_SH")"
 
+header "Data disk: none on builder, none for packs that do not mount it"
+BOOTSTRAP_SH="${REPO_ROOT}/deploy/bootstrap.sh"
+template_text=$(cat "$TEMPLATE")
+for pack in $(jq -r '.packs | keys[]' "$REGISTRY"); do
+  registry_gb=$(jq -r --arg p "$pack" '.packs[$p].data_volume_gb // 0' "$REGISTRY")
+  assert_eq "builder + $pack: no data disk" "0" "$(data_disk_gb_for builder "$pack")"
+  for profile in account_assistant personal_assistant; do
+    assert_eq "$profile + $pack: the registry's data_volume_gb ($registry_gb)" "$registry_gb" "$(data_disk_gb_for "$profile" "$pack")"
+  done
+  # The template's own pick (DataVolumeSize -1) must name the same packs.
+  if [[ "$registry_gb" != "0" ]]; then
+    assert_contains "template: PackUsesDataVolume names $pack" "    - !Equals [!Ref PackName, '$pack']" \
+      "$(sed -n '/^  PackUsesDataVolume: !Or$/,/^  HasDataVolume:/p' "$TEMPLATE")"
+  fi
+done
+assert_eq "template: PackUsesDataVolume names no other pack" \
+  "$(jq -r '[.packs[] | select((.data_volume_gb // 0) > 0)] | length' "$REGISTRY")" \
+  "$(sed -n '/^  PackUsesDataVolume: !Or$/,/^  HasDataVolume:/p' "$TEMPLATE" | grep -c "Equals \[!Ref PackName")"
+assert_eq "no data disk line" "none (everything lives on the root disk)" "$(data_disk_summary builder openclaw)"
+assert_eq "data disk line has size and cost" '80 GB encrypted gp3, ~$6/mo (holds ~/.openclaw, kept after uninstall)' \
+  "$(data_disk_summary personal_assistant openclaw)"
+data_param=$(sed -n '/^  DataVolumeSize:$/,/^$/p' "$TEMPLATE")
+assert_contains "template: DataVolumeSize defaults to -1 (pick by profile and pack)" "Default: -1" "$data_param"
+assert_contains "template: DataVolumeSize may be -1" "MinValue: -1" "$data_param"
+assert_contains "template: the pick is non-builder and a pack that mounts it" \
+  $'    - !And\n      - !Condition AutoDataVolumeSize\n      - !Condition IsNotBuilder\n      - !Condition PackUsesDataVolume\n' "$template_text"
+# A stack made before this default stores 80: it must keep its disk, same size.
+assert_contains "template: a stored size above 0 keeps the disk on any profile" \
+  $'    - !Not\n      - !Or\n        - !Condition AutoDataVolumeSize\n        - !Equals [!Ref DataVolumeSize, 0]\n' "$template_text"
+assert_contains "template: a stored size is used as it is, the pick is ${DATA_DISK_GB}" \
+  "VolumeSize: !If [AutoDataVolumeSize, ${DATA_DISK_GB}, !Ref DataVolumeSize]" "$template_text"
+data_map=$(sed -n '/^          - DeviceName: \/dev\/sdb$/,/^          - !Ref AWS::NoValue$/p' "$TEMPLATE")
+assert_contains "template: data disk is gp3" "VolumeType: gp3" "$data_map"
+assert_contains "template: data disk is encrypted" "Encrypted: true" "$data_map"
+assert_contains "installer passes DataVolumeSize right after RootVolumeSize" " RootVolumeSize DataVolumeSize " "$(sed -n '/^PARAM_CFN_NAMES=/p' "$INSTALL_SH")"
+assert_contains "installer passes the data disk of the chosen profile and pack" \
+  $'    "$(root_disk_gb_for_profile "$PROFILE_NAME")"\n    "$(data_disk_gb_for "$PROFILE_NAME" "$PACK_NAME")"\n' "$(cat "$INSTALL_SH")"
+assert_contains "review screen shows the data disk" \
+  'summary+="Data disk     $(data_disk_summary "${PROFILE_NAME:-}" "${PACK_NAME:-}")' "$(cat "$INSTALL_SH")"
+# OpenClaw or Troika on a machine with no data disk (builder): bootstrap must not
+# wait for one or call it a failure, and ~/.openclaw is made on the root disk.
+mount_block=$(sed -n '/^# ---- Mount data volume ----$/,/^# ----.*User setup\|^# ---- [A-Z]/p' "$BOOTSTRAP_SH" | sed -n '1,/^fi$/p')
+assert_contains "bootstrap: no data disk is not a failure" "the pack's data folder stays on the root disk" "$mount_block"
+assert_not_contains "bootstrap: no FAIL line for a missing data disk" "Data volume not found" "$(cat "$BOOTSTRAP_SH")"
+assert_not_contains "bootstrap: no wait for a data disk" "Waiting for data volume" "$(cat "$BOOTSTRAP_SH")"
+assert_contains "bootstrap: without /mnt/ebs-data, ~/.openclaw is made on the root disk" \
+  $'else\n  mkdir -p "${OC_HOME}/.openclaw"\n  chmod 700 "${OC_HOME}/.openclaw"' \
+  "$(sed -n '/^step "Data Volume Mount"$/,/^fi$/p' "$BOOTSTRAP_SH")"
+
 assert_contains "price note says us-east-1" "us-east-1" "$INSTANCE_PRICE_NOTE"
 assert_contains "price note says on-demand" "on-demand" "$INSTANCE_PRICE_NOTE"
 assert_contains "price note says 24/7" "24/7" "$INSTANCE_PRICE_NOTE"

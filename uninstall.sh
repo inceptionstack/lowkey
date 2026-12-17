@@ -406,7 +406,8 @@ confirm_destruction() {
 
   echo ""
   warn "The EC2 instance and its root volume will be DELETED: data on them is LOST."
-  warn "A separate data volume is NOT deleted. It stays in EC2 → Volumes, and is billed, until you delete it."
+  warn "A separate data volume, if the deployment has one, is NOT deleted. It stays in EC2 → Volumes, and is billed, until you delete it."
+  warn "New installs have one only for OpenClaw on a non-builder profile. Installs made before December 2026 have an 80 GB one for every pack."
   warn "Security services (GuardDuty, SecurityHub, the AWS Config recorder, etc.) are NOT disabled. They stay on."
   echo ""
 
@@ -852,7 +853,8 @@ show_done() {
   echo "    AWS Console → each service → Settings → Disable"
   echo ""
   echo -e "  ${BOLD}Left in place${NC} (this script does not remove them):"
-  echo "    - the data volume, if the deployment had one (EC2 → Volumes)"
+  echo "    - the data volume, if the deployment had one (EC2 → Volumes): OpenClaw on a"
+  echo "      non-builder profile, or any install made before December 2026"
   echo "    - with WebUI sign-in: the <name>-edge-stack stack in us-east-1, its"
   echo "      <name>-edge-<account> bucket and the /lowkey/<name>/ secrets"
   echo "    - Lambda log groups in CloudWatch Logs"
