@@ -4,7 +4,8 @@
 # Usage:
 #   bootstrap.sh --pack <name> --region <region> [--model <id>] [--key value ...]
 #
-# Phase 1: System setup (SSM, dnf, data volume, mise, Node.js, .openclaw symlink)
+# Phase 1: System setup (SSM, dnf, data volume, mise, Node.js, Docker on the
+#          builder profile, .openclaw symlink)
 # Phase 2: Pack dispatch (resolve deps from packs/registry.yaml, run install.sh files)
 # Phase 3: Post-install (brain files, Claude Code, SSM shell profile, cfn-signal)
 #
@@ -631,6 +632,93 @@ eval "$(/home/ec2-user/.local/bin/mise activate bash)"
 ok "Node installed: $(node --version 2>/dev/null || echo unknown)"
 MISE_EOF
 ok "mise + Node.js setup complete"
+
+# ---- Docker (builder profile only) ----
+# The AL2023 `docker` package ships the engine and the buildx plugin, but not
+# compose. A plugin the package lacks is installed system-wide from its GitHub
+# release at the pinned version below, after a sha256 check of the binary (the
+# hashes are from each release's checksums.txt).
+# shortcut: pins are hand-bumped, update version and hashes together.
+docker_plugin_pin() {
+  case "$1:$2" in
+    compose:aarch64) echo "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-aarch64 e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce" ;;
+    compose:x86_64)  echo "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64 cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359" ;;
+    buildx:aarch64)  echo "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-arm64 05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8" ;;
+    buildx:x86_64)   echo "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-amd64 903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4" ;;
+  esac
+}
+
+# install_docker_plugin NAME — download the pinned plugin for this machine's
+# architecture, check its sha256, install it for all users.
+install_docker_plugin() {
+  local name="$1" arch url="" sha="" tmp rc=0
+  arch="$(uname -m)"
+  read -r url sha <<< "$(docker_plugin_pin "$name" "$arch")"
+  if [[ -z "$url" || -z "$sha" ]]; then
+    fail "No pinned docker ${name} plugin for architecture ${arch}"
+    return 1
+  fi
+  tmp="$(mktemp)" || return 1
+  if ! curl --retry 3 --retry-delay 2 -fsSL -o "$tmp" "$url"; then
+    fail "docker ${name} plugin download failed (${url})"
+    rc=1
+  elif ! echo "${sha}  ${tmp}" | sha256sum -c --status -; then
+    fail "docker ${name} plugin checksum mismatch (${url})"
+    rc=1
+  elif ! install -D -m 0755 "$tmp" "/usr/local/lib/docker/cli-plugins/docker-${name}"; then
+    fail "docker ${name} plugin could not be copied to /usr/local/lib/docker/cli-plugins"
+    rc=1
+  fi
+  rm -f "$tmp"
+  return "$rc"
+}
+
+# setup_docker PROFILE — Docker engine, compose and buildx for the builder
+# profile; a no-op for every other profile. Safe to run again. Returns non-zero
+# (after a [FAIL] line) on the first thing that did not work.
+setup_docker() {
+  local profile="$1" plugin
+  if [[ "$profile" != "builder" ]]; then
+    info "Profile '${profile:-unset}' is not builder — Docker not installed"
+    return 0
+  fi
+  if ! dnf install -y docker; then
+    fail "dnf install docker failed"
+    return 1
+  fi
+  for plugin in compose buildx; do
+    if docker "$plugin" version >/dev/null 2>&1; then
+      info "docker ${plugin} already present"
+    else
+      install_docker_plugin "$plugin" || return 1
+      if ! docker "$plugin" version >/dev/null 2>&1; then
+        fail "docker ${plugin} does not run after install"
+        return 1
+      fi
+      ok "docker ${plugin} plugin installed (pinned, checksum verified)"
+    fi
+  done
+  if ! usermod -aG docker ec2-user; then
+    fail "Could not add ec2-user to the docker group"
+    return 1
+  fi
+  if ! systemctl enable --now docker; then
+    fail "Could not enable and start the docker service"
+    return 1
+  fi
+  # A fresh sudo session reads the new group, as the pack's services will.
+  if ! sudo -u ec2-user docker ps >/dev/null; then
+    fail "ec2-user cannot run 'docker ps' without sudo"
+    return 1
+  fi
+  ok "Docker ready for ec2-user: $(docker --version 2>/dev/null || echo unknown)"
+}
+
+step "Docker (builder profile only)"
+if ! setup_docker "${PROFILE_NAME:-}"; then
+  fail "Docker setup failed — stopping bootstrap"
+  false   # fires the ERR trap: setup-status FAILED + cfn-signal, like any failed step
+fi
 
 # ---- Pack-specific shell profile (aliases + banner) ----
 PACK_PROFILE="${PACKS_DIR}/${PACK_NAME}/resources/shell-profile.sh"

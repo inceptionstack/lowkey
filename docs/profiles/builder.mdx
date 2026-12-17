@@ -26,6 +26,28 @@ The builder profile is for agents that need to *create* AWS resources: VPCs, Lam
 | Config recorder | ✅ enabled |
 | SSH access | disabled (SSM only) |
 
+## Build tools on the machine
+
+A builder machine comes with these ready for `ec2-user`, for every pack:
+
+| Tool | What you get |
+|---|---|
+| Docker | The Amazon Linux 2023 `docker` package. The service is enabled and running, and `ec2-user` is in the `docker` group, so `docker ps` works without `sudo` |
+| `docker compose` | Compose v5.8.1, installed for all users in `/usr/local/lib/docker/cli-plugins` (the Amazon Linux package does not ship it). The download is pinned and checked against a sha256 before it is installed |
+| `docker buildx` | The buildx plugin from the `docker` package. If a package ever lacks it, buildx v0.39.1 is installed the same pinned, checked way |
+| mise | [mise](https://mise.jdx.dev) v2026.5.16 with the latest Node.js. This one is not builder-only: every profile gets it |
+
+Docker is builder-only. The `account_assistant` and `personal_assistant` profiles do not install it.
+
+If Docker cannot be installed (a failed download, a checksum that does not match, a service that does not start), the bootstrap stops and the install reports a failure instead of handing you a machine without Docker.
+
+Check it after you connect:
+
+```bash
+docker ps && docker compose version && docker buildx version
+mise --version
+```
+
 ## Instance sizes
 
 Builder is the only profile that can go big. The installer shows this list, with the monthly cost of each size, before you choose (in simple and advanced mode). The default stays `t4g.xlarge`.
