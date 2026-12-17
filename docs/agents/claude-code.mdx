@@ -65,7 +65,7 @@ The `--model` flag is threaded end-to-end through CFN → bootstrap.sh → pack.
 | | Builder | Assistant profiles |
 |---|---|---|
 | Instance | `t4g.xlarge` | `t4g.large` (claude-code's pack default) |
-| Root volume | 40 GB | 40 GB |
+| Root volume | 500 GB | 40 GB |
 | Data volume | 0 GB | 0 GB |
 
 Claude Code is stateless on disk — the data volume isn't needed.
