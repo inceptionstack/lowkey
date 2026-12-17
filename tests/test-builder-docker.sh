@@ -10,7 +10,8 @@
 #   1. Profile gate: builder runs the Docker step, every other profile
 #      (account_assistant, personal_assistant, empty, unknown) runs nothing
 #   2. builder: compose missing -> pinned download, checksum checked, installed
-#   3. Re-run on a machine that already has Docker and both plugins: no download
+#   3. Re-run on a machine that already has Docker and both plugins: no download,
+#      no restart of ec2-user's systemd user manager (a first run restarts it)
 #   4. Failures stop the step with a [FAIL] line and a non-zero return
 #   5. Pins: one https URL + sha256 per plugin per architecture
 #   6. Wiring in bootstrap.sh: after the mise step, failure fires the ERR trap
@@ -63,6 +64,8 @@ done
 # ── Stubs ────────────────────────────────────────────────────────────────────
 # Each stub appends its call to $CALLS. State lives in $STATE:
 #   plugins/<name>  the plugin is present (docker <name> version works)
+#   in-docker-group ec2-user is already in the docker group
+#   no-user-manager ec2-user's systemd user manager is not running
 #   fail/<cmd>      that command fails
 #   payload         what the curl stub "downloads"
 STUBS="${WORK}/stubs"
@@ -93,7 +96,21 @@ EOF
 cat > "${STUBS}/systemctl" <<'EOF'
 #!/usr/bin/env bash
 echo "systemctl $*" >> "$CALLS"
-[[ ! -e "$STATE/fail/systemctl" ]]
+case "$1" in
+  is-active) [[ ! -e "$STATE/no-user-manager" ]] ;;
+  restart)   [[ ! -e "$STATE/fail/restart" ]] ;;
+  *)         [[ ! -e "$STATE/fail/systemctl" ]] ;;
+esac
+EOF
+
+# id -u ec2-user -> 1000; id -nG ec2-user -> groups, with docker when
+# $STATE/in-docker-group exists (a machine bootstrap already ran on)
+cat > "${STUBS}/id" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  -u)  echo 1000 ;;
+  -nG) if [[ -e "$STATE/in-docker-group" ]]; then echo "ec2-user wheel docker"; else echo "ec2-user wheel dockerusers"; fi ;;
+esac
 EOF
 
 # sudo -u ec2-user <cmd...>: log it, then run the command (a stub) as ourselves
@@ -194,9 +211,20 @@ assert_contains "builder: docker ps checked as ec2-user" "sudo -u ec2-user docke
 assert_contains "builder: reports Docker ready" "[OK]    Docker ready for ec2-user" "$out"
 assert_not_contains "builder: no [FAIL] line" "[FAIL]" "$out"
 
-# The order matters: group and service before the ec2-user check
-order="$(grep -n -E '^(dnf install|usermod|systemctl enable|sudo -u ec2-user docker ps)' "${WORK}/calls" | cut -d: -f2 | cut -d' ' -f1 | tr '\n' ' ')"
-assert_eq "builder: package, then group, then service, then the ec2-user check" "dnf usermod systemctl sudo " "$order"
+assert_contains "builder: ec2-user's user manager is restarted to pick up the group" \
+  "systemctl restart user@1000.service" "$calls"
+
+# The order matters: group before the user-manager restart, all before the check
+order="$(grep -E '^(dnf install|usermod|systemctl enable|systemctl restart|sudo -u ec2-user docker ps)' "${WORK}/calls" | cut -d' ' -f1,2 | tr '\n' ',')"
+assert_eq "builder: package, group, service, user-manager restart, then the ec2-user check" \
+  "dnf install,usermod -aG,systemctl enable,systemctl restart,sudo -u," "$order"
+
+new_machine
+touch "${WORK}/state/plugins/buildx" "${WORK}/state/no-user-manager"
+pin_payload_to compose
+run_setup builder
+assert_eq "no user manager running: step succeeds" "0" "$rc"
+assert_not_contains "no user manager running: nothing to restart" "systemctl restart" "$calls"
 
 header "Test: builder when the package has neither plugin, on x86_64"
 
@@ -215,9 +243,10 @@ header "Test: a second bootstrap run changes nothing"
 
 cp "$PRISTINE" "$FUNCTIONS"
 new_machine
-touch "${WORK}/state/plugins/compose" "${WORK}/state/plugins/buildx"
+touch "${WORK}/state/plugins/compose" "${WORK}/state/plugins/buildx" "${WORK}/state/in-docker-group"
 run_setup builder
 assert_eq "re-run: step succeeds" "0" "$rc"
+assert_not_contains "re-run: the user manager (and the services in it) is not restarted" "systemctl restart" "$calls"
 assert_not_contains "re-run: downloads nothing" "curl" "$calls"
 assert_not_contains "re-run: installs no plugin file" "install -D" "$calls"
 assert_contains "re-run: says compose is already present" "docker compose already present" "$out"
@@ -256,7 +285,8 @@ fail_case "download fails"       curl       "docker compose plugin download fail
 fail_case "plugin copy fails"    install    "docker compose plugin could not be copied"          "usermod"
 fail_case "usermod fails"        usermod    "Could not add ec2-user to the docker group"         "systemctl"
 fail_case "service start fails"  systemctl  "Could not enable and start the docker service"      "docker ps"
-fail_case "docker ps fails"      docker-ps  "ec2-user cannot run 'docker ps' without sudo"       ""
+fail_case "user manager restart fails" restart "Could not restart user@1000.service to pick up the docker group" "docker ps"
+fail_case "docker ps fails"     docker-ps  "ec2-user cannot run 'docker ps' without sudo"       ""
 
 cp "$PRISTINE" "$FUNCTIONS"
 new_machine

@@ -677,7 +677,7 @@ install_docker_plugin() {
 # profile; a no-op for every other profile. Safe to run again. Returns non-zero
 # (after a [FAIL] line) on the first thing that did not work.
 setup_docker() {
-  local profile="$1" plugin
+  local profile="$1" plugin had_group=0 user_manager
   if [[ "$profile" != "builder" ]]; then
     info "Profile '${profile:-unset}' is not builder — Docker not installed"
     return 0
@@ -698,6 +698,9 @@ setup_docker() {
       ok "docker ${plugin} plugin installed (pinned, checksum verified)"
     fi
   done
+  if id -nG ec2-user 2>/dev/null | tr ' ' '\n' | grep -qx docker; then
+    had_group=1
+  fi
   if ! usermod -aG docker ec2-user; then
     fail "Could not add ec2-user to the docker group"
     return 1
@@ -706,7 +709,19 @@ setup_docker() {
     fail "Could not enable and start the docker service"
     return 1
   fi
-  # A fresh sudo session reads the new group, as the pack's services will.
+  # ec2-user's systemd user manager was started by enable-linger above and keeps
+  # the groups it started with, so a pack's `systemctl --user` service (openclaw)
+  # would not reach the Docker socket. Restart it once, when the group is new:
+  # nothing runs in it yet on a first install, and a re-run leaves it alone.
+  user_manager="user@$(id -u ec2-user).service"
+  if [[ "$had_group" -eq 0 ]] && systemctl is-active --quiet "$user_manager"; then
+    if ! systemctl restart "$user_manager"; then
+      fail "Could not restart ${user_manager} to pick up the docker group"
+      return 1
+    fi
+    info "Restarted ${user_manager} so user services get the docker group"
+  fi
+  # A fresh sudo session reads the new group, as a system service does at start.
   if ! sudo -u ec2-user docker ps >/dev/null; then
     fail "ec2-user cannot run 'docker ps' without sudo"
     return 1

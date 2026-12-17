@@ -32,7 +32,7 @@ A builder machine comes with these ready for `ec2-user`, for every pack:
 
 | Tool | What you get |
 |---|---|
-| Docker | The Amazon Linux 2023 `docker` package. The service is enabled and running, and `ec2-user` is in the `docker` group, so `docker ps` works without `sudo` |
+| Docker | The Amazon Linux 2023 `docker` package. The service is enabled and running, and `ec2-user` is in the `docker` group, so `docker ps` works without `sudo`, from a shell and from the pack's services |
 | `docker compose` | Compose v5.8.1, installed for all users in `/usr/local/lib/docker/cli-plugins` (the Amazon Linux package does not ship it). The download is pinned and checked against a sha256 before it is installed |
 | `docker buildx` | The buildx plugin from the `docker` package. If a package ever lacks it, buildx v0.39.1 is installed the same pinned, checked way |
 | mise | [mise](https://mise.jdx.dev) v2026.5.16 with the latest Node.js. This one is not builder-only: every profile gets it |
