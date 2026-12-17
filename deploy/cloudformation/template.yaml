@@ -100,7 +100,7 @@ Metadata:
       EnableConfigRecorder:
         default: "Enable AWS Config Recorder"
       RootVolumeSize:
-        default: "Root Volume Size (GB)"
+        default: "Root Volume Size (GB) - 0 picks by profile (builder 500, others 40)"
       DataVolumeSize:
         default: "Data Volume Size (GB) - set 0 to skip"
       VpcCidr:
@@ -197,10 +197,10 @@ Parameters:
 
   RootVolumeSize:
     Type: Number
-    Default: 40
-    MinValue: 20
-    MaxValue: 200
-    Description: "Root disk size in GB. 40GB is sufficient for most deployments."
+    Default: 0
+    MinValue: 0
+    MaxValue: 16384
+    Description: "Root disk size in GB (encrypted gp3). 0 = pick by profile: 500 for builder, 40 for the others. Home, repos, builds, Docker and caches live on this disk. Do not change it on a stack that already runs: CloudFormation would replace the instance. Grow the disk in place instead (see docs/reference/cloudformation.mdx)."
 
   DataVolumeSize:
     Type: Number
@@ -495,6 +495,10 @@ Rules:
 Conditions:
   HasKeyPair: !Not [!Equals [!Ref KeyPairName, '']]
   HasDataVolume: !Not [!Equals [!Ref DataVolumeSize, 0]]
+  # RootVolumeSize 0 (the default) lets the profile pick the root disk size.
+  # A stack made before this default existed keeps its stored size (40) on
+  # update, so the instance's BlockDeviceMappings do not change.
+  AutoRootVolumeSize: !Equals [!Ref RootVolumeSize, 0]
   IsLiteLLM: !Equals [!Ref ModelMode, 'litellm']
   IsApiKey: !Equals [!Ref ModelMode, 'api-key']
   IsBedrock: !Equals [!Ref ModelMode, 'bedrock']
@@ -2273,7 +2277,10 @@ Resources:
       BlockDeviceMappings:
         - DeviceName: /dev/xvda
           Ebs:
-            VolumeSize: !Ref RootVolumeSize
+            VolumeSize: !If
+              - AutoRootVolumeSize
+              - !If [IsBuilder, 500, 40]
+              - !Ref RootVolumeSize
             VolumeType: gp3
             DeleteOnTermination: true
             Encrypted: true
