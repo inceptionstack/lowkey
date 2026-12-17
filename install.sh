@@ -1045,6 +1045,15 @@ INSTANCE_PRICE_REGION="us-east-1"       # the region the table's prices are for
 INSTANCE_PRICE_NOTE="Prices: us-east-1 on-demand estimates for running 24/7, compute only (EBS storage, Bedrock and data transfer are extra)."
 # The template sets no CreditSpecification, so t4g runs in AWS's default "unlimited" mode
 INSTANCE_BURST_NOTE="t4g sizes are burstable: sustained CPU above their baseline bills extra (about \$0.04 per vCPU-hour). m7g has a flat price."
+# Root disk (encrypted gp3): home, repos, builds, Docker and caches live on it.
+# Same two sizes the template picks by profile when RootVolumeSize is 0, its
+# default (deploy/cloudformation/template.yaml). The installer passes the number
+# itself, so the stack stores it and a later change of ProfileName cannot change
+# the disk (a changed size makes CloudFormation replace the instance). That is
+# safe because the installer only ever creates a stack, never updates one.
+ROOT_DISK_GB_BUILDER=500
+ROOT_DISK_GB_OTHER=40
+GP3_CENTS_PER_GB_MONTH=8                # us-east-1 gp3 storage, $0.08 per GB-month (AWS Pricing API, 2026-12-17)
 INSTANCE_VCPU_QUOTA_CODE="L-1216C47A"   # Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances
 
 # Field N (1-based, see the row layout above) of a type's row. Returns 1 for an unknown type.
@@ -1057,6 +1066,18 @@ instance_size_field() {
     fi
   done
   return 1
+}
+
+# Root disk size in GB the template gives a profile
+root_disk_gb_for_profile() {
+  if [[ "$1" == "builder" ]]; then echo "$ROOT_DISK_GB_BUILDER"; else echo "$ROOT_DISK_GB_OTHER"; fi
+}
+
+# "500 GB encrypted gp3, ~$40/mo" for a profile (cost rounded to the dollar)
+root_disk_summary() {
+  local gb
+  gb=$(root_disk_gb_for_profile "$1")
+  echo "${gb} GB encrypted gp3, ~\$$(( (gb * GP3_CENTS_PER_GB_MONTH + 50) / 100 ))/mo"
 }
 
 # Position of a type in the ladder (0 = smallest). Returns 1 for an unknown type.
@@ -2967,6 +2988,7 @@ pick_instance_size() {
 
   echo -e "  ${DIM}${INSTANCE_PRICE_NOTE}${NC}"
   echo -e "  ${DIM}${INSTANCE_BURST_NOTE}${NC}"
+  echo -e "  ${DIM}Every size comes with a root disk of $(root_disk_summary "$profile").${NC}"
   [[ -z "$region_note" ]] || warn "$region_note"
   while true; do
     _gum_or_die size_choice $GUM choose --header "Instance size" \
@@ -3389,7 +3411,7 @@ warn_security_services_failed() {
 # Parameter source-of-truth: single mapping for CFN Console and CFN CLI
 # ============================================================================
 # ⚠ KEEP THESE TWO ARRAYS IN SYNC — same order, same count
-PARAM_CFN_NAMES=(KirocrewHarness KirocrewHarnessAccess KirocrewHarnessModel EnvironmentName PackName ProfileName InstanceType DefaultModel ModelMode BedrockRegion LokiWatermark EnableBedrockForm EnableSecurityHub EnableGuardDuty EnableInspector EnableAccessAnalyzer EnableConfigRecorder ExistingVpcId ExistingSubnetId ExistingSubnetId2 CreateVpcBpaExclusion RepoBranch KiroFromSecret TelegramBotTokenSecret TelegramUser Primary DailyDriver CodexModel EnableWebUIAuth WebUIAdminEmail EdgeLambdaVersionArn EdgeConfigSecretName EdgeConfigSecretArn SigningKeySecretName SigningKeySecretArn KirocrewTgBotTokenSecret KirocrewTgUserId)
+PARAM_CFN_NAMES=(KirocrewHarness KirocrewHarnessAccess KirocrewHarnessModel EnvironmentName PackName ProfileName InstanceType RootVolumeSize DefaultModel ModelMode BedrockRegion LokiWatermark EnableBedrockForm EnableSecurityHub EnableGuardDuty EnableInspector EnableAccessAnalyzer EnableConfigRecorder ExistingVpcId ExistingSubnetId ExistingSubnetId2 CreateVpcBpaExclusion RepoBranch KiroFromSecret TelegramBotTokenSecret TelegramUser Primary DailyDriver CodexModel EnableWebUIAuth WebUIAdminEmail EdgeLambdaVersionArn EdgeConfigSecretName EdgeConfigSecretArn SigningKeySecretName SigningKeySecretArn KirocrewTgBotTokenSecret KirocrewTgUserId)
 PARAM_VALUES=()  # populated by build_deploy_params()
 
 # Per-pack default model (passed to CFN DefaultModel / bootstrap.sh --model).
@@ -3432,6 +3454,7 @@ build_deploy_params() {
     "$PACK_NAME"
     "$PROFILE_NAME"
     "$INSTANCE_TYPE"
+    "$(root_disk_gb_for_profile "$PROFILE_NAME")"
     "${DEFAULT_MODEL:-$(pack_default_model "$PACK_NAME")}"
     "bedrock"
     "$BEDROCK_REGION"
@@ -3622,6 +3645,7 @@ show_summary() {
   summary+="Profile       ${PROFILE_NAME}\n"
   summary+="Instance      $(instance_size_summary "$INSTANCE_TYPE")\n"
   summary+="              us-east-1 on-demand estimate for 24/7, compute only\n"
+  summary+="Root disk     $(root_disk_summary "${PROFILE_NAME:-}") (us-east-1 price, billed also while stopped)\n"
   local price_region_note
   price_region_note=$(instance_price_region_note "${DEPLOY_REGION:-}")
   [[ -z "$price_region_note" ]] || summary+="              ⚠ ${price_region_note}\n"

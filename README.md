@@ -479,7 +479,7 @@ Full details, wire-level schema, and source references: **[Telemetry & Privacy](
 | EC2 m7g.8xlarge (24/7), 32 vCPU / 128GB (builder only) | \~$953                 |
 | EC2 m7g.12xlarge (24/7), 48 vCPU / 192GB (builder only) | \~$1,430               |
 | EC2 m7g.16xlarge (24/7), 64 vCPU / 256GB, the monster for many agents (builder only) | \~$1,906               |
-| EBS volumes (40GB + 80GB) | \~$10                  |
+| EBS volumes: root 500GB for builder (\~$40) or 40GB for the other profiles (\~$3), plus the 80GB data volume (\~$6) | \~$46 or \~$10 |
 | Bedrock (moderate use, sonnet 4.6) (recommended: opus 4.6 for main tasks, sonnet 4.6 for subagents) assuming you're building every day. | $300–$2000 (or much more if you're very active on opus 4.6)             |
 | Security services (account-wide, optional: the installer asks first; `--security-services off`). AWS Config bills for each change it records, so a busy account pays more | \~$13 |
 |           |                        |
