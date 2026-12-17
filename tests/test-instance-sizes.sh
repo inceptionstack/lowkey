@@ -246,23 +246,24 @@ instance_size_label "x9.nope" >/dev/null && fail_test "no label for an unknown t
 assert_eq "summary line" 'm7g.16xlarge (64 vCPU, 256GB, ~$1,906/mo)' "$(instance_size_summary m7g.16xlarge)"
 assert_eq "summary of an unknown type is the type" "x9.nope" "$(instance_size_summary x9.nope)"
 
-header "Root disk: 500 GB for builder, 40 GB for the others, same numbers as the template"
+header "Root disk: 500 GB builder, 256 GB account_assistant, 80 GB personal_assistant, same numbers as the template"
 assert_eq "builder gets 500 GB" "500" "$(root_disk_gb_for_profile builder)"
-assert_eq "account_assistant keeps 40 GB" "40" "$(root_disk_gb_for_profile account_assistant)"
-assert_eq "personal_assistant keeps 40 GB" "40" "$(root_disk_gb_for_profile personal_assistant)"
+assert_eq "account_assistant gets 256 GB" "256" "$(root_disk_gb_for_profile account_assistant)"
+assert_eq "personal_assistant gets 80 GB" "80" "$(root_disk_gb_for_profile personal_assistant)"
 assert_eq "builder disk line has size and cost" '500 GB encrypted gp3, ~$40/mo' "$(root_disk_summary builder)"
-assert_eq "assistant disk line has size and cost" '40 GB encrypted gp3, ~$3/mo' "$(root_disk_summary account_assistant)"
+assert_eq "account_assistant disk line has size and cost" '256 GB encrypted gp3, ~$20/mo' "$(root_disk_summary account_assistant)"
+assert_eq "personal_assistant disk line has size and cost" '80 GB encrypted gp3, ~$6/mo' "$(root_disk_summary personal_assistant)"
 root_param=$(sed -n '/^  RootVolumeSize:$/,/^$/p' "$TEMPLATE")
 assert_contains "template: RootVolumeSize defaults to 0 (pick by profile)" "Default: 0" "$root_param"
-assert_contains "template: root disk is builder ${ROOT_DISK_GB_BUILDER}, others ${ROOT_DISK_GB_OTHER}" \
-  "- !If [IsBuilder, ${ROOT_DISK_GB_BUILDER}, ${ROOT_DISK_GB_OTHER}]" "$(cat "$TEMPLATE")"
+assert_contains "template: root disk is builder ${ROOT_DISK_GB_BUILDER}, account_assistant ${ROOT_DISK_GB_ACCOUNT_ASSISTANT}, personal_assistant ${ROOT_DISK_GB_PERSONAL_ASSISTANT}" \
+  "- !If [IsBuilder, ${ROOT_DISK_GB_BUILDER}, !If [IsAccountAssistant, ${ROOT_DISK_GB_ACCOUNT_ASSISTANT}, ${ROOT_DISK_GB_PERSONAL_ASSISTANT}]]" "$(cat "$TEMPLATE")"
 assert_contains "template: an explicit RootVolumeSize still wins" "              - !Ref RootVolumeSize" "$(cat "$TEMPLATE")"
 root_map=$(sed -n '/^        - DeviceName: \/dev\/xvda$/,/^        - !If$/p' "$TEMPLATE")
 assert_contains "template: root disk is gp3" "VolumeType: gp3" "$root_map"
 assert_contains "template: root disk is encrypted" "Encrypted: true" "$root_map"
 assert_contains "template: a root size from 1 to 19 is refused" 'AssertDescription: "RootVolumeSize must be 0 (pick by profile) or at least 20."' "$(cat "$TEMPLATE")"
-# The installer passes the number, so the stack stores 500 or 40 and a later
-# change of ProfileName cannot change the disk size (that would replace the instance).
+# The installer passes the number, so the stack stores it and a later change of
+# ProfileName cannot change the disk size (that would replace the instance).
 assert_contains "installer passes RootVolumeSize right after InstanceType" " InstanceType RootVolumeSize " "$(sed -n '/^PARAM_CFN_NAMES=/p' "$INSTALL_SH")"
 assert_contains "installer passes the size of the chosen profile" \
   $'    "$INSTANCE_TYPE"\n    "$(root_disk_gb_for_profile "$PROFILE_NAME")"\n' "$(cat "$INSTALL_SH")"
@@ -270,6 +271,35 @@ assert_contains "review screen shows the root disk and its cost" \
   'summary+="Root disk     $(root_disk_summary "${PROFILE_NAME:-}")' "$(cat "$INSTALL_SH")"
 assert_contains "size picker shows the root disk and its cost" \
   'root disk of $(root_disk_summary "$profile")' "$(cat "$INSTALL_SH")"
+
+header "Data disk: none on any profile; a stack that stored a size keeps its disk"
+BOOTSTRAP_SH="${REPO_ROOT}/deploy/bootstrap.sh"
+template_text=$(cat "$TEMPLATE")
+assert_eq "installer's data disk size is 0" "0" "$DATA_DISK_GB"
+data_param=$(sed -n '/^  DataVolumeSize:$/,/^$/p' "$TEMPLATE")
+assert_contains "template: DataVolumeSize defaults to 0 (no data disk)" "Default: 0" "$data_param"
+# A stack made when the default was 80 stores 80: it must keep its disk, same size.
+assert_contains "template: a stored size above 0 keeps the disk" \
+  "  HasDataVolume: !Not [!Equals [!Ref DataVolumeSize, 0]]" "$template_text"
+data_map=$(sed -n '/^          - DeviceName: \/dev\/sdb$/,/^          - !Ref AWS::NoValue$/p' "$TEMPLATE")
+assert_contains "template: a stored size is used as it is" "VolumeSize: !Ref DataVolumeSize" "$data_map"
+assert_contains "template: data disk is gp3" "VolumeType: gp3" "$data_map"
+assert_contains "template: data disk is encrypted" "Encrypted: true" "$data_map"
+assert_contains "installer passes DataVolumeSize right after RootVolumeSize" " RootVolumeSize DataVolumeSize " "$(sed -n '/^PARAM_CFN_NAMES=/p' "$INSTALL_SH")"
+assert_contains "installer passes no data disk, for every profile and pack" \
+  $'    "$(root_disk_gb_for_profile "$PROFILE_NAME")"\n    "$DATA_DISK_GB"\n' "$(cat "$INSTALL_SH")"
+assert_contains "review screen says there is no data disk" \
+  'summary+="Data disk     none (everything lives on the root disk)' "$(cat "$INSTALL_SH")"
+# OpenClaw and Troika ask for a data disk in the registry. On a machine with
+# none, bootstrap must not wait for one or call it a failure, and ~/.openclaw
+# is made on the root disk.
+mount_block=$(sed -n '/^# ---- Mount data volume ----$/,/^fi$/p' "$BOOTSTRAP_SH")
+assert_contains "bootstrap: no data disk is not a failure" "the pack's data folder stays on the root disk" "$mount_block"
+assert_not_contains "bootstrap: no FAIL line for a missing data disk" "Data volume not found" "$(cat "$BOOTSTRAP_SH")"
+assert_not_contains "bootstrap: no wait for a data disk" "Waiting for data volume" "$(cat "$BOOTSTRAP_SH")"
+assert_contains "bootstrap: without /mnt/ebs-data, ~/.openclaw is made on the root disk" \
+  $'else\n  mkdir -p "${OC_HOME}/.openclaw"\n  chmod 700 "${OC_HOME}/.openclaw"' \
+  "$(sed -n '/^step "Data Volume Mount"$/,/^fi$/p' "$BOOTSTRAP_SH")"
 
 assert_contains "price note says us-east-1" "us-east-1" "$INSTANCE_PRICE_NOTE"
 assert_contains "price note says on-demand" "on-demand" "$INSTANCE_PRICE_NOTE"
@@ -1104,6 +1134,18 @@ assert_contains "docs/profiles/builder.mdx says the root disk is 500 GB" "| Root
 assert_contains "docs/reference/cloudformation.mdx documents RootVolumeSize" '`RootVolumeSize`' "$cfn_doc"
 assert_contains "docs/reference/cloudformation.mdx says how to grow a disk in place" "modify-volume" "$cfn_doc"
 assert_contains "README.md cost table has the builder root disk" "500GB" "$readme"
+assert_contains "docs/profiles/builder.mdx says builder has no data volume" "| Data volume | None, for every pack" "$builder_doc"
+assert_contains "docs/profiles/account-assistant.mdx says the root disk is 256 GB" "| Root volume | 256 GB" "$(cat "${REPO_ROOT}/docs/profiles/account-assistant.mdx")"
+assert_contains "docs/profiles/personal-assistant.mdx says the root disk is 80 GB" "| Root volume | 80 GB" "$(cat "${REPO_ROOT}/docs/profiles/personal-assistant.mdx")"
+assert_contains "docs/reference/cloudformation.mdx says DataVolumeSize defaults to 0" '| `DataVolumeSize` | `0` |' "$cfn_doc"
+assert_not_contains "README.md no longer adds the data volume to every install" "plus the 80GB data volume" "$readme"
+assert_contains "README.md cost table has the three root disks" "500GB for builder (\\~\$40), 256GB for account_assistant (\\~\$20), 80GB for personal_assistant (\\~\$6)" "$readme"
+defaults_doc=$(cat "${REPO_ROOT}/docs/reference/simple-mode-defaults.mdx")
+assert_contains "simple-mode-defaults: builder row" '| `builder` | 500 GB | none | $40.00 |' "$defaults_doc"
+assert_contains "simple-mode-defaults: account_assistant row" '| `account_assistant` | 256 GB | none | $20.48 |' "$defaults_doc"
+assert_contains "simple-mode-defaults: personal_assistant row" '| `personal_assistant` | 80 GB | none | $6.40 |' "$defaults_doc"
+assert_not_contains "simple-mode-defaults: no 'every pack gets the data volume' line" "Every pack also gets" "$defaults_doc"
+
 assert_contains "docs/reference/cli.mdx documents the flag" '`--instance-type <type>`' "$cli_doc"
 assert_contains "docs/reference/simple-mode-defaults.mdx mentions the flag" "--instance-type" \
   "$(cat "${REPO_ROOT}/docs/reference/simple-mode-defaults.mdx")"

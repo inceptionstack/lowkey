@@ -27,8 +27,8 @@ Best for:
 |---|---|
 | IAM policy | Bedrock invoke (scoped to specific model ARNs) |
 | Instance type | `t4g.medium` (2 vCPU, 4 GiB, arm64) |
-| Root volume | 40 GB |
-| Data volume | 80 GB (OpenClaw / NemoClaw) / 0 GB (others) |
+| Root volume | 80 GB encrypted gp3 (about $6 a month in us-east-1) |
+| Data volume | None, for every pack. A pack's data folder (OpenClaw's `~/.openclaw`) lives on the root volume |
 | Security Hub | ❌ **off** |
 | GuardDuty | ❌ **off** |
 | Inspector | ❌ **off** |

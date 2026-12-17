@@ -239,7 +239,7 @@ Replace `YOUR-EMAIL@EXAMPLE.COM` with your actual email.
 |-----------|----------------------|
 | EC2 `t4g.medium` (24/7) | ~$25 |
 | EC2 `t4g.xlarge` (24/7) | ~$100 |
-| EBS volumes: root 500GB for builder (~$40) or 40GB for the other profiles (~$3), plus 80GB data (~$6) | ~$46 or ~$10 |
+| EBS volume: one encrypted root disk, 500GB for builder (~$40), 256GB for account_assistant (~$20), 80GB for personal_assistant (~$6). No separate data volume | ~$40, ~$20 or ~$6 |
 | Bedrock (Claude Opus, moderate use) | $30–100 |
 | Bedrock (Claude Opus, heavy use) | $100–500+ |
 | Security services (GuardDuty, etc.) | ~$5 |
@@ -322,7 +322,7 @@ aws ec2 stop-instances --instance-ids <id> --region us-east-1
 aws ec2 start-instances --instance-ids <id> --region us-east-1
 ```
 
-The data volume persists across stop/start. Loki's gateway auto-starts on boot.
+The disks persist across stop/start. Loki's gateway auto-starts on boot.
 
 ### How do I delete everything?
 **CloudFormation:**
@@ -330,7 +330,7 @@ The data volume persists across stop/start. Loki's gateway auto-starts on boot.
 aws cloudformation delete-stack --stack-name my-openclaw --region us-east-1
 ```
 
-This removes all resources. The data volume has `DeleteOnTermination: false` — you'll need to delete it manually if you want to remove all data.
+This removes all resources, the root volume included. A separate data volume, if the deployment has one (any install made before December 2026), has `DeleteOnTermination: false` — you'll need to delete it manually if you want to remove all data.
 
 ### Is my data safe?
 - EBS volumes are encrypted at rest
