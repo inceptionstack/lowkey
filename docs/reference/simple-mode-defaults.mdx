@@ -43,7 +43,15 @@ The root volume is the disk the machine works on: home, repos, builds, Docker an
 | `account_assistant` | 40 GB | $3 |
 | `personal_assistant` | 40 GB | $3 |
 
-Every pack also gets the template's 80 GB data volume (about $6 a month). Only OpenClaw and Troika mount it, at `/mnt/ebs-data`, for `~/.openclaw`.
+A separate 80 GB data volume is added only where it is used: for OpenClaw on a non-builder profile, mounted at `/mnt/ebs-data` for `~/.openclaw`. It is kept, and billed, after the instance is deleted. Disks per profile and pack (us-east-1, gp3 at $0.08 per GB-month):
+
+| Profile | Pack | Root volume | Data volume | Disks, per month |
+|---|---|---|---|---|
+| `builder` | any pack, OpenClaw and Troika included | 500 GB | none | $40.00 |
+| `account_assistant`, `personal_assistant` | OpenClaw | 40 GB | 80 GB | $9.60 |
+| `account_assistant`, `personal_assistant` | any other pack | 40 GB | none | $3.20 |
+
+A machine installed before December 2026 has the 80 GB data volume for every pack, and keeps it.
 
 A machine installed before the 500 GB default keeps its 40 GB root volume. See [growing a disk in place](/reference/cloudformation#growing-a-disk-in-place).
 

@@ -150,7 +150,7 @@ Action: SNS notify
 These are informational. Create dashboards, not alarms (unless you want noise).
 
 - **Bedrock throttling rate** — ThrottledCount custom metric from SDK error handling
-- **EBS data volume usage** (`/mnt/ebs-data`) — same script, extra metric
+- **EBS data volume usage** (`/mnt/ebs-data`, only if the machine has a data volume) — same script, extra metric
 - **Swap usage** — if > 0 we're in trouble, but usually OOM kills first
 - **Journal error rate** — lines/sec to journald, spike = crash-loop
 

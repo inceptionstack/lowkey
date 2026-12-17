@@ -44,7 +44,7 @@ Lowkey ships **eight agent packs**. Each one installs a different AI coding agen
     hermes, pi, ironclaw, and nemoclaw depend on **bedrockify** — a local OpenAI-compatible proxy that translates OpenAI-style API calls into Bedrock `InvokeModel`. Those packs install bedrockify as a dep automatically.
   </Accordion>
   <Accordion title="Data volume size">
-    Stateful packs (openclaw, nemoclaw) get an 80 GB data volume. Stateless CLI packs (claude-code, codex-cli, kiro-cli, hermes, pi, ironclaw) get 0 GB.
+    OpenClaw gets an 80 GB data volume on the assistant profiles. On `builder` no pack gets one: the 500 GB root volume holds everything. The other packs (claude-code, codex-cli, kiro-cli, kirocrew, hermes, roundhouse) never get one.
   </Accordion>
 </AccordionGroup>
 

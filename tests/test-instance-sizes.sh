@@ -1153,6 +1153,14 @@ assert_contains "docs/profiles/builder.mdx says the root disk is 500 GB" "| Root
 assert_contains "docs/reference/cloudformation.mdx documents RootVolumeSize" '`RootVolumeSize`' "$cfn_doc"
 assert_contains "docs/reference/cloudformation.mdx says how to grow a disk in place" "modify-volume" "$cfn_doc"
 assert_contains "README.md cost table has the builder root disk" "500GB" "$readme"
+assert_contains "docs/profiles/builder.mdx says builder has no data volume" "| Data volume | None, for every pack" "$builder_doc"
+assert_contains "docs/reference/cloudformation.mdx says DataVolumeSize defaults to -1" '| `DataVolumeSize` | `-1` |' "$cfn_doc"
+assert_not_contains "README.md no longer adds the data volume to every install" "plus the 80GB data volume" "$readme"
+defaults_doc=$(cat "${REPO_ROOT}/docs/reference/simple-mode-defaults.mdx")
+assert_contains "simple-mode-defaults: builder row, 500 GB and no data volume" '| `builder` | any pack, OpenClaw and Troika included | 500 GB | none | $40.00 |' "$defaults_doc"
+assert_contains "simple-mode-defaults: OpenClaw assistant row, 40 + 80 GB" '| `account_assistant`, `personal_assistant` | OpenClaw | 40 GB | 80 GB | $9.60 |' "$defaults_doc"
+assert_contains "simple-mode-defaults: other packs, 40 GB and no data volume" '| `account_assistant`, `personal_assistant` | any other pack | 40 GB | none | $3.20 |' "$defaults_doc"
+assert_not_contains "simple-mode-defaults: no 'every pack gets the data volume' line" "Every pack also gets" "$defaults_doc"
 assert_contains "docs/reference/cli.mdx documents the flag" '`--instance-type <type>`' "$cli_doc"
 assert_contains "docs/reference/simple-mode-defaults.mdx mentions the flag" "--instance-type" \
   "$(cat "${REPO_ROOT}/docs/reference/simple-mode-defaults.mdx")"

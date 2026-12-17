@@ -16,6 +16,8 @@ EC2 instances that run builds, Docker images, and git clones will fill their roo
 
 This keeps the root volume from filling up and avoids costly instance resizes.
 
+**Big root volume? Skip Steps 2 to 4.** A LowKey `builder` machine has a 500 GB root volume and no data volume: Docker, `/tmp`, builds and clones stay on the root volume. Do not attach a second volume there. Go from Step 1 straight to Step 5.
+
 ---
 
 ## Step 1: Check Your Current Disk Situation

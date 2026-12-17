@@ -406,7 +406,7 @@ confirm_destruction() {
 
   echo ""
   warn "The EC2 instance and its root volume will be DELETED: data on them is LOST."
-  warn "A separate data volume, if the deployment has one, is NOT deleted. It stays in EC2 → Volumes, and is billed, until you delete it."
+  warn "A separate data volume is NOT deleted, if the deployment has one. It stays in EC2 → Volumes, and is billed, until you delete it."
   warn "New installs have one only for OpenClaw on a non-builder profile. Installs made before December 2026 have an 80 GB one for every pack."
   warn "Security services (GuardDuty, SecurityHub, the AWS Config recorder, etc.) are NOT disabled. They stay on."
   echo ""
