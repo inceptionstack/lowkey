@@ -458,10 +458,12 @@ else
   fail "unit not running as ec2-user"
 fi
 
-if grep -q 'NoNewPrivileges=true' "${UNIT}"; then
-  pass "unit has NoNewPrivileges hardening"
+# The template carries the flag; install.sh takes it out for the builder
+# profile only (proved below, "gateway unit by profile").
+if [[ "$(grep -c '^NoNewPrivileges=true$' "${UNIT}")" == "1" ]]; then
+  pass "unit template has NoNewPrivileges hardening (kept for every profile but builder)"
 else
-  fail "unit missing NoNewPrivileges"
+  fail "unit template missing NoNewPrivileges=true"
 fi
 
 # KiroCrew 0.7+ issues owner login tokens only to callers in the gateway's
@@ -909,6 +911,8 @@ OPTIONS_SH="${PACK_DIR}/options.sh"
 if bash -n "${OPTIONS_SH}" 2>/dev/null; then pass "options.sh passes bash -n"; else fail "options.sh has syntax errors"; fi
 HARNESS_PICK="$(sed -n '/^# Code harness: refuse a bad value/,/^# Warn about argv-leak/p' "${INSTALL}" | sed '$d')"
 STEP14C="$(sed -n '/^# ── Remember what this run used/,/^# ── Done/p' "${INSTALL}" | sed '$d')"
+STEP16="$(sed -n '/^# ── Step 16:/,/^# ── Shell profile/p' "${INSTALL}" | sed '$d')"
+if [[ -n "${STEP16}" ]]; then pass "install.sh has the systemd service step (16)"; else fail "install.sh systemd service step (16) not found"; fi
 if [[ -n "${HARNESS_PICK}" && -n "${STEP14C}" ]]; then
   pass "install.sh has the harness pick and the remember step"
 else
@@ -930,16 +934,18 @@ fi
 
 # One box: its HOME lives from run to run. box_run 'OPTIONS' is one pack run:
 # OPTIONS sets what the run was given (PACK_ARG_*, as PACK_CONFIG and the
-# command line do), then the real resolve, harness pick, harness step and
-# remember step of install.sh run with every outside command stubbed.
+# command line do), then the real resolve, harness pick, harness step, service
+# step and remember step of install.sh run with every outside command stubbed.
+# The unit file the service step installs lands in ${BOX_UNIT}.
 RT="$(mktemp -d)"
 trap 'rm -rf "${HT}" "${RT}"' EXIT
 OPTS_FILE="${RT}/home/.lowkey/packs/kirocrew/install-options.json"
+BOX_UNIT="${RT}/home/installed-kirocrew-gateway.service"
 box_new() { rm -rf "${RT}/home" "${RT}/etc"; mkdir -p "${RT}/home" "${RT}/etc"; }
 box_run() {
   : > "${RT}/calls"
   ( set -euo pipefail
-    export HOME="${RT}/home" CALLS="${RT}/calls" BOX_ETC="${RT}/etc"
+    export HOME="${RT}/home" CALLS="${RT}/calls" BOX_ETC="${RT}/etc" PACK_DIR_REAL="${PACK_DIR}"
     unset PACK_CONFIG KIROCREW_HOME
     source "${REPO_DIR}/packs/common.sh"; source "${HARNESS_SH}"; source "${OPTIONS_SH}"
     ok() { :; }; warn() { :; }; log() { :; }; step() { :; }
@@ -964,6 +970,15 @@ box_run() {
     REGION="${PACK_ARG_REGION}"
     eval "${HARNESS_PICK}"
     eval "${STEP14B}"
+    # Service step: sudo, systemctl and sleep stubbed; the unit lands in BOX_UNIT.
+    sudo() {
+      [[ "$1" != "cmp" ]] || return 1
+      [[ "$1 ${3:-}" != "cp /etc/systemd/system/kirocrew-gateway.service" ]] || cp "$2" "${BOX_UNIT}"
+    }
+    systemctl() { :; }; sleep() { :; }
+    export BOX_UNIT="${HOME}/installed-kirocrew-gateway.service"
+    START_GATEWAY=true; GATEWAY_PORT=5476; KIROCREW_REPLACED=false; SCRIPT_DIR="${PACK_DIR_REAL}"
+    eval "${STEP16}"
     eval "${STEP14C}"
     echo "result harness=${HARNESS} access=${HARNESS_ACCESS} model=${HARNESS_MODEL} region=${REGION} kept=[${KIROCREW_OPTIONS_KEPT}]" >> "${CALLS}"
   )
@@ -1038,6 +1053,66 @@ if box_run '' && box_has "result harness=claude-code access=bedrock model=us.ant
   pass "bare re-run on a builder box: profile remembered, sandbox and deny-list settings not written again"
 else
   fail "bare re-run on a builder box: $(box_dump)"
+fi
+
+# Gateway unit by profile. Every agent shell is a child of the gateway, so
+# NoNewPrivileges in its unit decides whether `sudo` works for the agent. Only
+# the builder profile loses the flag, and a re-run that is handed no profile
+# goes by the remembered one (the unit is written on every run).
+unit_nnp() { grep -c '^NoNewPrivileges=' "${BOX_UNIT}" 2>/dev/null || true; }
+for prof in "" unknown account_assistant personal_assistant; do
+  box_new
+  box_run "PACK_ARG_PROFILE=${prof}"; first="$(unit_nnp)/$(grep -c '^NoNewPrivileges=true$' "${BOX_UNIT}" || true)"
+  box_run ''
+  if [[ "${first}" == "1/1" && "$(unit_nnp)" == "1" ]]; then
+    pass "gateway unit, profile '${prof}': keeps NoNewPrivileges=true, also after a bare re-run"
+  else
+    fail "gateway unit, profile '${prof}': NoNewPrivileges lines first run ${first}, re-run $(unit_nnp) (want 1/1 and 1)"
+  fi
+done
+cp "${BOX_UNIT}" "${RT}/unit-other"
+box_new
+box_run 'PACK_ARG_PROFILE=builder'
+if [[ "$(unit_nnp)" == "0" ]] && ! grep -q '__PORT__\|__HOME__\|__BINPATH__' "${BOX_UNIT}" \
+   && [[ "$(diff "${RT}/unit-other" "${BOX_UNIT}" | grep -c '^[<>]')" == "2" ]] \
+   && [[ "$(diff "${RT}/unit-other" "${BOX_UNIT}" | grep '^<' | tr '\n' '|')" == "< # Hardening|< NoNewPrivileges=true|" ]]; then
+  pass "gateway unit, profile builder: no NoNewPrivileges (sudo works for the agent), nothing else differs"
+else
+  fail "gateway unit, profile builder: $(diff "${RT}/unit-other" "${BOX_UNIT}" | tr '\n' ';')"
+fi
+box_run ''; rerun1="$(unit_nnp)"; box_run ''
+if [[ "${rerun1}" == "0" && "$(unit_nnp)" == "0" ]]; then
+  pass "gateway unit, builder box, bare re-runs (no profile handed): NoNewPrivileges stays off"
+else
+  fail "gateway unit, builder box: a bare re-run put NoNewPrivileges back (${rerun1}, $(unit_nnp))"
+fi
+box_run 'PACK_ARG_PROFILE=personal_assistant'
+if [[ "$(unit_nnp)" == "1" ]]; then
+  pass "gateway unit: a builder box re-run as personal_assistant gets NoNewPrivileges back"
+else
+  fail "gateway unit: re-run as personal_assistant left NoNewPrivileges off"
+fi
+for h in kiro-cli claude-code codex-cli; do
+  box_new
+  box_run "PACK_ARG_PROFILE=builder; PACK_ARG_HARNESS=${h}"; first="$(unit_nnp)"
+  box_run ''
+  box_run "PACK_ARG_HARNESS=${h}"
+  if [[ "${first}" == "0" && "$(unit_nnp)" == "0" ]]; then
+    pass "gateway unit, builder with --kirocrew-harness ${h}: no NoNewPrivileges, also on re-runs"
+  else
+    fail "gateway unit, builder with harness ${h}: NoNewPrivileges lines ${first}, re-run $(unit_nnp)"
+  fi
+  box_new
+  box_run "PACK_ARG_PROFILE=personal_assistant; PACK_ARG_HARNESS=${h}"
+  [[ "$(unit_nnp)" == "1" ]] && pass "gateway unit, personal_assistant with --kirocrew-harness ${h}: keeps NoNewPrivileges" \
+    || fail "gateway unit, personal_assistant with harness ${h}: NoNewPrivileges missing"
+done
+box_new
+box_run 'PACK_ARG_PROFILE=builder; PACK_ARG_HARNESS=codex-cli'
+if box_has 'kirocrew config set --local agent.harness_sandbox {"codex":"auto"}'; then
+  pass "builder with Codex: the Codex sandbox floor is still set (Kiro Crew refuses Codex without it)"
+else
+  fail "builder with Codex lost the sandbox floor: $(box_dump)"
 fi
 
 # Codex box, then a bare re-run.

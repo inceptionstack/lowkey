@@ -25,6 +25,8 @@ KillSignal=SIGINT
 
 # Hardening
 NoNewPrivileges=true
+# install.sh removes the two lines above for the builder profile: under this
+# flag the kernel refuses setuid, so `sudo` fails in every agent shell.
 # Do NOT add ProtectSystem=, ProtectHome=, ReadWritePaths=, PrivateTmp= or any
 # other directive that gives the gateway its own mount namespace. KiroCrew
 # 0.7+ issues owner login tokens (`kirocrew token`, the dashboard CLI login

@@ -1047,11 +1047,23 @@ if [[ "${START_GATEWAY}" == "true" ]]; then
     warn "Service template not found: ${SERVICE_SRC} — skipping"
   else
     # Template the unit file
-    sed -e "s|__PORT__|${GATEWAY_PORT}|g" \
-        -e "s|__HOME__|${KIROCREW_DATA_HOME}|g" \
-        -e "s|__BINPATH__|${KIROCREW_BIN_PATH}|g" \
-        "${SERVICE_SRC}" > /tmp/kirocrew-gateway.service
+    unit_sed=(-e "s|__PORT__|${GATEWAY_PORT}|g"
+              -e "s|__HOME__|${KIROCREW_DATA_HOME}|g"
+              -e "s|__BINPATH__|${KIROCREW_BIN_PATH}|g")
+    # Builder profile: the unit goes in without NoNewPrivileges. Every agent
+    # shell is a child of this service, and under that flag the kernel refuses
+    # setuid, so `sudo` fails even though sudoers allows it. Builder machines
+    # are meant to be changed by the agent, root included. KIROCREW_PROFILE is
+    # the profile of this run or the remembered one: the unit is written on
+    # every run, the profile is handed over only on the first.
+    if [[ "${KIROCREW_PROFILE:-}" == "builder" ]]; then
+      unit_sed+=(-e '/^# Hardening$/d' -e '/^NoNewPrivileges=/d')
+    fi
+    sed "${unit_sed[@]}" "${SERVICE_SRC}" > /tmp/kirocrew-gateway.service
 
+    # A running gateway keeps the unit it was started with.
+    unit_changed=false
+    sudo cmp -s /tmp/kirocrew-gateway.service "${SERVICE_DST}" || unit_changed=true
     sudo cp /tmp/kirocrew-gateway.service "${SERVICE_DST}"
     rm -f /tmp/kirocrew-gateway.service
 
@@ -1076,6 +1088,9 @@ if [[ "${START_GATEWAY}" == "true" ]]; then
       sleep 2
       if systemctl is-active --quiet kirocrew-gateway.service; then
         ok "kirocrew-gateway.service started on port ${GATEWAY_PORT}"
+        if [[ "${gw_action}" == "start" && "${unit_changed}" == "true" ]]; then
+          log "If the gateway was already running, its unit file changed under it: sudo systemctl restart kirocrew-gateway"
+        fi
       else
         warn "kirocrew-gateway.service enabled but not active — check: journalctl -u kirocrew-gateway"
       fi
