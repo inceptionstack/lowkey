@@ -17,8 +17,8 @@ The builder profile is for agents that need to *create* AWS resources: VPCs, Lam
 |---|---|
 | IAM policy | `arn:aws:iam::aws:policy/AdministratorAccess` |
 | Instance type | `t4g.xlarge` (4 vCPU, 16 GiB, arm64) — or [choose a bigger one](#instance-sizes) |
-| Root volume | 40 GB |
-| Data volume | 80 GB (OpenClaw) / 0 GB (stateless packs) |
+| Root volume | 500 GB encrypted gp3 (about $40 a month in us-east-1). Home, repos, builds, Docker and caches live on it, on every instance size |
+| Data volume | 80 GB (every pack: the installer keeps the template default; only OpenClaw and Troika mount it) |
 | Security Hub | ✅ enabled |
 | GuardDuty | ✅ enabled |
 | Inspector | ✅ enabled |

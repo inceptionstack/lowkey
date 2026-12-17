@@ -38,7 +38,7 @@ Metadata:
           - CodexModel
           - RequestQuotaIncreases
       - Label:
-          default: "🛡️ Security Services (account-wide, about $13 per month in total; set all five to false to leave them off)"
+          default: "🛡️ Security Services (account-wide, about $13 per month in total, more on a busy account: AWS Config bills per recorded change; set all five to false to leave them off)"
         Parameters:
           - EnableSecurityHub
           - EnableGuardDuty
@@ -100,7 +100,7 @@ Metadata:
       EnableConfigRecorder:
         default: "Enable AWS Config Recorder"
       RootVolumeSize:
-        default: "Root Volume Size (GB)"
+        default: "Root Volume Size (GB) - 0 picks by profile (builder 500, others 40)"
       DataVolumeSize:
         default: "Data Volume Size (GB) - set 0 to skip"
       VpcCidr:
@@ -197,10 +197,10 @@ Parameters:
 
   RootVolumeSize:
     Type: Number
-    Default: 40
-    MinValue: 20
-    MaxValue: 200
-    Description: "Root disk size in GB. 40GB is sufficient for most deployments."
+    Default: 0
+    MinValue: 0
+    MaxValue: 16384
+    Description: "Root disk size in GB (encrypted gp3), 20 or more. 0 = pick by profile: 500 for builder, 40 for the others. Home, repos, builds, Docker and caches live on this disk. Do not change it on a stack that already runs, and with 0 do not change ProfileName either: a changed size makes CloudFormation replace the instance. Grow the disk in place instead (see docs/reference/cloudformation.mdx)."
 
   DataVolumeSize:
     Type: Number
@@ -449,6 +449,14 @@ Parameters:
 # RULES
 # ============================================================================
 Rules:
+  # 0 means "pick by profile"; any other root size keeps the old floor of 20 GB.
+  RootVolumeSizeFloor:
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+              - ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19']
+              - !Ref RootVolumeSize
+        AssertDescription: "RootVolumeSize must be 0 (pick by profile) or at least 20."
   SubnetRequiredWithVpc:
     RuleCondition: !Not [!Equals [!Ref ExistingVpcId, '']]
     Assertions:
@@ -495,6 +503,10 @@ Rules:
 Conditions:
   HasKeyPair: !Not [!Equals [!Ref KeyPairName, '']]
   HasDataVolume: !Not [!Equals [!Ref DataVolumeSize, 0]]
+  # RootVolumeSize 0 (the default) lets the profile pick the root disk size.
+  # A stack made before this default existed keeps its stored size (40) on
+  # update, so the instance's BlockDeviceMappings do not change.
+  AutoRootVolumeSize: !Equals [!Ref RootVolumeSize, 0]
   IsLiteLLM: !Equals [!Ref ModelMode, 'litellm']
   IsApiKey: !Equals [!Ref ModelMode, 'api-key']
   IsBedrock: !Equals [!Ref ModelMode, 'bedrock']
@@ -795,6 +807,17 @@ Resources:
       TargetType: instance
       Targets:
         - Id: !Ref Instance
+      # One load balancer node, so the gateway sees one caller address.
+      # The gateway pins a dashboard sign-in to the address of the caller it
+      # sees, and that caller is a load balancer node. With cross-zone on, the
+      # nodes of both subnets forward to the one instance, the address changes
+      # from call to call, and the gateway refuses about half of the signed-in
+      # calls with 403 "IP mismatch". With cross-zone off only the node in the
+      # instance's zone (the first load balancer subnet) forwards, and the
+      # other zone, which has no target, leaves the load balancer's DNS name.
+      TargetGroupAttributes:
+        - Key: load_balancing.cross_zone.enabled
+          Value: 'false'
       HealthCheckPath: /api/health
       HealthCheckIntervalSeconds: 30
       HealthCheckTimeoutSeconds: 10
@@ -1062,6 +1085,9 @@ Resources:
 
   # Bootstrap operations for non-builder profiles (SSM status + cfn-signal)
   # Builder has AdministratorAccess which already includes these permissions.
+  # The grant stays on the role after bootstrap, so it names only what code on
+  # the box writes: the status parameters in the stack's region, and the
+  # signal for this stack. Nothing on the box deletes a parameter.
   BootstrapOperationsPolicy:
     Type: AWS::IAM::Policy
     Condition: IsNotBuilder
@@ -1072,15 +1098,18 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
-          - Sid: BootstrapOperations
+          - Sid: BootstrapStatusParameters
             Effect: Allow
-            Action:
-              - ssm:PutParameter
-              - ssm:DeleteParameter
-              - cloudformation:SignalResource
+            Action: ssm:PutParameter
             Resource:
-              - !Sub 'arn:aws:ssm:*:${AWS::AccountId}:parameter/loki/*'
-              - !Sub 'arn:aws:cloudformation:*:${AWS::AccountId}:stack/*'
+              - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/loki/setup-status'
+              - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/loki/setup-step'
+              - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/loki/setup-log'
+              - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/loki/daily-driver'
+          - Sid: BootstrapSignal
+            Effect: Allow
+            Action: cloudformation:SignalResource
+            Resource: !Ref AWS::StackId
 
   # KiroCrew with the Codex harness on Bedrock (non-builder profiles only).
   # Least privilege: inference only, in this account's Mantle projects in the
@@ -1457,13 +1486,30 @@ Resources:
                   - config:PutDeliveryChannel
                   - config:StartConfigurationRecorder
                   - config:DescribeConfigurationRecorders
+                  - config:DescribeConfigurationRecorderStatus
                   - config:DescribeDeliveryChannels
-                  - s3:CreateBucket
-                  - s3:PutBucketPolicy
-                  - s3:GetBucketPolicy
                   - iam:CreateServiceLinkedRole
                   - iam:GetRole
                 Resource: '*'
+              # Only the one bucket the Lambda makes for AWS Config.
+              - Sid: ConfigDeliveryBucket
+                Effect: Allow
+                Action:
+                  - s3:CreateBucket
+                  - s3:ListBucket
+                  - s3:GetBucketPolicy
+                  - s3:PutBucketPolicy
+                  - s3:PutBucketPublicAccessBlock
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::config-bucket-${AWS::AccountId}-us-east-1'
+              # PutConfigurationRecorder hands the Config service-linked role to
+              # AWS Config. Only that role, and only to that service.
+              - Sid: PassConfigServiceLinkedRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig'
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: config.amazonaws.com
 
   SecurityEnablementFunction:
     Type: AWS::Lambda::Function
@@ -1475,7 +1521,8 @@ Resources:
       Role: !GetAtt SecurityEnablementRole.Arn
       Code:
         ZipFile: |
-          import json, urllib.request, boto3, traceback
+          import json, time, urllib.request, boto3, traceback
+          from botocore.exceptions import ClientError
 
           def send_response(event, context, status, reason='', data={}):
               # CFN responses must be under 4096 bytes total
@@ -1494,6 +1541,118 @@ Resources:
                   headers={'Content-Type': 'application/json', 'Content-Length': len(body)},
                   method='PUT')
               urllib.request.urlopen(req)
+
+          def enable_config(region, account_id):
+              # Returns 'OK' only when a recorder is recording; raises otherwise.
+              # A recorder, delivery channel or bucket that is already there is
+              # never changed.
+              cfg = boto3.client('config', region_name=region)
+              recorders = cfg.describe_configuration_recorders()['ConfigurationRecorders']
+              if recorders:
+                  name = recorders[0]['name']
+                  st = cfg.describe_configuration_recorder_status(
+                      ConfigurationRecorderNames=[name])['ConfigurationRecordersStatus']
+                  if not (st and st[0].get('recording')):
+                      raise Exception(f"recorder '{name}' is already there but is not recording; left as it is")
+                  if st[0].get('lastStatus') == 'Failure':
+                      raise Exception(f"recorder '{name}' is already there and reports a failure "
+                                      f"({st[0].get('lastErrorCode')}); left as it is")
+                  print(f"[OK] Config recorder already exists and is recording: {name}")
+                  return 'OK'
+
+              channels = cfg.describe_delivery_channels()['DeliveryChannels']
+              bucket_name = f'config-bucket-{account_id}-{region}'
+              if channels:
+                  print(f"[OK] Config delivery channel already exists: {channels[0]['name']} (left as it is)")
+              else:
+                  ensure_config_bucket(region, account_id, bucket_name)
+
+              # AWS Config records with its own service-linked role.
+              iam = boto3.client('iam')
+              try:
+                  iam.get_role(RoleName='AWSServiceRoleForConfig')
+              except iam.exceptions.NoSuchEntityException:
+                  iam.create_service_linked_role(AWSServiceName='config.amazonaws.com')
+                  print("[OK] Created the AWS Config service-linked role")
+              recorder = {
+                  'name': 'default',
+                  'roleARN': f'arn:aws:iam::{account_id}:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig',
+                  'recordingGroup': {'allSupported': True, 'includeGlobalResourceTypes': True}
+              }
+              for attempt in range(6):
+                  try:
+                      cfg.put_configuration_recorder(ConfigurationRecorder=recorder)
+                      break
+                  except ClientError as ce:
+                      # A role made a moment ago is not usable at once.
+                      if ce.response['Error']['Code'] != 'InvalidRoleException' or attempt == 5:
+                          raise
+                      time.sleep(5)
+              # shortcut: if a step below fails, the recorder made above stays (this
+              # role may not delete one) and the next run reports it as not recording.
+              # Upgrade when the Lambda should clean up after itself.
+              if not channels:
+                  cfg.put_delivery_channel(DeliveryChannel={'name': 'default', 's3BucketName': bucket_name})
+              cfg.start_configuration_recorder(ConfigurationRecorderName='default')
+              st = cfg.describe_configuration_recorder_status(
+                  ConfigurationRecorderNames=['default'])['ConfigurationRecordersStatus'][0]
+              if not st.get('recording') or st.get('lastStatus') == 'Failure':
+                  raise Exception(f"recorder was made but is not recording: {st.get('lastStatus')} {st.get('lastErrorCode')}")
+              print("[OK] Config recorder started and recording")
+              return 'OK'
+
+          def ensure_config_bucket(region, account_id, bucket_name):
+              s3 = boto3.client('s3', region_name=region)
+              try:
+                  s3.head_bucket(Bucket=bucket_name, ExpectedBucketOwner=account_id)
+                  exists = True
+              except ClientError as he:
+                  if he.response['Error']['Code'] not in ('404', 'NoSuchBucket', 'NotFound'):
+                      raise
+                  exists = False
+              if exists:
+                  try:
+                      s3.get_bucket_policy(Bucket=bucket_name, ExpectedBucketOwner=account_id)
+                      print(f"[OK] Config bucket already exists: {bucket_name} (policy left as it is)")
+                      return
+                  except ClientError as pe:
+                      if pe.response['Error']['Code'] != 'NoSuchBucketPolicy':
+                          raise
+              else:
+                  s3.create_bucket(Bucket=bucket_name)
+                  s3.put_public_access_block(Bucket=bucket_name, PublicAccessBlockConfiguration={
+                      'BlockPublicAcls': True, 'IgnorePublicAcls': True,
+                      'BlockPublicPolicy': True, 'RestrictPublicBuckets': True})
+              bucket_arn = f'arn:aws:s3:::{bucket_name}'
+              from_this_account = {'StringEquals': {'AWS:SourceAccount': account_id}}
+              s3.put_bucket_policy(Bucket=bucket_name, Policy=json.dumps({
+                  'Version': '2012-10-17',
+                  'Statement': [{
+                      'Sid': 'AWSConfigBucketPermissionsCheck',
+                      'Effect': 'Allow',
+                      'Principal': {'Service': 'config.amazonaws.com'},
+                      'Action': ['s3:GetBucketAcl', 's3:ListBucket'],
+                      'Resource': bucket_arn,
+                      'Condition': from_this_account
+                  }, {
+                      'Sid': 'AWSConfigBucketDelivery',
+                      'Effect': 'Allow',
+                      'Principal': {'Service': 'config.amazonaws.com'},
+                      'Action': 's3:PutObject',
+                      'Resource': f'{bucket_arn}/AWSLogs/{account_id}/Config/*',
+                      'Condition': {'StringEquals': {
+                          's3:x-amz-acl': 'bucket-owner-full-control',
+                          'AWS:SourceAccount': account_id}}
+                  }, {
+                      'Sid': 'DenyInsecureTransport',
+                      'Effect': 'Deny',
+                      'Principal': '*',
+                      'Action': 's3:*',
+                      'Resource': [bucket_arn, f'{bucket_arn}/*'],
+                      'Condition': {'Bool': {'aws:SecureTransport': 'false'}}
+                  }]
+              }))
+              print(f"[OK] Config bucket ready: {bucket_name}")
 
           def handler(event, context):
               print(f"[INFO] Event: {json.dumps(event)}")
@@ -1585,53 +1744,7 @@ Resources:
               # 5. Config Recorder
               if enable_cfg:
                   try:
-                      cfg = boto3.client('config', region_name=region)
-                      recorders = cfg.describe_configuration_recorders()['ConfigurationRecorders']
-                      if recorders:
-                          print(f"[OK] Config recorder already exists: {recorders[0]['name']}")
-                      else:
-                          # Create S3 bucket for Config
-                          s3 = boto3.client('s3', region_name=region)
-                          bucket_name = f'config-bucket-{account_id}-{region}'
-                          try:
-                              s3.create_bucket(Bucket=bucket_name)
-                              s3.put_bucket_policy(Bucket=bucket_name, Policy=json.dumps({
-                                  'Version': '2012-10-17',
-                                  'Statement': [{
-                                      'Sid': 'AWSConfigBucketPermissionsCheck',
-                                      'Effect': 'Allow',
-                                      'Principal': {'Service': 'config.amazonaws.com'},
-                                      'Action': 's3:GetBucketAcl',
-                                      'Resource': f'arn:aws:s3:::{bucket_name}'
-                                  }, {
-                                      'Sid': 'AWSConfigBucketDelivery',
-                                      'Effect': 'Allow',
-                                      'Principal': {'Service': 'config.amazonaws.com'},
-                                      'Action': 's3:PutObject',
-                                      'Resource': f'arn:aws:s3:::{bucket_name}/*',
-                                      'Condition': {'StringEquals': {'s3:x-amz-acl': 'bucket-owner-full-control'}}
-                                  }]
-                              }))
-                          except s3.exceptions.BucketAlreadyOwnedByYou:
-                              pass
-                          except Exception as be:
-                              print(f"[WARN] Config bucket: {be}")
-
-                          try:
-                              cfg.put_configuration_recorder(ConfigurationRecorder={
-                                  'name': 'default',
-                                  'roleARN': f'arn:aws:iam::{account_id}:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig',
-                                  'recordingGroup': {'allSupported': True, 'includeGlobalResourceTypes': True}
-                              })
-                              cfg.put_delivery_channel(DeliveryChannel={
-                                  'name': 'default',
-                                  's3BucketName': bucket_name,
-                              })
-                              cfg.start_configuration_recorder(ConfigurationRecorderName='default')
-                              print("[OK] Config recorder started")
-                          except Exception as ce:
-                              print(f"[WARN] Config recorder: {ce}")
-                      results.append('Config:OK')
+                      results.append('Config:' + enable_config(region, account_id))
                   except Exception as e:
                       print(f"[WARN] Config: {e}")
                       results.append('Config:WARN')
@@ -1653,6 +1766,9 @@ Resources:
       EnableInspector: !Ref EnableInspector
       EnableAccessAnalyzer: !Ref EnableAccessAnalyzer
       EnableConfigRecorder: !Ref EnableConfigRecorder
+      # Raise this to make the Lambda run again on a stack update. 2: the Config
+      # result of earlier templates said OK when no recorder was made.
+      ResultVersion: '2'
 
   # --------------------------------------------------------------------------
   # KiroCrew: Post-deploy dashboard.url configuration via SSM RunCommand
@@ -2169,7 +2285,10 @@ Resources:
       BlockDeviceMappings:
         - DeviceName: /dev/xvda
           Ebs:
-            VolumeSize: !Ref RootVolumeSize
+            VolumeSize: !If
+              - AutoRootVolumeSize
+              - !If [IsBuilder, 500, 40]
+              - !Ref RootVolumeSize
             VolumeType: gp3
             DeleteOnTermination: true
             Encrypted: true
@@ -2379,6 +2498,11 @@ Outputs:
   ProfileName:
     Description: "Deployed permission profile"
     Value: !Ref ProfileName
+
+  SecurityServicesResult:
+    Condition: RunSecurityServices
+    Description: "What the security services step did, per service: OK (on), WARN (could not be turned on; see the Lambda log) or SKIPPED (not asked for)"
+    Value: !GetAtt SecurityEnablementCustomResource.Results
 
   KiroCrewDashboardUrl:
     Condition: IsKiroCrew

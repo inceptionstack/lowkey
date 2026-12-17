@@ -239,7 +239,7 @@ Replace `YOUR-EMAIL@EXAMPLE.COM` with your actual email.
 |-----------|----------------------|
 | EC2 `t4g.medium` (24/7) | ~$25 |
 | EC2 `t4g.xlarge` (24/7) | ~$100 |
-| EBS volumes (40GB root + 80GB data) | ~$10 |
+| EBS volumes: root 500GB for builder (~$40) or 40GB for the other profiles (~$3), plus 80GB data (~$6) | ~$46 or ~$10 |
 | Bedrock (Claude Opus, moderate use) | $30–100 |
 | Bedrock (Claude Opus, heavy use) | $100–500+ |
 | Security services (GuardDuty, etc.) | ~$5 |

@@ -902,6 +902,52 @@ else
   fail_test "CFN template: Codex switch IAM: ${codex_switch_out}"
 fi
 
+# The bootstrap grant stays on the role for good, so it must name only what
+# code on the box uses: four status parameters in the stack's region (write
+# only, no delete) and the signal for this stack, not every stack.
+bootstrap_ops_out=$(python3 - "$CFN_TEMPLATE" <<'PY' 2>&1
+import sys
+try:
+    import yaml
+except ImportError:
+    print("SKIP: pyyaml not installed")
+    sys.exit(2)
+yaml.add_multi_constructor("!", lambda l, suffix, n: {suffix: (
+    l.construct_scalar(n) if isinstance(n, yaml.ScalarNode) else
+    l.construct_sequence(n, deep=True) if isinstance(n, yaml.SequenceNode) else
+    l.construct_mapping(n, deep=True))}, Loader=yaml.SafeLoader)
+t = yaml.safe_load(open(sys.argv[1]))
+errors = []
+pol = t["Resources"].get("BootstrapOperationsPolicy", {})
+if pol.get("Condition") != "IsNotBuilder":
+    errors.append("BootstrapOperationsPolicy is missing or not under IsNotBuilder")
+else:
+    props = pol["Properties"]
+    arn = "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/loki/"
+    want = [
+        {"Sid": "BootstrapStatusParameters", "Effect": "Allow", "Action": "ssm:PutParameter",
+         "Resource": [{"Sub": arn + n} for n in ("setup-status", "setup-step", "setup-log", "daily-driver")]},
+        {"Sid": "BootstrapSignal", "Effect": "Allow", "Action": "cloudformation:SignalResource",
+         "Resource": {"Ref": "AWS::StackId"}},
+    ]
+    if props["PolicyDocument"]["Statement"] != want:
+        errors.append("BootstrapOperationsPolicy must allow only ssm:PutParameter on the four /loki/ status "
+                      "parameters in the stack's region and cloudformation:SignalResource on this stack")
+    if props["Roles"] != [{"Ref": "InstanceRole"}]:
+        errors.append("BootstrapOperationsPolicy is not on InstanceRole only")
+print("; ".join(errors))
+sys.exit(1 if errors else 0)
+PY
+)
+bootstrap_ops_rc=$?
+if [[ $bootstrap_ops_rc -eq 0 ]]; then
+  pass "CFN template: bootstrap grant is four /loki/ status parameters in the stack's region and this stack's signal only"
+elif [[ $bootstrap_ops_rc -eq 2 ]]; then
+  printf "  - %s\n" "CFN template: bootstrap grant check skipped (${bootstrap_ops_out})"
+else
+  fail_test "CFN template: bootstrap grant: ${bootstrap_ops_out}"
+fi
+
 # ── bash -n syntax checks on all modified shell scripts ───────────────────────
 header "Test: bash -n syntax checks"
 

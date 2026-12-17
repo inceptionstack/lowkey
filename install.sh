@@ -191,7 +191,7 @@ get_template_url() {
   echo "https://raw.githubusercontent.com/inceptionstack/lowkey/${REPO_BRANCH:-main}/deploy/cloudformation/template.yaml"
 }
 SSM_DOC_NAME=""
-INSTALLER_VERSION="0.5.270"
+INSTALLER_VERSION="0.5.274"
 
 # ── Telemetry ────────────────────────────────────────────────────────────
 # Fire-and-forget telemetry. Opt-out: LOWKEY_TELEMETRY=0 / DO_NOT_TRACK=1
@@ -990,7 +990,9 @@ Options:
   --security-services <on|off>   builder and account_assistant turn on Security
                                  Hub, GuardDuty, Inspector, IAM Access Analyzer
                                  and an AWS Config recorder for the whole
-                                 account (about $13 per month, small account).
+                                 account (about $13 per month, small account;
+                                 AWS Config bills for each change it records,
+                                 so a busy account pays more).
                                  off = leave all of them as they are. Default:
                                  the wizard asks; -y keeps them on
   -h, --help                     Show this help and exit
@@ -1043,6 +1045,15 @@ INSTANCE_PRICE_REGION="us-east-1"       # the region the table's prices are for
 INSTANCE_PRICE_NOTE="Prices: us-east-1 on-demand estimates for running 24/7, compute only (EBS storage, Bedrock and data transfer are extra)."
 # The template sets no CreditSpecification, so t4g runs in AWS's default "unlimited" mode
 INSTANCE_BURST_NOTE="t4g sizes are burstable: sustained CPU above their baseline bills extra (about \$0.04 per vCPU-hour). m7g has a flat price."
+# Root disk (encrypted gp3): home, repos, builds, Docker and caches live on it.
+# Same two sizes the template picks by profile when RootVolumeSize is 0, its
+# default (deploy/cloudformation/template.yaml). The installer passes the number
+# itself, so the stack stores it and a later change of ProfileName cannot change
+# the disk (a changed size makes CloudFormation replace the instance). That is
+# safe because the installer only ever creates a stack, never updates one.
+ROOT_DISK_GB_BUILDER=500
+ROOT_DISK_GB_OTHER=40
+GP3_CENTS_PER_GB_MONTH=8                # us-east-1 gp3 storage, $0.08 per GB-month (AWS Pricing API, 2026-12-17)
 INSTANCE_VCPU_QUOTA_CODE="L-1216C47A"   # Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances
 
 # Field N (1-based, see the row layout above) of a type's row. Returns 1 for an unknown type.
@@ -1055,6 +1066,18 @@ instance_size_field() {
     fi
   done
   return 1
+}
+
+# Root disk size in GB the template gives a profile
+root_disk_gb_for_profile() {
+  if [[ "$1" == "builder" ]]; then echo "$ROOT_DISK_GB_BUILDER"; else echo "$ROOT_DISK_GB_OTHER"; fi
+}
+
+# "500 GB encrypted gp3, ~$40/mo" for a profile (cost rounded to the dollar)
+root_disk_summary() {
+  local gb
+  gb=$(root_disk_gb_for_profile "$1")
+  echo "${gb} GB encrypted gp3, ~\$$(( (gb * GP3_CENTS_PER_GB_MONTH + 50) / 100 ))/mo"
 }
 
 # Position of a type in the ladder (0 = smallest). Returns 1 for an unknown type.
@@ -2965,6 +2988,7 @@ pick_instance_size() {
 
   echo -e "  ${DIM}${INSTANCE_PRICE_NOTE}${NC}"
   echo -e "  ${DIM}${INSTANCE_BURST_NOTE}${NC}"
+  echo -e "  ${DIM}Every size comes with a root disk of $(root_disk_summary "$profile").${NC}"
   [[ -z "$region_note" ]] || warn "$region_note"
   while true; do
     _gum_or_die size_choice $GUM choose --header "Instance size" \
@@ -3249,6 +3273,7 @@ SECURITY_SERVICES_LIST="Security Hub, GuardDuty, Inspector, IAM Access Analyzer,
 # Rough monthly cost of all five for a small, new account in us-east-1. The
 # working is in docs/reference/security-services.mdx: change both together.
 SECURITY_SERVICES_MONTHLY_USD=13
+SECURITY_CONFIG_MONTHLY_USD=3   # the AWS Config share of it: 1,000 recorded changes
 SECURITY_ALLOW_LABEL="I'll allow it (recommended, costs about \$${SECURITY_SERVICES_MONTHLY_USD} per month)"
 SECURITY_NONE_LABEL="No security services enabled please"
 SECURITY_PICK_LABEL="Let me choose which ones"
@@ -3273,6 +3298,7 @@ choose_security_services() {
   echo "    ${SECURITY_SERVICES_LIST}"
   echo "    They are account-wide (region us-east-1), cost about \$${SECURITY_SERVICES_MONTHLY_USD} per month for a small"
   echo "    account, and stay on after uninstall. A service that is already on is not changed."
+  echo "    AWS Config bills for each change it records (about \$${SECURITY_CONFIG_MONTHLY_USD} of the \$${SECURITY_SERVICES_MONTHLY_USD}), so a busy account pays more, and so does the first month."
 
   if [[ "$SECURITY_SERVICES" == "off" ]]; then
     set_security_services false
@@ -3341,11 +3367,51 @@ collect_security_config() {
   if [[ -n "$enabled" ]]; then ok "Enabled:${enabled}"; else warn "All security services disabled"; fi
 }
 
+# The stack never fails because a security service could not be turned on, so
+# say here what the step really did. Reads the stack output SecurityServicesResult
+# ("SecurityHub:OK, ..., Config:WARN") and fills SECURITY_SERVICES_FAILED.
+#   $1 = stack name, $2 = region, $3 = environment name (names the Lambda's log)
+# shortcut: the result is from the last time the stack ran the step. A re-run
+# with the same five choices does not run it again; change one to check anew.
+SECURITY_SERVICES_FAILED=""
+report_security_services() {
+  local stack="$1" region="$2" env_name="$3" result part label on=""
+  SECURITY_SERVICES_FAILED=""
+  result=$(aws cloudformation describe-stacks --stack-name "$stack" --region "$region" \
+    --query 'Stacks[0].Outputs[?OutputKey==`SecurityServicesResult`].OutputValue' --output text 2>/dev/null) || result=""
+  [[ -n "$result" && "$result" != "None" ]] || return 0
+  while IFS= read -r part; do
+    case "${part%%:*}" in
+      SecurityHub)    label="Security Hub" ;;
+      GuardDuty)      label="GuardDuty" ;;
+      Inspector)      label="Inspector" ;;
+      AccessAnalyzer) label="IAM Access Analyzer" ;;
+      Config)         label="AWS Config recorder" ;;
+      *)              label="${part%%:*}" ;;
+    esac
+    case "${part##*:}" in
+      OK)   on+="${on:+, }${label}" ;;
+      WARN) SECURITY_SERVICES_FAILED+="${SECURITY_SERVICES_FAILED:+, }${label}" ;;
+    esac
+  done <<< "${result//, /$'\n'}"
+  [[ -z "$on" ]] || ok "Security services on: ${on}"
+  warn_security_services_failed "$region" "$env_name"
+}
+
+# One warning line per service that is NOT on. Also printed on the last screen.
+warn_security_services_failed() {
+  local region="$1" env_name="$2" label
+  [[ -n "$SECURITY_SERVICES_FAILED" ]] || return 0
+  while IFS= read -r label; do
+    warn "${label} was NOT turned on. The reason is in the log group /aws/lambda/${env_name}-security-enable (region ${region})."
+  done <<< "${SECURITY_SERVICES_FAILED//, /$'\n'}"
+}
+
 # ============================================================================
 # Parameter source-of-truth: single mapping for CFN Console and CFN CLI
 # ============================================================================
 # ⚠ KEEP THESE TWO ARRAYS IN SYNC — same order, same count
-PARAM_CFN_NAMES=(KirocrewHarness KirocrewHarnessAccess KirocrewHarnessModel EnvironmentName PackName ProfileName InstanceType DefaultModel ModelMode BedrockRegion LokiWatermark EnableBedrockForm EnableSecurityHub EnableGuardDuty EnableInspector EnableAccessAnalyzer EnableConfigRecorder ExistingVpcId ExistingSubnetId ExistingSubnetId2 CreateVpcBpaExclusion RepoBranch KiroFromSecret TelegramBotTokenSecret TelegramUser Primary DailyDriver CodexModel EnableWebUIAuth WebUIAdminEmail EdgeLambdaVersionArn EdgeConfigSecretName EdgeConfigSecretArn SigningKeySecretName SigningKeySecretArn KirocrewTgBotTokenSecret KirocrewTgUserId)
+PARAM_CFN_NAMES=(KirocrewHarness KirocrewHarnessAccess KirocrewHarnessModel EnvironmentName PackName ProfileName InstanceType RootVolumeSize DefaultModel ModelMode BedrockRegion LokiWatermark EnableBedrockForm EnableSecurityHub EnableGuardDuty EnableInspector EnableAccessAnalyzer EnableConfigRecorder ExistingVpcId ExistingSubnetId ExistingSubnetId2 CreateVpcBpaExclusion RepoBranch KiroFromSecret TelegramBotTokenSecret TelegramUser Primary DailyDriver CodexModel EnableWebUIAuth WebUIAdminEmail EdgeLambdaVersionArn EdgeConfigSecretName EdgeConfigSecretArn SigningKeySecretName SigningKeySecretArn KirocrewTgBotTokenSecret KirocrewTgUserId)
 PARAM_VALUES=()  # populated by build_deploy_params()
 
 # Per-pack default model (passed to CFN DefaultModel / bootstrap.sh --model).
@@ -3388,6 +3454,7 @@ build_deploy_params() {
     "$PACK_NAME"
     "$PROFILE_NAME"
     "$INSTANCE_TYPE"
+    "$(root_disk_gb_for_profile "$PROFILE_NAME")"
     "${DEFAULT_MODEL:-$(pack_default_model "$PACK_NAME")}"
     "bedrock"
     "$BEDROCK_REGION"
@@ -3578,6 +3645,7 @@ show_summary() {
   summary+="Profile       ${PROFILE_NAME}\n"
   summary+="Instance      $(instance_size_summary "$INSTANCE_TYPE")\n"
   summary+="              us-east-1 on-demand estimate for 24/7, compute only\n"
+  summary+="Root disk     $(root_disk_summary "${PROFILE_NAME:-}") (us-east-1 price, billed also while stopped)\n"
   local price_region_note
   price_region_note=$(instance_price_region_note "${DEPLOY_REGION:-}")
   [[ -z "$price_region_note" ]] || summary+="              ⚠ ${price_region_note}\n"
@@ -3757,6 +3825,7 @@ deploy_cfn_stack() {
     || { log_stack_failures "$STACK_NAME" "$DEPLOY_REGION"; fail "CloudFormation deployment failed"; }
 
   info "Stack deployment complete"
+  report_security_services "$STACK_NAME" "$DEPLOY_REGION" "$ENV_NAME"
 
   INSTANCE_ID=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$DEPLOY_REGION" \
     --query 'Stacks[0].Outputs[?OutputKey==`InstanceId`].OutputValue' --output text)
@@ -4109,7 +4178,10 @@ show_complete() {
     next_block+="Dashboard:\n"
     if [[ -n "$dash_base" && -n "$dash_token" ]]; then
       next_block+="  ${dash_base}/?token=${dash_token}\n\n"
-      next_block+="  ${DIM}(Token valid 24h. Regenerate on the instance with: kirocrew token --ttl 24h)${NC}\n\n"
+      # The link itself can be used for 5 minutes (Kiro Crew's fixed sign-in
+      # window); --ttl sets how long the sign-in then lasts, 20 hours at most.
+      next_block+="  ${DIM}(Open this link within 5 minutes. It signs you in for up to 20 hours.${NC}\n"
+      next_block+="  ${DIM} For a new link, run on the instance: kirocrew token)${NC}\n\n"
     elif [[ -n "$dash_base" ]]; then
       next_block+="  ${dash_base}\n\n"
       next_block+="Generate login token (run on instance):\n"
@@ -4141,6 +4213,7 @@ show_complete() {
   # Try to copy connect command to clipboard
   copy_to_clipboard "$ssm_cmd" && ok "Connect command copied to clipboard"
   echo ""
+  warn_security_services_failed "$DEPLOY_REGION" "$ENV_NAME"
 
   safe_cleanup_dir "${CLONE_DIR:-}" "cloned repo directory" '/tmp/*' "$HOME/.*" '*/lowkey'
 }
