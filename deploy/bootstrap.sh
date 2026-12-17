@@ -677,7 +677,7 @@ install_docker_plugin() {
 # profile; a no-op for every other profile. Safe to run again. Returns non-zero
 # (after a [FAIL] line) on the first thing that did not work.
 setup_docker() {
-  local profile="$1" plugin had_group=0 user_manager
+  local profile="$1" plugin user_manager manager_pid docker_gid
   if [[ "$profile" != "builder" ]]; then
     info "Profile '${profile:-unset}' is not builder — Docker not installed"
     return 0
@@ -698,9 +698,6 @@ setup_docker() {
       ok "docker ${plugin} plugin installed (pinned, checksum verified)"
     fi
   done
-  if id -nG ec2-user 2>/dev/null | tr ' ' '\n' | grep -qx docker; then
-    had_group=1
-  fi
   if ! usermod -aG docker ec2-user; then
     fail "Could not add ec2-user to the docker group"
     return 1
@@ -711,10 +708,18 @@ setup_docker() {
   fi
   # ec2-user's systemd user manager was started by enable-linger above and keeps
   # the groups it started with, so a pack's `systemctl --user` service (openclaw)
-  # would not reach the Docker socket. Restart it once, when the group is new:
-  # nothing runs in it yet on a first install, and a re-run leaves it alone.
+  # would not reach the Docker socket. Restart it when the running manager does
+  # not hold the group: nothing runs in it yet on a first install, and a re-run
+  # on a machine whose manager already has the group leaves it alone.
   user_manager="user@$(id -u ec2-user).service"
-  if [[ "$had_group" -eq 0 ]] && systemctl is-active --quiet "$user_manager"; then
+  manager_pid="$(systemctl show -p MainPID --value "$user_manager" 2>/dev/null || true)"
+  docker_gid="$(getent group docker | cut -d: -f3)"
+  if [[ -z "$docker_gid" ]]; then
+    fail "The docker group does not exist after installing docker"
+    return 1
+  fi
+  if [[ "$manager_pid" =~ ^[1-9][0-9]*$ ]] \
+     && ! ps -o supgid= -p "$manager_pid" | tr -d ' ' | tr ',' '\n' | grep -qx "$docker_gid"; then
     if ! systemctl restart "$user_manager"; then
       fail "Could not restart ${user_manager} to pick up the docker group"
       return 1

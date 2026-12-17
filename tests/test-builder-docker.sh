@@ -64,7 +64,8 @@ done
 # ── Stubs ────────────────────────────────────────────────────────────────────
 # Each stub appends its call to $CALLS. State lives in $STATE:
 #   plugins/<name>  the plugin is present (docker <name> version works)
-#   in-docker-group ec2-user is already in the docker group
+#   manager-has-group  ec2-user's systemd user manager already holds the
+#                   docker group (it started after the group was added)
 #   no-user-manager ec2-user's systemd user manager is not running
 #   fail/<cmd>      that command fails
 #   payload         what the curl stub "downloads"
@@ -97,20 +98,29 @@ cat > "${STUBS}/systemctl" <<'EOF'
 #!/usr/bin/env bash
 echo "systemctl $*" >> "$CALLS"
 case "$1" in
-  is-active) [[ ! -e "$STATE/no-user-manager" ]] ;;
+  show)      if [[ -e "$STATE/no-user-manager" ]]; then echo 0; else echo 4242; fi ;;
   restart)   [[ ! -e "$STATE/fail/restart" ]] ;;
   *)         [[ ! -e "$STATE/fail/systemctl" ]] ;;
 esac
 EOF
 
-# id -u ec2-user -> 1000; id -nG ec2-user -> groups, with docker when
-# $STATE/in-docker-group exists (a machine bootstrap already ran on)
 cat > "${STUBS}/id" <<'EOF'
 #!/usr/bin/env bash
-case "$1" in
-  -u)  echo 1000 ;;
-  -nG) if [[ -e "$STATE/in-docker-group" ]]; then echo "ec2-user wheel docker"; else echo "ec2-user wheel dockerusers"; fi ;;
-esac
+echo 1000
+EOF
+
+# getent group docker -> gid 991, unless the group is missing
+cat > "${STUBS}/getent" <<'EOF'
+#!/usr/bin/env bash
+[[ -e "$STATE/no-docker-group" ]] || echo "docker:x:991:ec2-user"
+EOF
+
+# ps -o supgid= -p <pid>: the groups the user manager process holds. 9911 and
+# 99 are there so that a substring match on 991 would be caught.
+cat > "${STUBS}/ps" <<'EOF'
+#!/usr/bin/env bash
+echo "ps $*" >> "$CALLS"
+if [[ -e "$STATE/manager-has-group" ]]; then echo "4,10,991,1000"; else echo "4,10,99,9911,1000"; fi
 EOF
 
 # sudo -u ec2-user <cmd...>: log it, then run the command (a stub) as ourselves
@@ -226,6 +236,16 @@ run_setup builder
 assert_eq "no user manager running: step succeeds" "0" "$rc"
 assert_not_contains "no user manager running: nothing to restart" "systemctl restart" "$calls"
 
+# A retry after a run that added the group and then failed: ec2-user is in the
+# group already, but the running user manager still is not.
+new_machine
+touch "${WORK}/state/plugins/compose" "${WORK}/state/plugins/buildx"
+run_setup builder
+assert_eq "retry after a half-done run: step succeeds" "0" "$rc"
+assert_contains "retry after a half-done run: the stale user manager is restarted" \
+  "systemctl restart user@1000.service" "$calls"
+assert_contains "retry after a half-done run: the manager's own groups are read" "ps -o supgid= -p 4242" "$calls"
+
 header "Test: builder when the package has neither plugin, on x86_64"
 
 new_machine
@@ -243,7 +263,7 @@ header "Test: a second bootstrap run changes nothing"
 
 cp "$PRISTINE" "$FUNCTIONS"
 new_machine
-touch "${WORK}/state/plugins/compose" "${WORK}/state/plugins/buildx" "${WORK}/state/in-docker-group"
+touch "${WORK}/state/plugins/compose" "${WORK}/state/plugins/buildx" "${WORK}/state/manager-has-group"
 run_setup builder
 assert_eq "re-run: step succeeds" "0" "$rc"
 assert_not_contains "re-run: the user manager (and the services in it) is not restarted" "systemctl restart" "$calls"
@@ -272,7 +292,7 @@ fail_case() {
   new_machine
   touch "${WORK}/state/plugins/buildx"
   pin_payload_to compose
-  touch "${WORK}/state/fail/$2"
+  if [[ "$2" == no-docker-group ]]; then touch "${WORK}/state/$2"; else touch "${WORK}/state/fail/$2"; fi
   run_setup builder
   assert_eq "$1: step fails" "1" "$rc"
   assert_contains "$1: says so" "[FAIL]  $3" "$out"
@@ -286,6 +306,7 @@ fail_case "plugin copy fails"    install    "docker compose plugin could not be 
 fail_case "usermod fails"        usermod    "Could not add ec2-user to the docker group"         "systemctl"
 fail_case "service start fails"  systemctl  "Could not enable and start the docker service"      "docker ps"
 fail_case "user manager restart fails" restart "Could not restart user@1000.service to pick up the docker group" "docker ps"
+fail_case "docker group missing" no-docker-group "The docker group does not exist after installing docker" "systemctl restart"
 fail_case "docker ps fails"     docker-ps  "ec2-user cannot run 'docker ps' without sudo"       ""
 
 cp "$PRISTINE" "$FUNCTIONS"
