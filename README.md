@@ -79,6 +79,8 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 | 🟡 `account_assistant` | ReadOnlyAccess + Bedrock | t4g.medium | Cost analysis, architecture review, debugging |
 | 🟢 `personal_assistant` | Bedrock only | t4g.medium | Writing, research, coding help, daily tasks |
 
+A `builder` machine comes with Docker, `docker compose` and `docker buildx`, for every pack; the other profiles do not install Docker. With the `kirocrew` pack on `builder`, agent chats can use `sudo`, so an agent can become root on the machine. Kiro Crew's scheduled shell jobs (cron `--command`) still cannot use `sudo`. See the [builder profile](https://docs.lowkey.run/profiles/builder).
+
 **Agent packs:**
 | Pack | Description | Instance | Data Volume |
 |------|-------------|----------|-------------|
@@ -188,6 +190,8 @@ curl -sfL uninstall.lowkey.run | bash
 ```
 
 Finds deployments by tag, lets you pick which to remove, deletes CloudFormation stacks (legacy Terraform deploys are still torn down via a pinned legacy ref), and optionally removes state buckets/lock tables.
+
+The script does not remove these: a separate data volume (only installs made before December 2026 have one), the account-wide security services (the AWS Config recorder included), Lambda log groups, and, with WebUI sign-in, the `<name>-edge-stack` stack in us-east-1, its bucket and the `/lowkey/<name>/` secrets. It lists them when it ends.
 
 ---
 
