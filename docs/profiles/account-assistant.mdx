@@ -26,8 +26,8 @@ It **cannot**:
 |---|---|
 | IAM policy | `arn:aws:iam::aws:policy/ReadOnlyAccess` + Bedrock inference |
 | Instance type | `t4g.medium` (2 vCPU, 4 GiB, arm64) |
-| Root volume | 40 GB |
-| Data volume | 80 GB for OpenClaw (about $6 a month, holds `~/.openclaw`) / none for the other packs |
+| Root volume | 256 GB encrypted gp3 (about $20 a month in us-east-1) |
+| Data volume | None, for every pack. A pack's data folder (OpenClaw's `~/.openclaw`) lives on the root volume |
 | Security Hub | ✅ enabled |
 | GuardDuty | ✅ enabled |
 | Inspector | ✅ enabled |

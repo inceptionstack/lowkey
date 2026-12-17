@@ -1046,19 +1046,17 @@ INSTANCE_PRICE_NOTE="Prices: us-east-1 on-demand estimates for running 24/7, com
 # The template sets no CreditSpecification, so t4g runs in AWS's default "unlimited" mode
 INSTANCE_BURST_NOTE="t4g sizes are burstable: sustained CPU above their baseline bills extra (about \$0.04 per vCPU-hour). m7g has a flat price."
 # Root disk (encrypted gp3): home, repos, builds, Docker and caches live on it.
-# Same two sizes the template picks by profile when RootVolumeSize is 0, its
+# Same three sizes the template picks by profile when RootVolumeSize is 0, its
 # default (deploy/cloudformation/template.yaml). The installer passes the number
 # itself, so the stack stores it and a later change of ProfileName cannot change
 # the disk (a changed size makes CloudFormation replace the instance). That is
 # safe because the installer only ever creates a stack, never updates one.
 ROOT_DISK_GB_BUILDER=500
-ROOT_DISK_GB_OTHER=40
-# Separate data disk: only for the packs that mount it (data_volume_gb above 0
-# in packs/registry.yaml), and never on builder, whose 500 GB root disk holds
-# the pack's data folder instead. The installer passes the number itself, as
-# for the root disk, so a later change of profile or pack cannot add or drop it.
-DATA_DISK_PACKS="openclaw troika"
-DATA_DISK_GB=80
+ROOT_DISK_GB_ACCOUNT_ASSISTANT=256
+ROOT_DISK_GB_PERSONAL_ASSISTANT=80
+# No profile gets the separate data disk: the root disk holds a pack's data
+# folder (~/.openclaw) too. The installer passes 0, so the stack stores it.
+DATA_DISK_GB=0
 GP3_CENTS_PER_GB_MONTH=8                # us-east-1 gp3 storage, $0.08 per GB-month (AWS Pricing API, 2026-12-17)
 INSTANCE_VCPU_QUOTA_CODE="L-1216C47A"   # Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances
 
@@ -1076,23 +1074,11 @@ instance_size_field() {
 
 # Root disk size in GB the template gives a profile
 root_disk_gb_for_profile() {
-  if [[ "$1" == "builder" ]]; then echo "$ROOT_DISK_GB_BUILDER"; else echo "$ROOT_DISK_GB_OTHER"; fi
-}
-
-# Data disk size in GB for a profile and pack (0 = no data disk)
-data_disk_gb_for() {
-  if [[ "$1" != "builder" && " $DATA_DISK_PACKS " == *" $2 "* ]]; then echo "$DATA_DISK_GB"; else echo 0; fi
-}
-
-# "none (...)" or "80 GB encrypted gp3, ~$6/mo (...)" for a profile and pack
-data_disk_summary() {
-  local gb
-  gb=$(data_disk_gb_for "$1" "$2")
-  if [[ "$gb" == "0" ]]; then
-    echo "none (everything lives on the root disk)"
-  else
-    echo "${gb} GB encrypted gp3, ~\$$(( (gb * GP3_CENTS_PER_GB_MONTH + 50) / 100 ))/mo (holds ~/.openclaw, kept after uninstall)"
-  fi
+  case "$1" in
+    builder)           echo "$ROOT_DISK_GB_BUILDER" ;;
+    account_assistant) echo "$ROOT_DISK_GB_ACCOUNT_ASSISTANT" ;;
+    *)                 echo "$ROOT_DISK_GB_PERSONAL_ASSISTANT" ;;
+  esac
 }
 
 # "500 GB encrypted gp3, ~$40/mo" for a profile (cost rounded to the dollar)
@@ -3477,7 +3463,7 @@ build_deploy_params() {
     "$PROFILE_NAME"
     "$INSTANCE_TYPE"
     "$(root_disk_gb_for_profile "$PROFILE_NAME")"
-    "$(data_disk_gb_for "$PROFILE_NAME" "$PACK_NAME")"
+    "$DATA_DISK_GB"
     "${DEFAULT_MODEL:-$(pack_default_model "$PACK_NAME")}"
     "bedrock"
     "$BEDROCK_REGION"
@@ -3669,7 +3655,7 @@ show_summary() {
   summary+="Instance      $(instance_size_summary "$INSTANCE_TYPE")\n"
   summary+="              us-east-1 on-demand estimate for 24/7, compute only\n"
   summary+="Root disk     $(root_disk_summary "${PROFILE_NAME:-}") (us-east-1 price, billed also while stopped)\n"
-  summary+="Data disk     $(data_disk_summary "${PROFILE_NAME:-}" "${PACK_NAME:-}")\n"
+  summary+="Data disk     none (everything lives on the root disk)\n"
   local price_region_note
   price_region_note=$(instance_price_region_note "${DEPLOY_REGION:-}")
   [[ -z "$price_region_note" ]] || summary+="              ⚠ ${price_region_note}\n"

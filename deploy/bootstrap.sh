@@ -552,7 +552,7 @@ DATA_VOL_GB="$(registry_get_data_vol "${PACK_NAME}")"
 step "Data Volume (pack requests ${DATA_VOL_GB}GB)"
 if [[ "${DATA_VOL_GB}" -gt 0 ]]; then
   # The template attaches the data disk at launch, so it is here by now or it
-  # will never be: builder machines and stacks with DataVolumeSize 0 have none.
+  # will never be: new installs have none (DataVolumeSize 0), older ones do.
   DATA_DEV=""
   for dev in /dev/sdb /dev/nvme1n1 /dev/xvdb; do
     [ -b "$dev" ] && DATA_DEV="$dev" && break

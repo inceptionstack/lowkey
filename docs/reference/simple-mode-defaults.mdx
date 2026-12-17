@@ -37,23 +37,15 @@ Default: `us-east-1`. Override with `AWS_REGION` / `AWS_DEFAULT_REGION` env var,
 
 The root volume is the disk the machine works on: home, repos, builds, Docker and caches. Its size follows the profile, not the pack or the instance size:
 
-| Profile | Root volume (encrypted gp3) | About, per month (us-east-1) |
-|---|---|---|
-| `builder` | 500 GB | $40 |
-| `account_assistant` | 40 GB | $3 |
-| `personal_assistant` | 40 GB | $3 |
+| Profile | Root volume (encrypted gp3) | Data volume | Disks, per month (us-east-1, gp3 at $0.08 per GB-month) |
+|---|---|---|---|
+| `builder` | 500 GB | none | $40.00 |
+| `account_assistant` | 256 GB | none | $20.48 |
+| `personal_assistant` | 80 GB | none | $6.40 |
 
-A separate 80 GB data volume is added only where it is used: for OpenClaw on a non-builder profile, mounted at `/mnt/ebs-data` for `~/.openclaw`. It is kept, and billed, after the instance is deleted. Disks per profile and pack (us-east-1, gp3 at $0.08 per GB-month):
+The same holds for every pack. No install gets a separate data volume: OpenClaw and Troika keep `~/.openclaw` on the root volume.
 
-| Profile | Pack | Root volume | Data volume | Disks, per month |
-|---|---|---|---|---|
-| `builder` | any pack, OpenClaw and Troika included | 500 GB | none | $40.00 |
-| `account_assistant`, `personal_assistant` | OpenClaw | 40 GB | 80 GB | $9.60 |
-| `account_assistant`, `personal_assistant` | any other pack | 40 GB | none | $3.20 |
-
-A machine installed before December 2026 has the 80 GB data volume for every pack, and keeps it.
-
-A machine installed before the 500 GB default keeps its 40 GB root volume. See [growing a disk in place](/reference/cloudformation#growing-a-disk-in-place).
+A machine installed before December 2026 keeps what it has: a 40 GB root volume (500 GB for a builder installed on 17 December 2026) and an 80 GB data volume, which only OpenClaw and Troika mount, at `/mnt/ebs-data`. See [growing a disk in place](/reference/cloudformation#growing-a-disk-in-place).
 
 ## VPC
 

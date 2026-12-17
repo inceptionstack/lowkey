@@ -82,7 +82,7 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 **Agent packs:**
 | Pack | Description | Instance | Data Volume |
 |------|-------------|----------|-------------|
-| **OpenClaw** (default) | Stateful AI agent with 24/7 gateway, persistent memory, Telegram/Discord/Slack | t4g.xlarge recommended | 80GB on the assistant profiles; none on builder (state lives on the 500GB root disk) |
+| **OpenClaw** (default) | Stateful AI agent with 24/7 gateway, persistent memory, Telegram/Discord/Slack | t4g.xlarge recommended | None (state lives on the root disk) |
 | **Claude Code** | Anthropic's coding agent — native Bedrock support, pinned CLI version, AWS plugins + MCP, full tool access | t4g.large recommended | None needed (set to 0) |
 | **Hermes** *(experimental)* | NousResearch CLI agent — lighter, terminal-focused, self-improving skills | t4g.medium sufficient | None needed (set to 0) |
 | **Pi** *(experimental)* | Minimal terminal coding harness — read, write, edit, bash tools | t4g.medium sufficient | None needed (set to 0) |
@@ -90,7 +90,7 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 | **NemoClaw** *(experimental)* | OpenClaw in NVIDIA OpenShell sandbox — Landlock + seccomp + netns isolation, Bedrock via bedrockify. `personal_assistant` profile only. | t4g.xlarge required | 80GB |
 | **Kiro CLI** *(experimental)* | AWS agentic IDE terminal client with MCP server support. Uses own cloud inference (not Bedrock). Requires interactive SSO login after deploy. | t4g.medium sufficient | None needed (set to 0) |
 | **Codex CLI** *(experimental)* | OpenAI's Codex coding agent — uses OpenAI API directly (no Bedrock). Configured as builder agent (danger-full-access). **After install completes**, SSM into the instance and run `codex login`. | t4g.medium sufficient | None needed (set to 0) |
-| **Troika** *(experimental)* | Three-harness coding machine — OpenClaw/Hermes + Claude Code + Codex CLI, all via Amazon Bedrock. Pick a daily driver to auto-launch on SSM login; switch with `agents driver <name>`. Builder-only. Requires Anthropic + Bedrock Mantle model access. | t4g.xlarge required | None (state lives on the 500GB root disk) |
+| **Troika** *(experimental)* | Three-harness coding machine — OpenClaw/Hermes + Claude Code + Codex CLI, all via Amazon Bedrock. Pick a daily driver to auto-launch on SSM login; switch with `agents driver <name>`. Builder-only. Requires Anthropic + Bedrock Mantle model access. | t4g.xlarge required | None (state lives on the root disk) |
 
 The installer discovers packs dynamically and asks which to deploy. Experimental packs are clearly marked.
 
@@ -479,7 +479,7 @@ Full details, wire-level schema, and source references: **[Telemetry & Privacy](
 | EC2 m7g.8xlarge (24/7), 32 vCPU / 128GB (builder only) | \~$953                 |
 | EC2 m7g.12xlarge (24/7), 48 vCPU / 192GB (builder only) | \~$1,430               |
 | EC2 m7g.16xlarge (24/7), 64 vCPU / 256GB, the monster for many agents (builder only) | \~$1,906               |
-| EBS volumes: root 500GB for builder (\~$40) or 40GB for the other profiles (\~$3). An 80GB data volume (\~$6) is added only for OpenClaw on a non-builder profile | \~$40, \~$3 or \~$10 |
+| EBS volume: one encrypted root disk, 500GB for builder (\~$40), 256GB for account_assistant (\~$20), 80GB for personal_assistant (\~$6). No separate data volume | \~$40, \~$20 or \~$6 |
 | Bedrock (moderate use, sonnet 4.6) (recommended: opus 4.6 for main tasks, sonnet 4.6 for subagents) assuming you're building every day. | $300–$2000 (or much more if you're very active on opus 4.6)             |
 | Security services (account-wide, optional: the installer asks first; `--security-services off`). AWS Config bills for each change it records, so a busy account pays more | \~$13 |
 |           |                        |

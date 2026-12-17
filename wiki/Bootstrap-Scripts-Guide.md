@@ -43,7 +43,7 @@ Sets up Playwright as an MCP server for browser automation — useful for testin
 Configures a daily cron job that summarizes your AWS account status: costs, security findings, pipeline health, and resource changes.
 
 ### BOOTSTRAP-DISK-SPACE-STRAT.md — Disk Space Management
-Sets up disk monitoring, cleanup crons, and symlinks to keep the root volume lean. Moves heavy directories (Docker, tmp, builds) to the data volume when the machine has one; a builder machine has a 500 GB root volume and no data volume, so they stay on root.
+Sets up disk monitoring, cleanup crons, and symlinks to keep the root volume lean. Moves heavy directories (Docker, tmp, builds) to the data volume when the machine has one; a machine installed since December 2026 has one bigger root volume and no data volume, so they stay on root.
 
 ### BOOTSTRAP-DIAGRAMS.md — Architecture Diagrams
 Style guide for generating AWS architecture diagrams using draw.io with the re:Invent dark theme.

@@ -100,9 +100,9 @@ Metadata:
       EnableConfigRecorder:
         default: "Enable AWS Config Recorder"
       RootVolumeSize:
-        default: "Root Volume Size (GB) - 0 picks by profile (builder 500, others 40)"
+        default: "Root Volume Size (GB) - 0 picks by profile (builder 500, account_assistant 256, personal_assistant 80)"
       DataVolumeSize:
-        default: "Data Volume Size (GB) - -1 picks by profile and pack (usually none), 0 = none"
+        default: "Data Volume Size (GB) - 0 = none (the default)"
       VpcCidr:
         default: "VPC CIDR Block"
       PublicSubnetCidr:
@@ -200,14 +200,14 @@ Parameters:
     Default: 0
     MinValue: 0
     MaxValue: 16384
-    Description: "Root disk size in GB (encrypted gp3), 20 or more. 0 = pick by profile: 500 for builder, 40 for the others. Home, repos, builds, Docker and caches live on this disk. Do not change it on a stack that already runs, and with 0 do not change ProfileName either: a changed size makes CloudFormation replace the instance. Grow the disk in place instead (see docs/reference/cloudformation.mdx)."
+    Description: "Root disk size in GB (encrypted gp3), 20 or more. 0 = pick by profile: 500 for builder, 256 for account_assistant, 80 for personal_assistant. Home, repos, builds, Docker and caches live on this disk. Do not change it on a stack that already runs, and with 0 do not change ProfileName either: a changed size makes CloudFormation replace the instance. Grow the disk in place instead (see docs/reference/cloudformation.mdx)."
 
   DataVolumeSize:
     Type: Number
-    Default: -1
-    MinValue: -1
+    Default: 0
+    MinValue: 0
     MaxValue: 500
-    Description: "Separate encrypted gp3 data disk in GB, kept when the instance is deleted. -1 = pick by profile and pack: none for the builder profile (its 500 GB root disk holds everything) and none for packs that do not use it; 80 for OpenClaw and Troika on the other profiles. 0 = none: ~/.openclaw then lives on the root disk. Do not change it on a stack that already runs, and with -1 do not change ProfileName or PackName either: adding or removing the disk makes CloudFormation replace the instance."
+    Description: "Separate encrypted gp3 data disk in GB, kept when the instance is deleted. 0 = none, the default: the root disk holds everything, a pack's data folder (~/.openclaw) included. A stack made when the default was 80 keeps its stored 80 and its disk. Do not change it on a stack that already runs: adding or removing the disk makes CloudFormation replace the instance."
 
   KeyPairName:
     Type: String
@@ -502,24 +502,10 @@ Rules:
 # ============================================================================
 Conditions:
   HasKeyPair: !Not [!Equals [!Ref KeyPairName, '']]
-  # DataVolumeSize -1 (the default) lets profile and pack pick: a data disk only
-  # for a pack that mounts it (keep in step with data_volume_gb in
-  # packs/registry.yaml) on a profile with the small root disk. A stack made
-  # before this default existed keeps its stored size (80) on update, so the
-  # instance's BlockDeviceMappings do not change.
-  AutoDataVolumeSize: !Equals [!Ref DataVolumeSize, -1]
-  PackUsesDataVolume: !Or
-    - !Equals [!Ref PackName, 'openclaw']
-    - !Equals [!Ref PackName, 'troika']
-  HasDataVolume: !Or
-    - !And
-      - !Condition AutoDataVolumeSize
-      - !Condition IsNotBuilder
-      - !Condition PackUsesDataVolume
-    - !Not
-      - !Or
-        - !Condition AutoDataVolumeSize
-        - !Equals [!Ref DataVolumeSize, 0]
+  # DataVolumeSize defaults to 0: no data disk. A stack made when the default
+  # was 80 keeps its stored 80 on update, so the instance's BlockDeviceMappings
+  # do not change.
+  HasDataVolume: !Not [!Equals [!Ref DataVolumeSize, 0]]
   # RootVolumeSize 0 (the default) lets the profile pick the root disk size.
   # A stack made before this default existed keeps its stored size (40) on
   # update, so the instance's BlockDeviceMappings do not change.
@@ -2304,7 +2290,7 @@ Resources:
           Ebs:
             VolumeSize: !If
               - AutoRootVolumeSize
-              - !If [IsBuilder, 500, 40]
+              - !If [IsBuilder, 500, !If [IsAccountAssistant, 256, 80]]
               - !Ref RootVolumeSize
             VolumeType: gp3
             DeleteOnTermination: true
@@ -2313,7 +2299,7 @@ Resources:
           - HasDataVolume
           - DeviceName: /dev/sdb
             Ebs:
-              VolumeSize: !If [AutoDataVolumeSize, 80, !Ref DataVolumeSize]
+              VolumeSize: !Ref DataVolumeSize
               VolumeType: gp3
               DeleteOnTermination: false
               Encrypted: true
