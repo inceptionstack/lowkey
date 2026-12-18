@@ -79,7 +79,7 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 | 🟡 `account_assistant` | ReadOnlyAccess + Bedrock | t4g.medium | Cost analysis, architecture review, debugging |
 | 🟢 `personal_assistant` | Bedrock only | t4g.medium | Writing, research, coding help, daily tasks |
 
-A `builder` machine comes with Docker, `docker compose` and `docker buildx`, for every pack; the other profiles do not install Docker. With the `kirocrew` pack on `builder`, agent chats can use `sudo`, so an agent can become root on the machine. Kiro Crew's scheduled shell jobs (cron `--command`) still cannot use `sudo`. See the [builder profile](https://docs.lowkey.run/profiles/builder).
+A `builder` machine comes with Docker, `docker compose` and `docker buildx`, for every pack; the other profiles do not install Docker. With the `kirocrew` pack on `builder`, agent chats on the `kiro-cli` and `claude-code` harnesses can use `sudo`, so an agent can become root on the machine. Codex chats (`--kirocrew-harness codex-cli`) run in Kiro Crew's sandbox and cannot, and neither can Kiro Crew's scheduled shell jobs (cron `--command`). A machine installed before this change (17 December 2026) gets `sudo` only after the pack is run again and the gateway is restarted. See the [builder profile](https://docs.lowkey.run/profiles/builder).
 
 **Agent packs:**
 | Pack | Description | Instance | Data Volume |
