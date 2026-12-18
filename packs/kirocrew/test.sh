@@ -1161,7 +1161,7 @@ fi
 box_new
 box_run 'PACK_ARG_HARNESS=codex-cli; PACK_ARG_REGION=us-east-2'
 box_run ''
-if box_has "install codex-cli bedrock openai.gpt-5.5 us-east-2" && box_has "kirocrew config set agent.acp_backend codex" \
+if box_has "install codex-cli bedrock openai.gpt-6.2-sol us-east-2" && box_has "kirocrew config set agent.acp_backend codex" \
    && box_has 'kirocrew config set --local agent.harness_sandbox {"codex":"auto"}' \
    && ! box_has "kirocrew config set agent.acp_backend " && [[ "$(box_marker)" == "codex-cli" ]]; then
   pass "bare re-run on a Codex box: still Codex, same model and region, sandbox floor kept"
@@ -1184,14 +1184,14 @@ fi
 box_new
 box_run 'PACK_ARG_HARNESS=claude-code; PACK_ARG_HARNESS_MODEL=us.anthropic.claude-opus-5-5; PACK_ARG_REGION=us-west-2'
 box_run 'PACK_ARG_HARNESS=codex-cli'
-if box_has "install codex-cli bedrock openai.gpt-5.5 us-west-2" && box_has "kirocrew config set agent.acp_backend codex" \
-   && box_has "kirocrew config set agent.model openai.gpt-5.5" && [[ "$(box_marker)" == "codex-cli" ]]; then
+if box_has "install codex-cli bedrock openai.gpt-6.2-sol us-west-2" && box_has "kirocrew config set agent.acp_backend codex" \
+   && box_has "kirocrew config set agent.model openai.gpt-6.2-sol" && [[ "$(box_marker)" == "codex-cli" ]]; then
   pass "re-run with another harness named: switches, takes that harness's model (not the old one), keeps the region"
 else
   fail "re-run with --harness codex-cli on a Claude Code box: $(box_dump)"
 fi
 box_run ''
-if box_has "install codex-cli bedrock openai.gpt-5.5 us-west-2" && [[ "$(box_marker)" == "codex-cli" ]]; then
+if box_has "install codex-cli bedrock openai.gpt-6.2-sol us-west-2" && [[ "$(box_marker)" == "codex-cli" ]]; then
   pass "the switch is remembered: the next bare re-run stays on the new harness"
 else
   fail "bare re-run after a switch: $(box_dump)"
@@ -1611,13 +1611,86 @@ got_list="$( (eval "${WIZ_BLOCK}"; printf '%s\n' "${KIROCREW_CLAUDE_BEDROCK_MODE
 [[ "$( (source "${HARNESS_SH}"; kirocrew_harness_default_model claude-code bedrock) )" == "us.anthropic.claude-sonnet-5-5" ]] \
   && pass "pack: claude-code on bedrock defaults to Sonnet 5.5" || fail "pack: claude-code on bedrock default is not Sonnet 5.5"
 
+# Codex on Bedrock: exactly four models, Sol first, Astra 6.3 marked most expensive.
+# The ids are the bare Mantle ids: Mantle answers 404 for us.openai.*.
+want_list="GPT-6.2 Sol|openai.gpt-6.2-sol
+GPT-6.3 Astra (most expensive)|openai.gpt-6.3-astra
+GPT-6.2 Astra|openai.gpt-6.2-astra
+GPT-6.1 Terra|openai.gpt-6.1-terra"
+got_list="$( (eval "${WIZ_BLOCK}"; printf '%s\n' "${KIROCREW_CODEX_BEDROCK_MODELS[@]}") )"
+[[ "${got_list}" == "${want_list}" ]] && pass "wizard: Codex on Bedrock model list is Sol, Astra 6.3 (most expensive), Astra 6.2, Terra" \
+  || fail "wizard: Codex on Bedrock model list is wrong: ${got_list}"
+for side in wizard pack; do
+  if [[ "${side}" == "wizard" ]]; then got="$( (eval "${WIZ_BLOCK}"; kirocrew_harness_default_model codex-cli bedrock) )"
+  else got="$( (source "${HARNESS_SH}"; kirocrew_harness_default_model codex-cli bedrock) )"; fi
+  [[ "${got}" == "openai.gpt-6.2-sol" ]] && pass "${side}: codex-cli on bedrock defaults to GPT-6.2 Sol" \
+    || fail "${side}: codex-cli on bedrock default is '${got}', not openai.gpt-6.2-sol"
+done
+
+# A Codex model with no quota: the preflight warns (429) and goes on.
+WIZ_THROTTLE="$(sed -n '/^_warn_codex_model_throttled() {/,/^}/p' "${WIZARD}")"
+WIZ_AWS_ARGS="$(mktemp)"
+wiz_throttle() {  # wiz_throttle AWS_OUTPUT AWS_RC → what the check printed, then its exit code
+  ( eval "${WIZ_THROTTLE}"; warn() { echo "WARN $1"; }
+    aws() { echo "$*" > "${WIZ_AWS_ARGS}"; echo "$AWS_OUT" >&2; return "$AWS_RC"; }
+    AWS_OUT="$1" AWS_RC="$2"; _warn_codex_model_throttled openai.gpt-6.3-astra eu-west-1; echo "rc=$?" )
+}
+got="$(wiz_throttle "An error occurred (ThrottlingException) when calling the Converse operation: Too many tokens" 254)"
+[[ "${got}" == "WARN "*"openai.gpt-6.3-astra"*"429 Too Many Requests"*"https://eu-west-1.console.aws.amazon.com/servicequotas/"*"rc=0" ]] \
+  && pass "wizard: a throttled Codex model gets a 429 quota warning with its region's link, install goes on" \
+  || fail "wizard: throttled Codex model: got '${got}'"
+got="$(cat "${WIZ_AWS_ARGS}")"; rm -f "${WIZ_AWS_ARGS}"
+[[ "${got}" == "bedrock-runtime converse --model-id global.openai.gpt-6.3-astra "*" --region eu-west-1" ]] \
+  && pass "wizard: the quota check asks the model's global inference profile in the given region" \
+  || fail "wizard: the quota check called: aws ${got}"
+[[ "$(wiz_throttle "An error occurred (ValidationException): The provided request is not valid" 254)" == "rc=0" ]] \
+  && pass "wizard: a Codex model with quota gets no quota warning" || fail "wizard: quota warning shown for a model that is not throttled"
+[[ "$(wiz_throttle "" 0)" == "rc=0" ]] && pass "wizard: a Codex model that answers gets no quota warning" || fail "wizard: quota warning shown for a model that answered"
+
+# The preflight: which model and region the Codex check gets, and that it runs the quota check.
+WIZ_BR="$(sed -n '/^bedrock_region_for() {/,/^}/p' "${WIZARD}")"
+WIZ_PREFLIGHT="$(sed -n '/^check_bedrock_access() {/,/^}/p' "${WIZARD}")"
+WIZ_CODEX_CHECK="$(sed -n '/^_check_codex_model_access() {/,/^}/p' "${WIZARD}")"
+wiz_preflight() {  # wiz_preflight DEPLOY_REGION HARNESS MODEL_FLAG [PACK] [TROIKA_MODEL] → "<model> <region>" the Codex check got
+  ( eval "${WIZ_BLOCK}"; eval "${WIZ_BR}"; eval "${WIZ_PREFLIGHT}"
+    ok() { :; }; info() { :; }; warn() { :; }; aws() { :; }
+    _check_codex_model_access() { echo "$1 $2"; }
+    DEPLOY_REGION="$1"; REGION="$1"; KIROCREW_HARNESS="$2"; KIROCREW_HARNESS_ACCESS=""; KIROCREW_HARNESS_MODEL="$3"
+    PACK_NAME=""; PRESELECT_PACK="${4:-}"; TROIKA_CODEX_MODEL="${5:-}"
+    check_bedrock_access | tail -1 )
+}
+pf_case() {  # pf_case NAME WANT ARGS...
+  local name="$1" want="$2" got; shift 2
+  got="$(wiz_preflight "$@")"
+  [[ "${got}" == "${want}" ]] && pass "preflight: ${name}" || fail "preflight: ${name}: got '${got}', want '${want}'"
+}
+pf_case "Codex harness, no model flag → checks GPT-6.2 Sol"        "openai.gpt-6.2-sol us-east-1"   us-east-1  codex-cli ""
+pf_case "Codex harness, model flag → checks that model"            "openai.gpt-6.3-astra eu-west-1" eu-west-1  codex-cli openai.gpt-6.3-astra
+pf_case "deploy region without Bedrock → checks us-east-1"         "openai.gpt-6.2-sol us-east-1"   ap-south-1 codex-cli ""
+pf_case "Claude Code harness → no Codex check"                     ""                               us-east-1  claude-code ""
+pf_case "Troika keeps its own default (openai.gpt-5.5)"            "openai.gpt-5.5 us-east-1"       us-east-1  "" "" troika
+got="$( (eval "${WIZ_CODEX_CHECK}"; ok() { :; }; info() { :; }; warn() { :; }
+  aws() { [[ "$2" == "converse" ]] && { echo "ValidationException" >&2; return 254; }; echo "openai.gpt-6.2-sol"; }
+  _warn_codex_model_throttled() { echo "quota-check $1 $2"; }
+  _check_codex_model_access openai.gpt-6.2-astra us-west-2 | grep quota-check || true) )"
+[[ "${got}" == "quota-check openai.gpt-6.2-astra us-west-2" ]] && pass "preflight: the Codex check runs the quota check on its model and region" \
+  || fail "preflight: the Codex check ran: '${got}'"
+[[ "$( (eval "${WIZ_BR}"; for r in us-east-1 us-west-2 eu-west-1 eu-central-1 eu-north-1 ap-northeast-1 ap-southeast-1 us-east-2 ap-south-1; do printf '%s ' "$(bedrock_region_for "$r")"; done) )" \
+   == "us-east-1 us-west-2 eu-west-1 eu-central-1 eu-north-1 ap-northeast-1 ap-southeast-1 us-east-1 us-east-1 " ]] \
+  && pass "bedrock_region_for: a Bedrock region is kept, any other becomes us-east-1" || fail "bedrock_region_for maps a region wrongly"
+grep -q 'BEDROCK_REGION="$(bedrock_region_for "$DEPLOY_REGION")"' "${WIZARD}" \
+  && pass "the stack's BedrockRegion comes from the same mapping" || fail "build_deploy_params does not use bedrock_region_for"
+bash "${INSTALL}" --help 2>/dev/null | grep -q "codex-cli+bedrock $( (source "${HARNESS_SH}"; kirocrew_harness_default_model codex-cli bedrock) )," \
+  && pass "pack help names the pack's own codex-cli on bedrock default" || fail "pack help names another codex-cli on bedrock default"
+
 # The model step itself, with gum stubbed. wiz_model HARNESS ACCESS PICK [MODEL_FLAG] [AUTO_YES]
 # prints "<model>|<what the model step showed>". PICK is the 1-based entry of
 # the model list to take; 0 presses Enter (takes the preselected entry).
 WIZ_COLLECT="$(sed -n '/^collect_kirocrew_harness() {/,/^}/p' "${WIZARD}")"
 wiz_model() {
-  ( eval "${WIZ_BLOCK}"; eval "${WIZ_COLLECT}"
-    ok() { :; }; info() { :; }; GUM=gum; shown=""
+  ( eval "${WIZ_BLOCK}"; eval "${WIZ_BR}"; eval "${WIZ_COLLECT}"
+    ok() { :; }; info() { :; }; GUM=gum; shown=""; DEPLOY_REGION="${WIZ_DEPLOY_REGION:-eu-west-1}"
+    _warn_codex_model_throttled() { echo "$1@$2" >> "${WIZ_PROBED}"; }
     AUTO_YES="${5:-false}"; PROFILE_NAME=""; PRESELECT_PACK=""; pick="$3"
     _KC_FLAG_HARNESS="$1"; _KC_FLAG_HARNESS_ACCESS="$2"; _KC_FLAG_HARNESS_MODEL="${4:-}"
     _gum_or_die() {  # VAR gum choose --header H --selected S CHOICE...
@@ -1629,6 +1702,7 @@ wiz_model() {
     collect_kirocrew_harness >/dev/null
     echo "${KIROCREW_HARNESS_MODEL}|${shown}" )
 }
+WIZ_PROBED="$(mktemp)"
 CC_LIST="list:Claude Sonnet 5.5 (default),Claude Opus 5.5,Claude Fable 5.2"
 wiz_case() {  # wiz_case NAME WANT ARGS...
   local name="$1" want="$2" got; shift 2
@@ -1641,7 +1715,18 @@ wiz_case "Claude Code on Bedrock, 3rd entry → Fable 5.2" "us.anthropic.claude-
 wiz_case "Claude Code on Bedrock, -y → Sonnet 5.5, nothing asked" "us.anthropic.claude-sonnet-5-5|" claude-code bedrock 0 "" true
 wiz_case "Claude Code on Bedrock, model flag kept, nothing asked" "us.anthropic.claude-haiku-4-5-20251001-v1:0|" claude-code bedrock 0 "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 wiz_case "Claude Code with login: free text, no Bedrock ids" "|text:"               claude-code login 0
-wiz_case "Codex on Bedrock: free text, unchanged"           "openai.gpt-5.5|text:openai.gpt-5.5" codex-cli bedrock 0
+CX_LIST="list:GPT-6.2 Sol (default),GPT-6.3 Astra (most expensive),GPT-6.2 Astra,GPT-6.1 Terra"
+wiz_case "Codex on Bedrock, Enter → GPT-6.2 Sol"            "openai.gpt-6.2-sol|${CX_LIST}"   codex-cli bedrock 0
+wiz_case "Codex on Bedrock, 2nd entry → GPT-6.3 Astra"      "openai.gpt-6.3-astra|${CX_LIST}" codex-cli bedrock 2
+wiz_case "Codex on Bedrock, 3rd entry → GPT-6.2 Astra"      "openai.gpt-6.2-astra|${CX_LIST}" codex-cli bedrock 3
+wiz_case "Codex on Bedrock, 4th entry → GPT-6.1 Terra"      "openai.gpt-6.1-terra|${CX_LIST}" codex-cli bedrock 4
+wiz_case "Codex on Bedrock, -y → GPT-6.2 Sol, nothing asked" "openai.gpt-6.2-sol|" codex-cli bedrock 0 "" true
+wiz_case "Codex on Bedrock, model flag kept, nothing asked" "openai.gpt-5.5|" codex-cli bedrock 0 "openai.gpt-5.5"
+WIZ_DEPLOY_REGION=ap-south-1 wiz_model codex-cli bedrock 2 >/dev/null
+[[ "$(tr '\n' ' ' < "${WIZ_PROBED}")" == "openai.gpt-6.2-sol@eu-west-1 openai.gpt-6.3-astra@eu-west-1 openai.gpt-6.2-astra@eu-west-1 openai.gpt-6.1-terra@eu-west-1 openai.gpt-6.3-astra@us-east-1 " ]] \
+  && pass "wizard model step: a picked Codex model gets the quota check in the machine's Bedrock region; Claude, -y and a model flag get none" \
+  || fail "wizard model step: quota check ran for: $(tr '\n' ' ' < "${WIZ_PROBED}")"
+rm -f "${WIZ_PROBED}"
 wiz_case "Codex with login: free text, unchanged"           "gpt-5.4|text:gpt-5.4"   codex-cli login 0
 wiz_case "Kiro CLI: no model step"                           "|"                      kiro-cli "" 0
 
@@ -1650,8 +1735,9 @@ wiz_case "Kiro CLI: no model step"                           "|"                
 # prefix of the harness entry to take; "" presses Enter there. Every later
 # menu takes its preselected entry. An empty harness means Kiro CLI.
 wiz_harness() {
-  ( eval "${WIZ_BLOCK}"; eval "${WIZ_COLLECT}"
+  ( eval "${WIZ_BLOCK}"; eval "${WIZ_BR}"; eval "${WIZ_COLLECT}"
     ok() { :; }; info() { :; }; GUM=gum; preselected=""
+    _warn_codex_model_throttled() { :; }
     AUTO_YES="${3:-false}"; PROFILE_NAME=""; PRESELECT_PACK=""; pick="$1"; gum_rc="${4:-0}"
     _KC_FLAG_HARNESS="${2:-}"; _KC_FLAG_HARNESS_ACCESS=""; _KC_FLAG_HARNESS_MODEL=""
     _gum_or_die() {  # VAR gum choose --header H --selected S CHOICE...
@@ -1675,11 +1761,11 @@ wiz_h_case() {  # wiz_h_case NAME WANT ARGS...
 CC_PRE="Claude Code (default, experimental)"
 wiz_h_case "Enter → Claude Code on Bedrock, Sonnet 5.5" "claude-code|bedrock|us.anthropic.claude-sonnet-5-5|${CC_PRE}" ""
 wiz_h_case "Kiro CLI picked by hand still works"        "|||${CC_PRE}"                                "Kiro CLI"
-wiz_h_case "Codex picked by hand still works"           "codex-cli|bedrock|openai.gpt-5.5|${CC_PRE}"  "Codex"
+wiz_h_case "Codex picked by hand still works"           "codex-cli|bedrock|openai.gpt-6.2-sol|${CC_PRE}"  "Codex"
 wiz_h_case "menu fails (Escape) → the preselected Claude Code" "claude-code|bedrock|us.anthropic.claude-sonnet-5-5|" "" "" false 1
 wiz_h_case "-y, no harness flag → Kiro CLI, nothing asked (headless default unchanged)" "|||" "" "" true
 wiz_h_case "-y --kirocrew-harness kiro-cli → Kiro CLI, nothing asked"                  "kiro-cli|||" "" kiro-cli true
-wiz_h_case "harness flag in the wizard → harness menu not shown" "codex-cli|bedrock|openai.gpt-5.5|" "" codex-cli
+wiz_h_case "harness flag in the wizard → harness menu not shown" "codex-cli|bedrock|openai.gpt-6.2-sol|" "" codex-cli
 
 # Plumbing: wizard flag → CloudFormation parameter → bootstrap flag → pack config key.
 TEMPLATE="${REPO_DIR}/deploy/cloudformation/template.yaml"

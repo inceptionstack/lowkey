@@ -1268,26 +1268,34 @@ _kc_flag_fail() { echo -e "\033[0;31m✗\033[0m $1" >&2; exit 1; }
 kirocrew_harness_default_model() {
   case "$1:$2" in
     claude-code:bedrock) echo "us.anthropic.claude-sonnet-5-5" ;;
-    codex-cli:bedrock)   echo "openai.gpt-5.5" ;;
+    codex-cli:bedrock)   echo "openai.gpt-6.2-sol" ;;
     codex-cli:login)     echo "gpt-5.4" ;;
     *)                   echo "" ;;
   esac
 }
-# Claude Code on Bedrock: the models the wizard offers, as "Name|inference
-# profile id". The first entry is the default and must equal the default above.
+# Claude Code and Codex on Bedrock: the models the wizard offers, as "Name|id".
+# The first entry is the default and must equal the default above. Claude ids
+# are inference profile ids; Codex ids are the bare Mantle ids (Mantle does not
+# know the us.openai.* profile ids).
 KIROCREW_CLAUDE_BEDROCK_MODELS=(
   "Claude Sonnet 5.5|us.anthropic.claude-sonnet-5-5"
   "Claude Opus 5.5|us.anthropic.claude-opus-5-5"
   "Claude Fable 5.2|us.anthropic.claude-fable-5-2"
 )
-# kirocrew_claude_bedrock_model_id LABEL — the id of the list entry whose name
-# starts LABEL; the first entry's id when none does.
-kirocrew_claude_bedrock_model_id() {
-  local entry
-  for entry in "${KIROCREW_CLAUDE_BEDROCK_MODELS[@]}"; do
-    [[ "$1" == "${entry%%|*}"* ]] && { echo "${entry##*|}"; return 0; }
+KIROCREW_CODEX_BEDROCK_MODELS=(
+  "GPT-6.2 Sol|openai.gpt-6.2-sol"
+  "GPT-6.3 Astra (most expensive)|openai.gpt-6.3-astra"
+  "GPT-6.2 Astra|openai.gpt-6.2-astra"
+  "GPT-6.1 Terra|openai.gpt-6.1-terra"
+)
+# kirocrew_bedrock_model_id LABEL ENTRY... — the id of the entry whose name
+# LABEL starts with; the first entry's id when none does.
+kirocrew_bedrock_model_id() {
+  local label="$1" entry; shift
+  for entry in "$@"; do
+    [[ "${label}" == "${entry%%|*}"* ]] && { echo "${entry##*|}"; return 0; }
   done
-  echo "${KIROCREW_CLAUDE_BEDROCK_MODELS[0]##*|}"
+  echo "${1##*|}"
 }
 validate_kirocrew_harness_flags() {
   case "${KIROCREW_HARNESS}" in
@@ -1308,7 +1316,7 @@ validate_kirocrew_harness_flags() {
   fi
   if [[ "${KIROCREW_HARNESS}" == "codex-cli" && -n "${KIROCREW_HARNESS_MODEL}" ]]; then
     if [[ "${KIROCREW_HARNESS_ACCESS:-bedrock}" == "bedrock" && "${KIROCREW_HARNESS_MODEL}" != *openai.* ]]; then
-      _kc_flag_fail "--kirocrew-harness-model '${KIROCREW_HARNESS_MODEL}' is not a Bedrock model ID for Codex (expected like openai.gpt-5.5). Use --kirocrew-harness-access login for OpenAI IDs."
+      _kc_flag_fail "--kirocrew-harness-model '${KIROCREW_HARNESS_MODEL}' is not a Bedrock model ID for Codex (expected like openai.gpt-6.2-sol). Use --kirocrew-harness-access login for OpenAI IDs."
     fi
     if [[ "${KIROCREW_HARNESS_ACCESS}" == "login" && "${KIROCREW_HARNESS_MODEL}" =~ ^(us|eu|ap|global|openai|anthropic|amazon)\. ]]; then
       _kc_flag_fail "--kirocrew-harness-model '${KIROCREW_HARNESS_MODEL}' looks like a Bedrock ID, but --kirocrew-harness-access is login (OpenAI). Use an OpenAI ID like gpt-5.4."
@@ -1961,16 +1969,17 @@ preflight_checks() {
 # silent install-killer: everything deploys green, then the agent can't
 # think. Non-fatal — warns and lets the user continue informed.
 BEDROCK_ACCESS_OK="unknown"
-check_bedrock_access() {
-  local check_region="${DEPLOY_REGION:-$REGION}"
-  # Mirror build_deploy_params(): probe the region Bedrock will actually use
+# bedrock_region_for DEPLOY_REGION — the region the machine uses for Bedrock:
+# the deploy region when it is a supported Bedrock region, else us-east-1
+# (widest model availability, cross-region inference).
+bedrock_region_for() {
   local bedrock_allowed="us-east-1 us-west-2 eu-west-1 eu-central-1 eu-north-1 ap-northeast-1 ap-southeast-1"
+  if [[ " $bedrock_allowed " == *" $1 "* ]]; then echo "$1"; else echo "us-east-1"; fi
+}
+check_bedrock_access() {
+  # Probe the region Bedrock will actually use.
   local probe_region
-  if [[ " $bedrock_allowed " == *" $check_region "* ]]; then
-    probe_region="$check_region"
-  else
-    probe_region="us-east-1"
-  fi
+  probe_region="$(bedrock_region_for "${DEPLOY_REGION:-$REGION}")"
 
   echo ""
   info "Checking Bedrock access in ${probe_region}..."
@@ -2042,7 +2051,7 @@ check_bedrock_access() {
     _check_codex_model_access "${TROIKA_CODEX_MODEL:-openai.gpt-5.5}" "$probe_region"
   elif [[ "${KIROCREW_HARNESS:-}" == "codex-cli" && "${KIROCREW_HARNESS_ACCESS:-bedrock}" == "bedrock" ]]; then
     # Same non-fatal probe for KiroCrew's Codex harness chosen by flag.
-    _check_codex_model_access "${KIROCREW_HARNESS_MODEL:-openai.gpt-5.5}" "$probe_region"
+    _check_codex_model_access "${KIROCREW_HARNESS_MODEL:-$(kirocrew_harness_default_model codex-cli bedrock)}" "$probe_region"
   fi
 }
 
@@ -2066,6 +2075,25 @@ _bedrock_access_guidance() {
   echo "  https://${probe_region}.console.aws.amazon.com/bedrock/home?region=${probe_region}#/modelaccess"
   echo ""
   confirm_or_abort "Continue with the install anyway?" "default_yes"
+}
+
+# A model whose tokens-per-minute quota is 0 (a new model the account was never
+# granted) answers every Codex chat with "429 Too Many Requests". A one-token
+# converse on the model's global inference profile is throttled the same way;
+# a model with quota answers or refuses the request as invalid. Non-fatal.
+_warn_codex_model_throttled() {
+  local codex_model="$1" probe_region="$2" err=""
+  err=$(aws bedrock-runtime converse \
+      --model-id "global.${codex_model}" \
+      --messages '[{"role":"user","content":[{"text":"ping"}]}]' \
+      --inference-config '{"maxTokens":1}' \
+      --region "$probe_region" 2>&1 >/dev/null) && return 0
+  grep -qiE "ThrottlingException|TooManyRequests" <<<"$err" || return 0
+  warn "A test request to '${codex_model}' was throttled: its tokens-per-minute quota in this account may be 0."
+  echo "  Codex chats on this model then fail with '429 Too Many Requests' until the quota is raised."
+  echo "  Check 'tokens per minute for <model name>' under Amazon Bedrock in Service Quotas:"
+  echo "  https://${probe_region}.console.aws.amazon.com/servicequotas/home/services/bedrock/quotas"
+  echo "  The install will continue. Choose another model if this one must answer now."
 }
 
 # Phase 5: Probe Bedrock Mantle (openai.*) model access for Troika's Codex CLI.
@@ -2107,6 +2135,7 @@ _check_codex_model_access() {
   if [[ -n "$openai_ids" ]]; then
     ok "Bedrock Mantle models visible (openai.* ids found in ${probe_region})"
     info "Codex CLI uses the OpenAI-compatible Responses API — converse probe does not apply."
+    _warn_codex_model_throttled "$codex_model" "$probe_region"
   else
     warn "Codex Mantle model '${codex_model}' may not be accessible in ${probe_region}."
     echo -e "    ${DIM}$(echo "$codex_err" | head -1)${NC}"
@@ -3445,14 +3474,7 @@ pack_default_model() {
 
 # Populate PARAM_VALUES from user config (call after collect_config)
 build_deploy_params() {
-  # Bedrock region: use us-east-1 by default (widest model availability, cross-region inference)
-  # Only override if the deploy region is itself a supported Bedrock region
-  local bedrock_allowed="us-east-1 us-west-2 eu-west-1 eu-central-1 eu-north-1 ap-northeast-1 ap-southeast-1"
-  if [[ " $bedrock_allowed " == *" $DEPLOY_REGION "* ]]; then
-    BEDROCK_REGION="$DEPLOY_REGION"
-  else
-    BEDROCK_REGION="us-east-1"
-  fi
+  BEDROCK_REGION="$(bedrock_region_for "$DEPLOY_REGION")"
 
   PARAM_VALUES=(
     "${KIROCREW_HARNESS:-}"
@@ -3583,11 +3605,12 @@ collect_kirocrew_harness() {
     _kc_default_model="$(kirocrew_harness_default_model "${KIROCREW_HARNESS}" "${KIROCREW_HARNESS_ACCESS}")"
     if [[ "$AUTO_YES" == true ]]; then
       KIROCREW_HARNESS_MODEL="${_kc_default_model}"
-    elif [[ "${KIROCREW_HARNESS}:${KIROCREW_HARNESS_ACCESS}" == "claude-code:bedrock" ]]; then
+    elif [[ "${KIROCREW_HARNESS_ACCESS}" == "bedrock" ]]; then
       # Bedrock ids only fit Bedrock access; every other case keeps free text.
       local _kc_m_choice _kc_m_entry
-      local -a _kc_m_labels=()
-      for _kc_m_entry in "${KIROCREW_CLAUDE_BEDROCK_MODELS[@]}"; do
+      local -a _kc_m_labels=() _kc_m_list=("${KIROCREW_CLAUDE_BEDROCK_MODELS[@]}")
+      [[ "${KIROCREW_HARNESS}" != "codex-cli" ]] || _kc_m_list=("${KIROCREW_CODEX_BEDROCK_MODELS[@]}")
+      for _kc_m_entry in "${_kc_m_list[@]}"; do
         _kc_m_labels+=("${_kc_m_entry%%|*}")
       done
       _kc_m_labels[0]+=" (default)"
@@ -3595,7 +3618,14 @@ collect_kirocrew_harness() {
         --header "Default model for the first agent" \
         --selected "${_kc_m_labels[0]}" \
         "${_kc_m_labels[@]}" || _kc_m_choice="${_kc_m_labels[0]}"
-      KIROCREW_HARNESS_MODEL="$(kirocrew_claude_bedrock_model_id "${_kc_m_choice}")"
+      KIROCREW_HARNESS_MODEL="$(kirocrew_bedrock_model_id "${_kc_m_choice}" "${_kc_m_list[@]}")"
+      # The preflight probe ran before this choice was made.
+      if [[ "${KIROCREW_HARNESS}" == "codex-cli" ]]; then
+        local _kc_m_region
+        _kc_m_region="$(bedrock_region_for "${DEPLOY_REGION:-${REGION:-us-east-1}}")"
+        info "Checking the token quota of ${KIROCREW_HARNESS_MODEL} in ${_kc_m_region}..."
+        _warn_codex_model_throttled "${KIROCREW_HARNESS_MODEL}" "${_kc_m_region}"
+      fi
     else
       prompt "Default model for the first agent" \
         KIROCREW_HARNESS_MODEL "${_kc_default_model}"
