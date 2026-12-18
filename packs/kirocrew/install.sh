@@ -102,7 +102,7 @@ Options:
                                 'codex login').
   --harness-model      Default model of the first agent (agent.model)
                        [default: claude-code+bedrock us.anthropic.claude-sonnet-5-5,
-                        codex-cli+bedrock openai.gpt-5.5, codex-cli+login gpt-5.4,
+                        codex-cli+bedrock openai.gpt-6.2-sol, codex-cli+login gpt-5.4,
                         otherwise the harness's own default]
   --help               Show this help message
 
@@ -120,7 +120,7 @@ Examples:
   ./install.sh --channel nightly --kirocrew-version <version-on-nightly>
   ./install.sh --start-gateway false
   ./install.sh --harness claude-code
-  ./install.sh --harness codex-cli --harness-model openai.gpt-5.5 --region us-east-2
+  ./install.sh --harness codex-cli --harness-model openai.gpt-6.3-astra --region us-east-2
 EOF
 }
 
