@@ -1316,7 +1316,7 @@ validate_kirocrew_harness_flags() {
   fi
   if [[ "${KIROCREW_HARNESS}" == "codex-cli" && -n "${KIROCREW_HARNESS_MODEL}" ]]; then
     if [[ "${KIROCREW_HARNESS_ACCESS:-bedrock}" == "bedrock" && "${KIROCREW_HARNESS_MODEL}" != *openai.* ]]; then
-      _kc_flag_fail "--kirocrew-harness-model '${KIROCREW_HARNESS_MODEL}' is not a Bedrock model ID for Codex (expected like openai.gpt-5.5). Use --kirocrew-harness-access login for OpenAI IDs."
+      _kc_flag_fail "--kirocrew-harness-model '${KIROCREW_HARNESS_MODEL}' is not a Bedrock model ID for Codex (expected like openai.gpt-6.2-sol). Use --kirocrew-harness-access login for OpenAI IDs."
     fi
     if [[ "${KIROCREW_HARNESS_ACCESS}" == "login" && "${KIROCREW_HARNESS_MODEL}" =~ ^(us|eu|ap|global|openai|anthropic|amazon)\. ]]; then
       _kc_flag_fail "--kirocrew-harness-model '${KIROCREW_HARNESS_MODEL}' looks like a Bedrock ID, but --kirocrew-harness-access is login (OpenAI). Use an OpenAI ID like gpt-5.4."
@@ -1969,16 +1969,17 @@ preflight_checks() {
 # silent install-killer: everything deploys green, then the agent can't
 # think. Non-fatal — warns and lets the user continue informed.
 BEDROCK_ACCESS_OK="unknown"
-check_bedrock_access() {
-  local check_region="${DEPLOY_REGION:-$REGION}"
-  # Mirror build_deploy_params(): probe the region Bedrock will actually use
+# bedrock_region_for DEPLOY_REGION — the region the machine uses for Bedrock:
+# the deploy region when it is a supported Bedrock region, else us-east-1
+# (widest model availability, cross-region inference).
+bedrock_region_for() {
   local bedrock_allowed="us-east-1 us-west-2 eu-west-1 eu-central-1 eu-north-1 ap-northeast-1 ap-southeast-1"
+  if [[ " $bedrock_allowed " == *" $1 "* ]]; then echo "$1"; else echo "us-east-1"; fi
+}
+check_bedrock_access() {
+  # Probe the region Bedrock will actually use.
   local probe_region
-  if [[ " $bedrock_allowed " == *" $check_region "* ]]; then
-    probe_region="$check_region"
-  else
-    probe_region="us-east-1"
-  fi
+  probe_region="$(bedrock_region_for "${DEPLOY_REGION:-$REGION}")"
 
   echo ""
   info "Checking Bedrock access in ${probe_region}..."
@@ -3473,14 +3474,7 @@ pack_default_model() {
 
 # Populate PARAM_VALUES from user config (call after collect_config)
 build_deploy_params() {
-  # Bedrock region: use us-east-1 by default (widest model availability, cross-region inference)
-  # Only override if the deploy region is itself a supported Bedrock region
-  local bedrock_allowed="us-east-1 us-west-2 eu-west-1 eu-central-1 eu-north-1 ap-northeast-1 ap-southeast-1"
-  if [[ " $bedrock_allowed " == *" $DEPLOY_REGION "* ]]; then
-    BEDROCK_REGION="$DEPLOY_REGION"
-  else
-    BEDROCK_REGION="us-east-1"
-  fi
+  BEDROCK_REGION="$(bedrock_region_for "$DEPLOY_REGION")"
 
   PARAM_VALUES=(
     "${KIROCREW_HARNESS:-}"
@@ -3626,8 +3620,12 @@ collect_kirocrew_harness() {
         "${_kc_m_labels[@]}" || _kc_m_choice="${_kc_m_labels[0]}"
       KIROCREW_HARNESS_MODEL="$(kirocrew_bedrock_model_id "${_kc_m_choice}" "${_kc_m_list[@]}")"
       # The preflight probe ran before this choice was made.
-      [[ "${KIROCREW_HARNESS}" != "codex-cli" ]] \
-        || _warn_codex_model_throttled "${KIROCREW_HARNESS_MODEL}" "${DEPLOY_REGION:-${REGION:-us-east-1}}"
+      if [[ "${KIROCREW_HARNESS}" == "codex-cli" ]]; then
+        local _kc_m_region
+        _kc_m_region="$(bedrock_region_for "${DEPLOY_REGION:-${REGION:-us-east-1}}")"
+        info "Checking the token quota of ${KIROCREW_HARNESS_MODEL} in ${_kc_m_region}..."
+        _warn_codex_model_throttled "${KIROCREW_HARNESS_MODEL}" "${_kc_m_region}"
+      fi
     else
       prompt "Default model for the first agent" \
         KIROCREW_HARNESS_MODEL "${_kc_default_model}"
