@@ -19,6 +19,13 @@ pane_dead() { [[ "$(tmux display-message -p -t "=$(session "$1"):" '#{pane_dead}
 strip_ansi() { sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g; s/\x1b[()][A-Z0-9]//g; s/\r//g'; }
 screen_text() { tmux capture-pane -p -J -t "=$(session "$1"):"; }
 
+# lkv sessions that run install.sh and whose script has not ended.
+live_installer_sessions() {
+  { tmux list-sessions -F '#{session_name} #{pane_dead} #{@lkv_script}' 2>/dev/null || true; } \
+    | awk '$1 ~ /^lkv-/ && $2 == 0 && $3 == "install.sh" {print $1}'
+}
+installer_process_running() { pgrep -f '^bash ([^ ]*/)?install\.sh( |$)' >/dev/null 2>&1; }
+
 cmd_help() {
   cat <<'USAGE'
 lkv — drive the Lowkey installer in a tmux terminal and keep proof
@@ -64,7 +71,7 @@ cmd_doctor() {
 
   branch="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
   head="$(git -C "$REPO_ROOT" rev-parse HEAD)"
-  dirty="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no | wc -l)"
+  dirty="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
   echo "build:     branch ${branch} @ ${head:0:7}, ${dirty} tracked file(s) modified"
   remote_head="$(git -C "$REPO_ROOT" ls-remote --heads origin "$branch" 2>/dev/null | cut -f1)"
   if [[ -z "$remote_head" ]]; then
@@ -84,7 +91,7 @@ cmd_doctor() {
 
   live="$( { tmux list-sessions -F '#{session_name} #{pane_dead}' 2>/dev/null || true; } | awk '$1 ~ /^lkv-/ && $2 == 0 {print $1}' | tr '\n' ' ')"
   echo "sessions:  ${live:-none running}"
-  if pgrep -f '^bash ([^ ]*/)?install\.sh( |$)' >/dev/null 2>&1; then
+  if installer_process_running; then
     echo "WARN an install.sh is running on this machine. All installers share /tmp/lowkey-install.log, so wait for it."
   fi
   echo "evidence:  ${LKV_HOME}"
@@ -99,10 +106,14 @@ cmd_start() {
   local dir; dir="$(run_dir "$run")"
   [[ -e "$dir" ]] && die "evidence folder ${dir} already exists. Use a new run name: evidence is never overwritten"
   if [[ "$script" == "install.sh" ]]; then
+    # Every installer on the machine writes /tmp/lowkey-install.log, so only one
+    # may be live. Two tests: an lkv session marked as an installer whose pane
+    # is alive (covers the first second, before the script is exec'd), and any
+    # running `bash .../install.sh` process (covers installers started by hand).
     local other
-    other="$( { tmux list-sessions -F '#{session_name} #{pane_dead} #{pane_start_command}' 2>/dev/null || true; } \
-      | awk '$1 ~ /^lkv-/ && $2 == 0 && /install\.sh/ && !/uninstall\.sh/ {print $1}' | head -1)"
+    other="$(live_installer_sessions | head -1)"
     [[ -z "$other" ]] || die "installer run ${other} is still live. Installers share /tmp/lowkey-install.log, so run one at a time"
+    ! installer_process_running || die "an install.sh is running on this machine. Installers share /tmp/lowkey-install.log, so wait for it"
   fi
   # The installer about to start truncates /tmp/lowkey-install.log. Save it
   # first for every earlier run that has ended and not been stopped yet.
@@ -132,6 +143,7 @@ cmd_start() {
   printf '#!/usr/bin/env bash\nsleep 1\nexec env LOWKEY_TELEMETRY=0 bash %q%s\n' "${dir}/${script}" "$quoted" > "${dir}/launch.sh"
   tmux new-session -d -s "$(session "$run")" -x "$COLS" -y "$ROWS" -c "$REPO_ROOT" bash "${dir}/launch.sh"
   tmux set-option -t "=$(session "$run"):" remain-on-exit on >/dev/null
+  tmux set-option -t "=$(session "$run"):" @lkv_script "$script" >/dev/null
   tmux pipe-pane -t "=$(session "$run"):" "cat >> $(printf '%q' "${dir}/transcript.raw")"
   echo "started $(session "$run"): ${script} ${args[*]+${args[*]}}"
   echo "evidence: ${dir}"
@@ -296,6 +308,7 @@ cmd_stop() {
   local run="${1:-}"; need_run "$run"
   has_session "$run" || [[ -d "$(run_dir "$run")" ]] || die "no run named ${run}: no tmux session and no evidence folder"
   if has_session "$run"; then
+    mkdir -p "$(run_dir "$run")"      # the session is killed even if its evidence folder was removed
     save_logs "$run"
     { echo "ended:   $(date -u +%FT%TZ)"; echo "status:  $(cmd_status "$run")"; } >> "$(run_dir "$run")/meta.txt"
     tmux kill-session -t "=$(session "$run")"

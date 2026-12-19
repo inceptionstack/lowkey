@@ -1,6 +1,6 @@
 ---
 name: verify-signin-gate
-description: Check that the KiroCrew dashboard sign-in gate (packs/kirocrew/webui-auth-edge/index.js, the Lambda@Edge function in front of the dashboard) still keeps signed-out requests out, trades sign-in codes only on the callback, and redirects only to its own host. Use on every change to that file, to its package-lock.json, or to the Cognito settings it relies on. Runs the real handler over every request in a bounded grammar, about 35 seconds.
+description: Check that the KiroCrew dashboard sign-in gate (packs/kirocrew/webui-auth-edge/index.js, the Lambda@Edge function in front of the dashboard) still keeps signed-out requests out, trades sign-in codes only on the callback, and redirects only to its own host. Use on every change to that file, to its package-lock.json, or to the Cognito settings it relies on. Runs the real handler over every request in a bounded grammar, about 45 seconds.
 ---
 
 # Verify the dashboard sign-in gate
@@ -13,9 +13,9 @@ The KiroCrew dashboard controls agents that can hold AWS administrator rights. O
 | --- | --- | --- |
 | `GATE` | A request reaches the dashboard only if a sign-in token was accepted for it. | Anyone with the URL drives agents that hold AWS rights. |
 | `CODE` | A sign-in code is traded for a session only on `/auth/callback`, and only when the state matches the nonce cookies of this browser. | A link from an attacker signs the victim's browser into a session the attacker chose. |
-| `REDIRECT` | Every redirect goes to the Cognito sign-in host or to a path on the host the browser called, and after sign-in never to a sign-in path. | A sign-in link lands on another site, carrying the dashboard `?token=`, or loops. |
+| `REDIRECT` | Every redirect (any 3xx status, any `Location` header) goes to the Cognito sign-in host or to a path on the host the browser called, and after sign-in never to a sign-in path. No answer carries a `Refresh` header. | A sign-in link lands on another site, carrying the dashboard `?token=`, or loops. |
 | `CLOSED` | When anything fails inside the function, the answer is an error page, never the request. | A broken secret or a malformed event opens the dashboard. |
-| `QUIET` | A background request that is not signed in gets a 401 that sets no cookie, and never starts a sign-in. | A background request replaces the nonce of a sign-in under way, and that sign-in fails. |
+| `QUIET` | A background request (one whose `Sec-Fetch-Mode` is present and is not `navigate`) that is not signed in gets a 401 that sets no cookie, and never starts a sign-in. Three cases are exempt: the path `/auth/callback`, paths that start with `/logout`, and a request whose refresh token was accepted (it gets a renewal redirect on the own host). | A background request replaces the nonce of a sign-in under way, and that sign-in fails. |
 
 ## When a change touches this
 
@@ -36,14 +36,14 @@ Run the check when a change touches any of:
 From the repo root:
 
 ```bash
-.claude/skills/verify-signin-gate/check/run.sh            # the check: about 35 s, 5.2 million checks on about 2 million inputs
-.claude/skills/verify-signin-gate/check/mutants.sh        # the check of the check: about 90 s
+.claude/skills/verify-signin-gate/check/run.sh            # the check: about 45 s, 7.5 million checks on about 3 million inputs
+.claude/skills/verify-signin-gate/check/mutants.sh        # the check of the check: about 2 minutes
 ```
 
 - `run.sh` exits 0 and prints `PASS` with one `holds` line per promise, or exits 1 and prints `FAIL`, the broken promises, and up to five counterexample requests for each. Exit 2 means the checker itself could not run (bad arguments, `index.js` does not load, `npm ci` failed). Only exit 0 with `PASS` is a pass.
 - `run.sh --quick` uses smaller bounds (6 seconds). Use it while you edit, and the full run before you report.
 - `GATE_ONLY=<family>` runs one family while you debug. It prints `PARTIAL` and exits 3, never `PASS`.
-- `mutants.sh` runs the check on thirteen deliberately broken copies of `index.js` (listed in `check/mutants.js`) and requires that each is caught under the promise it breaks. `mutants.sh <name>` shows the checker's full output for one of them.
+- `mutants.sh` runs the check on sixteen deliberately broken copies of `index.js` (listed in `check/mutants.js`) and requires that each is caught under the promise it breaks. `mutants.sh <name>` shows the checker's full output for one of them.
 - Needs `node` 18 or later and `npm`. The first run installs the locked dependencies into `~/.cache/lowkey-signin-gate/<hash of package-lock.json>/` (needs the npm registry once); later runs reuse them. The real `index.js` is copied in fresh on every run, so the working tree is what is checked.
 
 ## What the check does
@@ -59,7 +59,7 @@ The cases, in five families:
 | Family | Cases |
 | --- | --- |
 | `closed` | unreadable secret, each config field missing, empty, `pending` or of the wrong type, a secret that is not JSON, and five malformed events |
-| `product` | 21 paths × 15 query strings × 26 cookie sets × 6 `Sec-Fetch-Mode` values, as `GET` on 2 hosts. Then the same paths, cookie sets and modes with 5 of the query strings, for each of 6 other methods (`OPTIONS`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`) and for `GET` with each of 11 extra headers (`Authorization`, `Sec-Purpose`, `Origin`, `X-Forwarded-Host`, `Upgrade` ...). Paths include the callback, its near misses, logout, and paths that try to name another host |
+| `product` | 21 paths × 15 query strings × 26 cookie sets × 6 `Sec-Fetch-Mode` values, as `GET` on 2 hosts. Then the same paths, cookie sets and modes with 5 of the query strings, for each of 6 other methods (`OPTIONS`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`) and for `GET` with each of 11 extra headers (`Authorization`, `Sec-Purpose`, `Origin`, `X-Forwarded-Host`, `Upgrade` ...). Then a crossed grid: 7 methods × 16 header sets (none, the 11 single headers, and 4 pairs such as `Origin` with `Access-Control-Request-Method`, the shape of a CORS preflight) × 2 hosts × 15 query strings × 6 modes, on 4 paths with 4 cookie sets. Paths include the callback, its near misses, logout, and paths that try to name another host |
 | `codeStrip` | signed out, on `/` and `/chat`: every query string made of up to 4 of 19 tokens (`code`, `Code`, `%63ode`, `c%6Fde`, `co+de`, `code[]`, `state`, `=`, `&`, `;`, `+`, `%26`, `%3D`, `%00` ...), and a code placed around the 1000-pair limit of the query parser |
 | `returnTarget` | `safeReturnTarget` on `/` followed by every string of up to 4 of 34 tokens (slashes, backslashes, dots, encoded forms, `@`, `:`, `https:`, `javascript:`, another host, the sign-in paths, control characters, look-alike Unicode), plus all strings of up to 3 tokens with no leading slash |
 | `flow` | a full sign-in from 8 starting pages on 2 hosts: the honest callback, 11 tampered callbacks (forged, missing or foreign state; each nonce cookie dropped or altered), the honest code replayed on 7 other paths (among them `/AUTH/CALLBACK`), and an honest sign-in with every hostile return cookie made of up to 3 of 16 tokens |
@@ -81,7 +81,7 @@ When a change is intended to alter one of the five promises, change the table at
 ## Assumptions and what is not covered
 
 - **A bound, not a proof.** The check covers the grammar above. A break that needs a longer string, a token outside the lists, or a third request in a sequence is not covered.
-- **Only these parts of a request vary:** path, query string, `Cookie`, `Sec-Fetch-Mode`, method, host (two values), and one extra header from a list of 11. Code that keys on any other header, on a request body, on the client IP, or on a third host is not exercised. If a change makes the handler read something new from the request, add it to the grammar in `gate-check.js` and add a broken variant for it.
+- **Only these parts of a request vary:** path, query string, `Cookie`, `Sec-Fetch-Mode`, method, host (two values), and extra headers from a list of 11, alone or in 4 fixed pairs. They are combined only as the `product` row above says, not all with all: the crossed grid uses 4 paths and 4 cookie sets. Code that keys on any other header, on three headers at once, on a request body, on the client IP, on a third host, or on a combination outside those grids is not exercised. If a change makes the handler read something new from the request, add it to the grammar in `gate-check.js` and add a broken variant for it.
 - **The library is trusted for what the stand-ins replace.** Token signature, expiry and audience checks (`aws-jwt-verify`) and Cognito's own behavior are not checked. "A token was accepted" means the library's verifier accepted it.
 - **CloudFront passes the request as the event shape shows**: the `Host` header is the distribution's own host, the path is not percent-decoded, and this function runs on every viewer request. A cache behavior that skips the function is outside the check.
 - **One browser at a time, no races.** Two requests of one browser interleaving, and the 15-minute authenticator cache expiring mid-flight, are not covered.

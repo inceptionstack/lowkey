@@ -9,7 +9,7 @@ Unit tests are not proof that a change works for a user. Before you report a cha
 | You changed | Use | What it does |
 | --- | --- | --- |
 | `install.sh`, a pack, `deploy/bootstrap.sh`, or the CloudFormation template | [`verify-lowkey`](.claude/skills/verify-lowkey/SKILL.md) | Drives the installer in a tmux terminal the way a user does (wizard, flags, a real test deploy) and keeps the evidence. Start with its `features/README.md`. |
-| `packs/kirocrew/webui-auth-edge/` (the dashboard sign-in gate), its lock file, or the Cognito callback settings in the templates | [`verify-signin-gate`](.claude/skills/verify-signin-gate/SKILL.md) | Runs the real sign-in handler over every request in a bounded grammar and checks five security promises. About 35 seconds: `.claude/skills/verify-signin-gate/check/run.sh` |
+| `packs/kirocrew/webui-auth-edge/` (the dashboard sign-in gate), its lock file, or the Cognito callback settings in the templates | [`verify-signin-gate`](.claude/skills/verify-signin-gate/SKILL.md) | Runs the real sign-in handler over every request in a bounded grammar and checks five security promises. About 45 seconds: `.claude/skills/verify-signin-gate/check/run.sh` |
 
 Rules that come with them:
 

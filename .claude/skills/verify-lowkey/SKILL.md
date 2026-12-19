@@ -63,7 +63,7 @@ $LKV wait <run> 'Ready to deploy\?' 180
 Other commands:
 
 - `$LKV screen <run> [lines]` prints what the terminal shows now.
-- `$LKV keys <run> C-c` sends tmux key names (`Enter`, `Down`, `Up`, `C-c`, `Escape`).
+- `$LKV keys <run> C-c` sends tmux key names (`Enter`, `Down`, `Up`, `C-c`). To leave a menu, use `C-c`, which cancels the installer. Do not send `Escape`: several menus fall back to their first option when gum fails, and on the review menu the first option is `Deploy`.
 - `$LKV type <run> '<text>'` types text and Enter, for the text prompts of advanced mode.
 - `$LKV wait-exit <run> [secs]` waits for the script to end and prints `exited <code>`.
 - `$LKV status <run>` prints `running` or `exited <code>`.
@@ -108,7 +108,8 @@ $LKV runs            # what is still open
 
 ## Isolation
 
-- One installer at a time per machine. Every installer writes `/tmp/lowkey-install.log`, and `lkv start` refuses a second one. Flag-only runs that end in seconds are fine in sequence.
+- One installer at a time per machine. Every installer writes `/tmp/lowkey-install.log`, and `lkv start` refuses to start one while another is live, whether lkv started it or not. Flag-only runs that end in seconds are fine in sequence.
+- Every installer run, a cancelled or `--help` run included, also writes a copy of its log to `~/.lowkey/logs/` and keeps only the 20 newest files there. On a machine where a person installs too, verification runs push that person's older saved logs out.
 - Runs in different AWS accounts or regions do not share state. Runs in the same account are told apart by environment name (`<pack>-<n>-<4 hex>`), which the installer picks fresh each time.
 - The account is shared with live deployments. Read the review screen before any deploy.
 

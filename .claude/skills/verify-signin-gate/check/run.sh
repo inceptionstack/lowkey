@@ -31,24 +31,40 @@ else
   lock_hash="$(shasum -a 256 "${SRC}/package-lock.json" | cut -c1-16)"    # macOS
 fi
 CACHE="${GATE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/lowkey-signin-gate}/${lock_hash}"
-# The marker is written only after a complete install, so an interrupted
-# `npm ci` is redone, not reused. Installs go to a private folder first and are
-# moved into place, so two first runs at once do not share a half-made tree.
-if [[ ! -f "${CACHE}/.installed" ]]; then
+# One install per lock file hash, shared by all runs. A lock folder (mkdir is
+# atomic) lets exactly one run install; the others wait for the marker, which
+# is written only after a complete install. A cache without a marker is never
+# used, and nothing deletes a cache that has one.
+MARKER="${CACHE}/.installed"
+LOCK="${CACHE}.lock"
+HELD=0
+RUN=""
+cleanup() {
+  [[ -z "$RUN" ]] || rm -rf "$RUN"
+  [[ "$HELD" == "0" ]] || rmdir "$LOCK" 2>/dev/null || true
+}
+trap cleanup EXIT
+if [[ ! -f "$MARKER" ]]; then
   mkdir -p "$(dirname "$CACHE")"
-  STAGE="$(mktemp -d "${CACHE}.stage.XXXXXX")"
-  cp "${SRC}/package.json" "${SRC}/package-lock.json" "${SRC}/.npmrc" "$STAGE/"
-  (cd "$STAGE" && npm ci --omit=dev --no-audit --no-fund --loglevel=error) \
-    || { rm -rf "$STAGE"; echo "run.sh: npm ci failed" >&2; exit 2; }
-  touch "${STAGE}/.installed"
-  if [[ -f "${CACHE}/.installed" ]]; then rm -rf "$STAGE"; else rm -rf "$CACHE"; mv "$STAGE" "$CACHE"; fi
-fi
-# Run folders that a killed run left behind.
-find "$CACHE" -maxdepth 1 -name 'run.*' -type d -mmin +60 -exec rm -rf {} + 2>/dev/null || true
-# Stand-in for the AWS SDK that the Lambda runtime provides. It answers the one
-# Secrets Manager read from a value that gate-check.js sets.
-mkdir -p "${CACHE}/node_modules/@aws-sdk/client-secrets-manager"
-cat > "${CACHE}/node_modules/@aws-sdk/client-secrets-manager/index.js" <<'JS'
+  waited=0
+  until [[ -f "$MARKER" ]]; do
+    if mkdir "$LOCK" 2>/dev/null; then HELD=1; break; fi
+    # A lock older than 10 minutes belongs to a run that was killed.
+    if [[ -n "$(find "$LOCK" -maxdepth 0 -mmin +10 2>/dev/null)" ]]; then rmdir "$LOCK" 2>/dev/null || true; continue; fi
+    sleep 1; waited=$((waited + 1))
+    [[ "$waited" -lt 300 ]] || { echo "run.sh: another run has held ${LOCK} for 5 minutes" >&2; exit 2; }
+  done
+  # Holding the lock, look again: another run may have finished the install
+  # between our last look and our mkdir.
+  if [[ "$HELD" == "1" && ! -f "$MARKER" ]]; then
+    rm -rf "$CACHE"; mkdir -p "$CACHE"
+    cp "${SRC}/package.json" "${SRC}/package-lock.json" "${SRC}/.npmrc" "$CACHE/"
+    (cd "$CACHE" && npm ci --omit=dev --no-audit --no-fund --loglevel=error) \
+      || { rm -rf "$CACHE"; echo "run.sh: npm ci failed" >&2; exit 2; }
+    # Stand-in for the AWS SDK that the Lambda runtime provides. It answers the
+    # one Secrets Manager read from a value that gate-check.js sets.
+    mkdir -p "${CACHE}/node_modules/@aws-sdk/client-secrets-manager"
+    cat > "${CACHE}/node_modules/@aws-sdk/client-secrets-manager/index.js" <<'JS'
 class SecretsManagerClient {
   async send() {
     const s = globalThis.__GATE_SECRET__;
@@ -59,12 +75,17 @@ class SecretsManagerClient {
 class GetSecretValueCommand { constructor(input) { this.input = input; } }
 module.exports = { SecretsManagerClient, GetSecretValueCommand };
 JS
+    touch "$MARKER"
+  fi
+  [[ "$HELD" == "0" ]] || { rmdir "$LOCK" 2>/dev/null || true; HELD=0; }
+fi
+# Run folders that a killed run left behind.
+find "$CACHE" -maxdepth 1 -name 'run.*' -type d -mmin +60 -exec rm -rf {} + 2>/dev/null || true
 
 RUN="$(mktemp -d "${CACHE}/run.XXXXXX")"
-trap 'rm -rf "$RUN"' EXIT
 cp "$INDEX" "${RUN}/index.js"
 ln -s "${CACHE}/node_modules" "${RUN}/node_modules"
 
-echo "sign-in gate check: $(realpath --relative-to="$REPO_ROOT" "$INDEX" 2>/dev/null || echo "$INDEX"), node $(node -v), cognito-at-edge $(node -p "require('${CACHE}/node_modules/cognito-at-edge/package.json').version")"
+echo "sign-in gate check: $(realpath --relative-to="$REPO_ROOT" "$INDEX" 2>/dev/null || echo "$INDEX"), node $(node -v), cognito-at-edge $(node -p "require('${CACHE}/node_modules/cognito-at-edge/package.json').version" 2>/dev/null || echo unknown)"
 # Exit codes: 0 pass, 1 a promise is broken, 2 the checker could not run, 3 partial run (GATE_ONLY).
 EDGE_DIR="$RUN" GATE_SCALE="$SCALE" node "${HERE}/gate-check.js"

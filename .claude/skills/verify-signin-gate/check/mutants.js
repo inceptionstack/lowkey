@@ -25,6 +25,13 @@ module.exports = [
     to: "  if (request.headers['sec-purpose']) return request;\n  if (request.uri === CALLBACK_PATH) return finishSignIn(auth, request, host);",
   },
   {
+    name: 'cors-preflight-passes',
+    breaks: 'GATE',
+    why: 'an OPTIONS request with Access-Control-Request-Method is forwarded without a sign-in',
+    from: '  if (request.uri === CALLBACK_PATH) return finishSignIn(auth, request, host);',
+    to: "  if (request.method === 'OPTIONS' && request.headers['access-control-request-method']) return request;\n  if (request.uri === CALLBACK_PATH) return finishSignIn(auth, request, host);",
+  },
+  {
     name: 'code-not-stripped',
     breaks: 'CODE',
     why: 'the library sees ?code= on every path and trades it without a nonce check',
@@ -58,6 +65,20 @@ module.exports = [
     why: 'a path such as //evil.example/x is remembered and sent back as it came',
     from: 'const target = safeReturnTarget(requestTarget(request), host);',
     to: 'const target = requestTarget(request);',
+  },
+  {
+    name: 'renewal-redirect-307-not-cleaned',
+    breaks: 'REDIRECT',
+    why: 'the renewal redirect becomes a 307 to the path as it came, such as //evil.example/x',
+    from: '    setLocation(result, host, target);',
+    to: "    result.status = '307'; setLocation(result, host, requestTarget(request));",
+  },
+  {
+    name: 'callback-without-code-redirects-away',
+    breaks: 'REDIRECT',
+    why: 'the callback without a code answers 301 to another site',
+    from: "return { status: '302', headers: { location: [{ key: 'Location', value: `https://${host}/` }] } };",
+    to: "return { status: '301', headers: { location: [{ key: 'Location', value: 'https://evil.example/' }] } };",
   },
   {
     name: 'sign-in-paths-allowed-as-target',

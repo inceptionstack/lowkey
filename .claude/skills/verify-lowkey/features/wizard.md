@@ -47,5 +47,6 @@ Preconditions:
 - Some packs ask more before the review. `kiro-cli` asks about an API key, `kirocrew` about its code harness and Telegram, `troika` about its primary agent. `claude-code` asks nothing more, which is why this recipe uses it.
 - An account with other Lowkey deployments prints `Found <n> existing Lowkey deployment(s)` before the review. That is a notice, not an error.
 - The environment name is picked fresh on every run, so `$LKV env` is the only reliable way to know it.
-- After Ctrl-C the installer's log ends with `installer exiting with code 130`. No saved copy is written to `~/.lowkey/logs/` for a cancel.
+- After Ctrl-C the installer's log ends with `installer exiting with code 130`, and a copy is saved to `~/.lowkey/logs/install-<date>-<pid>.log` like for every run.
+- Leave the review menu with `C-c` only. Never send `Escape` or a bare Enter there: the menu's first option, and its fallback, is `Deploy`.
 - The pack menu shows long lines. The harness terminal is 250 columns wide so they do not wrap. If you attach with a narrow terminal, the menu text wraps and `lkv pick` can fail.

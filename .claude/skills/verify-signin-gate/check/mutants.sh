@@ -2,7 +2,7 @@
 # Show that the gate check can fail: run it on each broken variant listed in
 # mutants.js and require that it reports the property that variant breaks.
 # The real index.js is never edited: each variant is a temporary copy.
-#   mutants.sh          all variants (quick bounds, about half a minute)
+#   mutants.sh          all variants (quick bounds, about two minutes)
 #   mutants.sh <name>   one variant, with the checker's full output
 set -euo pipefail
 

@@ -73,6 +73,10 @@ try {
   console.log(`ERROR  index.js could not be loaded: ${err && err.message}`);
   process.exit(2);
 }
+if (!edge._internals || typeof edge.handler !== 'function' || typeof edge._internals.safeReturnTarget !== 'function') {
+  console.log('ERROR  index.js no longer exports handler and _internals.safeReturnTarget. Update gate-check.js to the new exports.');
+  process.exit(2);
+}
 const { safeReturnTarget, RETURN_COOKIE } = edge._internals;
 
 // The handler logs refusals. Keep the run readable.
@@ -164,7 +168,14 @@ function checkCommon(family, req, a, { honestCallback = false } = {}) {
   if (!honestCallback) {
     check('CODE', a.trades.length === 0, family, req, `code traded: ${JSON.stringify(a.trades)}`);
   }
-  if (!a.forwarded && a.res.status === '302') {
+  // A redirect is any answer with a 3xx status or a Location header, not only a
+  // 302. A Refresh header would send the browser away too, so none is allowed.
+  const status = String(a.res && a.res.status);
+  const redirects = !a.forwarded && (/^3\d\d$/.test(status) || locationOf(a.res) !== '');
+  if (!a.forwarded) {
+    check('REDIRECT', !(a.res.headers && a.res.headers.refresh), family, req, 'answer carries a Refresh header');
+  }
+  if (redirects) {
     const loc = locationOf(a.res);
     const toCognito = loc.startsWith(`https://${COGNITO}/`);
     check('REDIRECT', toCognito || onOwnHost(loc, host), family, req, `redirect to ${JSON.stringify(loc)}`);
@@ -282,6 +293,31 @@ families.product = async () => {
   ]) shapes.push({ method: 'GET', host: HOST, extra });
   let forwardedSeen = 0;
   let signInSeen = 0;
+  const visit = async (req) => {
+    const a = await ask(req);
+    checkCommon(F, req, a);
+    if (a.forwarded) forwardedSeen += 1;
+    if (!a.forwarded && locationOf(a.res).startsWith(`https://${COGNITO}/authorize?`)) signInSeen += 1;
+  };
+  // Crossed shapes: every method with every extra header, with two headers at
+  // once (the shape of a CORS preflight among them), on both hosts, with every
+  // query string. To keep this affordable the paths and cookie sets are few.
+  const pairs = [
+    { origin: 'https://evil.example', 'access-control-request-method': 'POST' },
+    { origin: `https://${HOST}`, 'access-control-request-headers': 'authorization' },
+    { upgrade: 'websocket', connection: 'Upgrade' },
+    { authorization: `Bearer ${VALID_ID}`, origin: 'https://evil.example' },
+  ];
+  const singles = shapes.filter((s) => s.extra).map((s) => s.extra);
+  const crossMethods = quick ? ['OPTIONS', 'POST'] : ['GET', 'OPTIONS', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
+  const crossUris = ['/', '/chat', '/auth/callback', '/logout'];
+  const crossCookies = ['', session(VALID_ID), session('expired.jwt'), session('expired.jwt', 'refresh.jwt')];
+  for (const host of quick ? [HOST] : [HOST, HOST2]) for (const method of crossMethods)
+    for (const extra of [null, ...singles, ...pairs]) for (const uri of crossUris)
+      for (const qs of queries) for (const cookies of crossCookies) for (const mode of modes) {
+        await visit({ uri, qs, cookies, mode, host, method, extra });
+      }
+
   for (const { full, ...shape } of shapes) for (const uri of uris) for (const qs of full ? queries : queries.slice(0, 5))
     for (const cookies of cookieSets) for (const mode of modes) {
       const req = { uri, qs, cookies, mode, ...shape };
