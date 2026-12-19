@@ -100,9 +100,9 @@ Metadata:
       EnableConfigRecorder:
         default: "Enable AWS Config Recorder"
       RootVolumeSize:
-        default: "Root Volume Size (GB) - 0 picks by profile (builder 500, others 40)"
+        default: "Root Volume Size (GB) - 0 picks by profile (builder 500, account_assistant 256, personal_assistant 80)"
       DataVolumeSize:
-        default: "Data Volume Size (GB) - set 0 to skip"
+        default: "Data Volume Size (GB) - 0 = none (the default)"
       VpcCidr:
         default: "VPC CIDR Block"
       PublicSubnetCidr:
@@ -200,14 +200,14 @@ Parameters:
     Default: 0
     MinValue: 0
     MaxValue: 16384
-    Description: "Root disk size in GB (encrypted gp3), 20 or more. 0 = pick by profile: 500 for builder, 40 for the others. Home, repos, builds, Docker and caches live on this disk. Do not change it on a stack that already runs, and with 0 do not change ProfileName either: a changed size makes CloudFormation replace the instance. Grow the disk in place instead (see docs/reference/cloudformation.mdx)."
+    Description: "Root disk size in GB (encrypted gp3), 20 or more. 0 = pick by profile: 500 for builder, 256 for account_assistant, 80 for personal_assistant. Home, repos, builds, Docker and caches live on this disk. Do not change it on a stack that already runs, and with 0 do not change ProfileName either: a changed size makes CloudFormation replace the instance. Grow the disk in place instead (see docs/reference/cloudformation.mdx)."
 
   DataVolumeSize:
     Type: Number
-    Default: 80
+    Default: 0
     MinValue: 0
     MaxValue: 500
-    Description: "Separate data volume for OpenClaw state and workspaces. Set to 0 to skip (uses root volume instead). 80GB recommended for OpenClaw, 0 for Hermes."
+    Description: "Separate encrypted gp3 data disk in GB, kept when the instance is deleted. 0 = none, the default: the root disk holds everything, a pack's data folder (~/.openclaw) included. A stack made when the default was 80 keeps its stored 80 and its disk. Do not change it on a stack that already runs: adding or removing the disk makes CloudFormation replace the instance."
 
   KeyPairName:
     Type: String
@@ -313,7 +313,7 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,127}$'
     ConstraintDescription: "A model id: letters, digits and . _ : / [ ] - only (max 128)."
-    Description: "KiroCrew pack only: default model of the first agent (Kiro Crew agent.model). Empty = the default for the harness and access (claude-code+bedrock: us.anthropic.claude-sonnet-5-5; codex-cli+bedrock: openai.gpt-5.5; codex-cli+login: gpt-5.4; otherwise the harness's own default). For codex-cli on Bedrock the model must be offered in BedrockRegion."
+    Description: "KiroCrew pack only: default model of the first agent (Kiro Crew agent.model). Empty = the default for the harness and access (claude-code+bedrock: us.anthropic.claude-sonnet-5-5; codex-cli+bedrock: openai.gpt-6.2-sol; codex-cli+login: gpt-5.4; otherwise the harness's own default). For codex-cli on Bedrock the model must be offered in BedrockRegion."
 
   Primary:
     Type: String
@@ -502,6 +502,9 @@ Rules:
 # ============================================================================
 Conditions:
   HasKeyPair: !Not [!Equals [!Ref KeyPairName, '']]
+  # DataVolumeSize defaults to 0: no data disk. A stack made when the default
+  # was 80 keeps its stored 80 on update, so the instance's BlockDeviceMappings
+  # do not change.
   HasDataVolume: !Not [!Equals [!Ref DataVolumeSize, 0]]
   # RootVolumeSize 0 (the default) lets the profile pick the root disk size.
   # A stack made before this default existed keeps its stored size (40) on
@@ -2287,7 +2290,7 @@ Resources:
           Ebs:
             VolumeSize: !If
               - AutoRootVolumeSize
-              - !If [IsBuilder, 500, 40]
+              - !If [IsBuilder, 500, !If [IsAccountAssistant, 256, 80]]
               - !Ref RootVolumeSize
             VolumeType: gp3
             DeleteOnTermination: true

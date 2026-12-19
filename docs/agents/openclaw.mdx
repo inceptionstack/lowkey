@@ -23,7 +23,7 @@ For one-shot "run this prompt and exit" workflows, a CLI pack ([claude-code](/ag
 - Node.js + `openclaw` npm package via mise
 - `bedrockify` dep (OpenAI-compatible Bedrock proxy on localhost)
 - `openclaw-gateway` systemd user service on port 3001
-- `~/.openclaw/` state directory on the 80 GB data volume
+- `~/.openclaw/` state directory on the root volume (an install made before December 2026 has it on an 80 GB data volume, `/mnt/ebs-data`)
 - `loki` and `openclaw` commands on `ec2-user`'s PATH
 
 ## Install — non-interactive
@@ -73,8 +73,8 @@ Pack params are written to `/tmp/loki-pack-config.json` by `bootstrap.sh`. Simpl
 | | Builder | Assistant profiles |
 |---|---|---|
 | Instance | `t4g.xlarge` | `t4g.medium` |
-| Root volume | 500 GB | 40 GB |
-| Data volume | 80 GB | 80 GB |
+| Root volume | 500 GB | 256 GB (account_assistant) / 80 GB (personal_assistant) |
+| Data volume | None (state lives on the root volume) | None (same) |
 | Runtime | mise-managed Node.js | Same |
 
 ## First-run (post-install)
@@ -107,4 +107,4 @@ Full channel docs live in OpenClaw's own docs at [docs.openclaw.ai](https://docs
 
 ## Tear-down
 
-Delete the CloudFormation stack. The data volume goes with it — back up `~/.openclaw/` first if you want to preserve state.
+Delete the CloudFormation stack. `~/.openclaw/` is on the root volume and is deleted with the instance — back it up first if you want to preserve state. An install made before December 2026 has it on an 80 GB data volume, which is not deleted: it stays in EC2 → Volumes, and is billed, until you delete it.

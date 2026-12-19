@@ -18,13 +18,50 @@ The builder profile is for agents that need to *create* AWS resources: VPCs, Lam
 | IAM policy | `arn:aws:iam::aws:policy/AdministratorAccess` |
 | Instance type | `t4g.xlarge` (4 vCPU, 16 GiB, arm64) — or [choose a bigger one](#instance-sizes) |
 | Root volume | 500 GB encrypted gp3 (about $40 a month in us-east-1). Home, repos, builds, Docker and caches live on it, on every instance size |
-| Data volume | 80 GB (every pack: the installer keeps the template default; only OpenClaw and Troika mount it) |
+| Data volume | None, for every pack. A pack's data folder (OpenClaw's and Troika's `~/.openclaw`) lives on the root volume |
 | Security Hub | ✅ enabled |
 | GuardDuty | ✅ enabled |
 | Inspector | ✅ enabled |
 | Access Analyzer | ✅ enabled |
 | Config recorder | ✅ enabled |
 | SSH access | disabled (SSM only) |
+
+## Build tools on the machine
+
+A builder machine comes with these ready for `ec2-user`, for every pack:
+
+| Tool | What you get |
+|---|---|
+| Docker | The Amazon Linux 2023 `docker` package. The service is enabled and running, and `ec2-user` is in the `docker` group, so `docker ps` works without `sudo`, from a shell and from the pack's services |
+| `docker compose` | Compose v5.8.1, installed for all users in `/usr/local/lib/docker/cli-plugins` (the Amazon Linux package does not ship it). The download is pinned and checked against a sha256 before it is installed |
+| `docker buildx` | Buildx v0.39.1, installed the same pinned, checked way, in the same folder. The `docker` package ships buildx 0.12, which Compose v5 refuses (`docker compose build` needs buildx 0.17 or later). Docker looks in `/usr/local/lib/docker/cli-plugins` first, so the pinned one is used and the package's copy is left in place |
+| mise | [mise](https://mise.jdx.dev) v2026.5.16 with the latest Node.js. This one is not builder-only: every profile gets it |
+
+Docker is builder-only. The `account_assistant` and `personal_assistant` profiles do not install it.
+
+If Docker cannot be installed (a failed download, a checksum that does not match, a service that does not start), the bootstrap stops and the install reports a failure instead of handing you a machine without Docker.
+
+Check it after you connect:
+
+```bash
+docker ps && docker compose version && docker buildx version   # buildx must say v0.39.1
+mise --version
+```
+
+## `sudo` in KiroCrew chats
+
+With the `kirocrew` pack on the builder profile, the gateway service runs without `NoNewPrivileges`, so `sudo` works in agent chats on the `kiro-cli` and `claude-code` harnesses. **An agent on a builder KiroCrew machine can become root.** On every other profile the gateway keeps `NoNewPrivileges=true` and `sudo` fails in agent chats.
+
+Kiro Crew's scheduled shell jobs (cron `--command`) still run with no-new-privileges, so `sudo` fails there, on builder too. That limit is set by Kiro Crew itself, not by the install.
+
+Codex chats (`--kirocrew-harness codex-cli`) always run in Kiro Crew's sandbox, which sets no-new-privileges itself, so `sudo` fails there too.
+
+A machine installed before this change (17 December 2026) still has the flag: run the pack again, then restart the gateway. A gateway that is already running keeps the unit it was started with. Run the restart from an SSM shell, not from a chat: it restarts every chat.
+
+```bash
+sudo systemctl restart kirocrew-gateway
+systemctl show kirocrew-gateway -p NoNewPrivileges   # prints NoNewPrivileges=no on builder
+```
 
 ## Instance sizes
 

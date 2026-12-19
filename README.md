@@ -68,7 +68,7 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 | `--method <method>` | Deploy method: `cfn` (CloudFormation) |
 | `--kirocrew-harness <name>` | `kirocrew` pack only. Code harness new chats start on: `kiro-cli`, `claude-code`, `codex-cli`. Without the flag, the wizard preselects `claude-code` and a headless `-y` install keeps `kiro-cli` |
 | `--kirocrew-harness-access <type>` | Model access for `claude-code` / `codex-cli`: `bedrock` (default, instance role, no stored key) or `login` (sign in on the instance) |
-| `--kirocrew-harness-model <id>` | Default model of the first agent (a per-harness default is used when omitted). Claude Code on Bedrock defaults to `us.anthropic.claude-sonnet-5-5`; the wizard offers Sonnet 5.5, Opus 5.5 and Fable 5.2 |
+| `--kirocrew-harness-model <id>` | Default model of the first agent (a per-harness default is used when omitted). Claude Code on Bedrock defaults to `us.anthropic.claude-sonnet-5-5`; the wizard offers Sonnet 5.5, Opus 5.5 and Fable 5.2. Codex on Bedrock defaults to `openai.gpt-6.2-sol`; the wizard offers GPT-6.2 Sol, GPT-6.3 Astra (most expensive), GPT-6.2 Astra and GPT-6.1 Terra. A `429 Too Many Requests` on a model means the account's Bedrock limit for that model is zero or too low; raise it in Service Quotas under Amazon Bedrock |
 | `--security-services <on\|off>` | `builder` and `account_assistant` turn on five account-wide AWS security services (Security Hub, GuardDuty, Inspector, IAM Access Analyzer, AWS Config recorder; about $13 per month for a small account, and AWS Config bills for each change it records, so a busy account pays more). `off` leaves all of them as they are. Default: the wizard asks; `-y` keeps them on and prints the warning |
 
 **Permission profiles:**
@@ -79,10 +79,12 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 | 🟡 `account_assistant` | ReadOnlyAccess + Bedrock | t4g.medium | Cost analysis, architecture review, debugging |
 | 🟢 `personal_assistant` | Bedrock only | t4g.medium | Writing, research, coding help, daily tasks |
 
+A `builder` machine comes with Docker, `docker compose` and `docker buildx`, for every pack; the other profiles do not install Docker. With the `kirocrew` pack on `builder`, agent chats on the `kiro-cli` and `claude-code` harnesses can use `sudo`, so an agent can become root on the machine. Codex chats (`--kirocrew-harness codex-cli`) run in Kiro Crew's sandbox and cannot, and neither can Kiro Crew's scheduled shell jobs (cron `--command`). A machine installed before this change (17 December 2026) gets `sudo` only after the pack is run again and the gateway is restarted. See the [builder profile](https://docs.lowkey.run/profiles/builder).
+
 **Agent packs:**
 | Pack | Description | Instance | Data Volume |
 |------|-------------|----------|-------------|
-| **OpenClaw** (default) | Stateful AI agent with 24/7 gateway, persistent memory, Telegram/Discord/Slack | t4g.xlarge recommended | 80GB |
+| **OpenClaw** (default) | Stateful AI agent with 24/7 gateway, persistent memory, Telegram/Discord/Slack | t4g.xlarge recommended | None (state lives on the root disk) |
 | **Claude Code** | Anthropic's coding agent — native Bedrock support, pinned CLI version, AWS plugins + MCP, full tool access | t4g.large recommended | None needed (set to 0) |
 | **Hermes** *(experimental)* | NousResearch CLI agent — lighter, terminal-focused, self-improving skills | t4g.medium sufficient | None needed (set to 0) |
 | **Pi** *(experimental)* | Minimal terminal coding harness — read, write, edit, bash tools | t4g.medium sufficient | None needed (set to 0) |
@@ -90,7 +92,7 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 | **NemoClaw** *(experimental)* | OpenClaw in NVIDIA OpenShell sandbox — Landlock + seccomp + netns isolation, Bedrock via bedrockify. `personal_assistant` profile only. | t4g.xlarge required | 80GB |
 | **Kiro CLI** *(experimental)* | AWS agentic IDE terminal client with MCP server support. Uses own cloud inference (not Bedrock). Requires interactive SSO login after deploy. | t4g.medium sufficient | None needed (set to 0) |
 | **Codex CLI** *(experimental)* | OpenAI's Codex coding agent — uses OpenAI API directly (no Bedrock). Configured as builder agent (danger-full-access). **After install completes**, SSM into the instance and run `codex login`. | t4g.medium sufficient | None needed (set to 0) |
-| **Troika** *(experimental)* | Three-harness coding machine — OpenClaw/Hermes + Claude Code + Codex CLI, all via Amazon Bedrock. Pick a daily driver to auto-launch on SSM login; switch with `agents driver <name>`. Builder-only. Requires Anthropic + Bedrock Mantle model access. | t4g.xlarge required | 80GB |
+| **Troika** *(experimental)* | Three-harness coding machine — OpenClaw/Hermes + Claude Code + Codex CLI, all via Amazon Bedrock. Pick a daily driver to auto-launch on SSM login; switch with `agents driver <name>`. Builder-only. Requires Anthropic + Bedrock Mantle model access. | t4g.xlarge required | None (state lives on the root disk) |
 
 The installer discovers packs dynamically and asks which to deploy. Experimental packs are clearly marked.
 
@@ -188,6 +190,8 @@ curl -sfL uninstall.lowkey.run | bash
 ```
 
 Finds deployments by tag, lets you pick which to remove, deletes CloudFormation stacks (legacy Terraform deploys are still torn down via a pinned legacy ref), and optionally removes state buckets/lock tables.
+
+The script does not remove these: a separate data volume (only installs made before December 2026 have one), the account-wide security services (the AWS Config recorder included), Lambda log groups, and, with WebUI sign-in, the `<name>-edge-stack` stack in us-east-1, its bucket and the `/lowkey/<name>/` secrets. It lists them when it ends.
 
 ---
 
@@ -479,7 +483,7 @@ Full details, wire-level schema, and source references: **[Telemetry & Privacy](
 | EC2 m7g.8xlarge (24/7), 32 vCPU / 128GB (builder only) | \~$953                 |
 | EC2 m7g.12xlarge (24/7), 48 vCPU / 192GB (builder only) | \~$1,430               |
 | EC2 m7g.16xlarge (24/7), 64 vCPU / 256GB, the monster for many agents (builder only) | \~$1,906               |
-| EBS volumes: root 500GB for builder (\~$40) or 40GB for the other profiles (\~$3), plus the 80GB data volume (\~$6) | \~$46 or \~$10 |
+| EBS volume: one encrypted root disk, 500GB for builder (\~$40), 256GB for account_assistant (\~$20), 80GB for personal_assistant (\~$6). No separate data volume | \~$40, \~$20 or \~$6 |
 | Bedrock (moderate use, sonnet 4.6) (recommended: opus 4.6 for main tasks, sonnet 4.6 for subagents) assuming you're building every day. | $300–$2000 (or much more if you're very active on opus 4.6)             |
 | Security services (account-wide, optional: the installer asks first; `--security-services off`). AWS Config bills for each change it records, so a busy account pays more | \~$13 |
 |           |                        |

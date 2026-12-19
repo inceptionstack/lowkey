@@ -48,7 +48,7 @@ kirocrew_harness_access_valid() {
 
 # kirocrew_harness_model_valid ID — 0 when ID is safe to write into JSON, TOML
 # and a shell env file. Model ids are letters, digits and . _ : / [ ] -
-# (for example us.anthropic.claude-sonnet-5-5, openai.gpt-5.5, name[1m]).
+# (for example us.anthropic.claude-sonnet-5-5, openai.gpt-6.2-sol, name[1m]).
 kirocrew_harness_model_valid() {
   # In a bracket expression "]" must come first and "-" last.
   local re='^[A-Za-z0-9][]A-Za-z0-9._:/[-]*$'
@@ -74,7 +74,7 @@ kirocrew_harness_backend() {
 kirocrew_harness_default_model() {
   case "$1:$2" in
     claude-code:bedrock) echo "us.anthropic.claude-sonnet-5-5" ;;  # Bedrock inference profile
-    codex-cli:bedrock)   echo "openai.gpt-5.5" ;;                  # Bedrock (Mantle) model id
+    codex-cli:bedrock)   echo "openai.gpt-6.2-sol" ;;              # Bedrock (Mantle) model id
     codex-cli:login)     echo "gpt-5.4" ;;                         # OpenAI model id
     *)                   echo "" ;;                                # kiro-cli, claude-code:login
   esac
@@ -100,7 +100,7 @@ kirocrew_harness_validate() {
   # OpenAI id sent to Bedrock, or a Bedrock id sent to OpenAI.
   if [[ "${harness}" == "codex-cli" && -n "${model}" ]]; then
     if [[ "${access:-bedrock}" == "bedrock" && "${model}" != *openai.* ]]; then
-      echo "error: --harness-model '${model}' is not a Bedrock model id for Codex (expected like openai.gpt-5.5). Use --harness-access login for OpenAI ids." >&2
+      echo "error: --harness-model '${model}' is not a Bedrock model id for Codex (expected like openai.gpt-6.2-sol). Use --harness-access login for OpenAI ids." >&2
       return 2
     fi
     if [[ "${access}" == "login" && "${model}" == *.* && "${model}" =~ ^(us|eu|ap|global|openai|anthropic|amazon)\. ]]; then
