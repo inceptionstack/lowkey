@@ -545,3 +545,5 @@ Built on [OpenClaw](https://github.com/openclaw/openclaw), [Hermes](https://gith
 
 Contributions, issues, and feedback welcome.
 
+AI agents working on this repo: read [AGENTS.md](AGENTS.md) first. It names the verification skills to run before a change is reported as done.
+
