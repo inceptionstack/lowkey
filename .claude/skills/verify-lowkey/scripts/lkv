@@ -6,6 +6,8 @@ set -euo pipefail
 
 REPO_ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 LKV_HOME="${LKV_HOME:-$HOME/.lowkey/verify}"
+# Machine-wide, like the /tmp/lowkey-install.log it protects.
+START_LOCK="/tmp/lkv-start.lock"
 COLS=250
 ROWS=50
 
@@ -24,7 +26,9 @@ live_installer_sessions() {
   { tmux list-sessions -F '#{session_name} #{pane_dead} #{@lkv_script}' 2>/dev/null || true; } \
     | awk '$1 ~ /^lkv-/ && $2 == 0 && $3 == "install.sh" {print $1}'
 }
-installer_process_running() { pgrep -f '^bash ([^ ]*/)?install\.sh( |$)' >/dev/null 2>&1; }
+# Sees installers started as `bash install.sh` or `/bin/bash path/install.sh`.
+# It cannot see one piped in (`curl ... | bash`): that process has no script name.
+installer_process_running() { pgrep -f '^(/[^ ]*/)?bash ([^ ]*/)?install\.sh( |$)' >/dev/null 2>&1; }
 
 cmd_help() {
   cat <<'USAGE'
@@ -110,6 +114,15 @@ cmd_start() {
     # may be live. Two tests: an lkv session marked as an installer whose pane
     # is alive (covers the first second, before the script is exec'd), and any
     # running `bash .../install.sh` process (covers installers started by hand).
+    # The check below and the creation of the session must not interleave with
+    # another `lkv start`: mkdir is atomic, so only one start is in here at a time.
+    # The lock is released when this command exits.
+    if ! mkdir "$START_LOCK" 2>/dev/null; then
+      # A lock older than a minute belongs to a start that was killed.
+      [[ -n "$(find "$START_LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ]] && rmdir "$START_LOCK" 2>/dev/null && mkdir "$START_LOCK" 2>/dev/null \
+        || die "another lkv start is in progress (${START_LOCK}). Try again in a moment"
+    fi
+    trap 'rmdir "$START_LOCK" 2>/dev/null || true' EXIT
     local other
     other="$(live_installer_sessions | head -1)"
     [[ -z "$other" ]] || die "installer run ${other} is still live. Installers share /tmp/lowkey-install.log, so run one at a time"

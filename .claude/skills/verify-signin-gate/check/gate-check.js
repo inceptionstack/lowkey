@@ -107,7 +107,17 @@ async function ask(req) {
   };
 }
 
-const locationOf = (res) => (res && res.headers && res.headers.location && res.headers.location[0].value) || '';
+// Header keys are read whatever their case. CloudFront wants lowercase keys,
+// but a wrong-case key must not hide a redirect from this check.
+const headerOf = (res, name) => {
+  const headers = (res && res.headers) || {};
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === name);
+  return key ? headers[key] : undefined;
+};
+const locationOf = (res) => {
+  const entries = headerOf(res, 'location') || [];
+  return (entries[0] && entries[0].value) || '';
+};
 const cookiesOf = (res) => ((res && res.headers && res.headers['set-cookie']) || []).map((c) => c.value);
 // What a browser sends back: name=value of each cookie that is not being cleared.
 const jarOf = (res) => cookiesOf(res)
@@ -173,7 +183,7 @@ function checkCommon(family, req, a, { honestCallback = false } = {}) {
   const status = String(a.res && a.res.status);
   const redirects = !a.forwarded && (/^3\d\d$/.test(status) || locationOf(a.res) !== '');
   if (!a.forwarded) {
-    check('REDIRECT', !(a.res.headers && a.res.headers.refresh), family, req, 'answer carries a Refresh header');
+    check('REDIRECT', headerOf(a.res, 'refresh') === undefined, family, req, 'answer carries a Refresh header');
   }
   if (redirects) {
     const loc = locationOf(a.res);

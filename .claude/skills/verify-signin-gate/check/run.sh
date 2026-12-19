@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Run the sign-in gate check on the real packs/kirocrew/webui-auth-edge/index.js.
-#   run.sh            full bounds (about half a minute)
+#   run.sh            full bounds (about 45 seconds)
 #   run.sh --quick    smaller bounds (a few seconds)
 #   run.sh --file <path-to-index.js>   check another copy of the handler (used by mutants.sh)
-# Exit codes: 0 pass, 1 a promise is broken, 2 the checker could not run.
+# Exit codes: 0 pass, 1 a promise is broken, 2 the checker could not run,
+# 3 a partial run (GATE_ONLY) held. Only 0 is a pass.
 # The locked dependencies are installed once per package-lock.json and reused.
 set -euo pipefail
 

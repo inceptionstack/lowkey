@@ -108,7 +108,7 @@ $LKV runs            # what is still open
 
 ## Isolation
 
-- One installer at a time per machine. Every installer writes `/tmp/lowkey-install.log`, and `lkv start` refuses to start one while another is live, whether lkv started it or not. Flag-only runs that end in seconds are fine in sequence.
+- One installer at a time per machine. Every installer writes `/tmp/lowkey-install.log`, and `lkv start` refuses to start one while another is live: an lkv run, or an installer someone started as `bash install.sh`. It cannot see an installer that was piped in (`curl ... | bash`), so do not start a run while a person is installing that way on the same machine. Flag-only runs that end in seconds are fine in sequence.
 - Every installer run, a cancelled or `--help` run included, also writes a copy of its log to `~/.lowkey/logs/` and keeps only the 20 newest files there. On a machine where a person installs too, verification runs push that person's older saved logs out.
 - Runs in different AWS accounts or regions do not share state. Runs in the same account are told apart by environment name (`<pack>-<n>-<4 hex>`), which the installer picks fresh each time.
 - The account is shared with live deployments. Read the review screen before any deploy.
