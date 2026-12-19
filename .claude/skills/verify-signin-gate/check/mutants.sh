@@ -34,9 +34,11 @@ process.exit(stale ? 3 : 0);
 JS
 
 fail=0
+ran=0
 while IFS=$'\t' read -r name breaks why; do
   [[ -n "$name" ]] || continue
   [[ -z "$ONLY" || "$ONLY" == "$name" ]] || continue
+  ran=$((ran + 1))
   out="$("${HERE}/run.sh" --quick --file "${WORK}/${name}.js" 2>&1)" && rc=0 || rc=$?
   [[ -z "$ONLY" ]] || printf '%s\n' "$out"
   if [[ "$rc" == "1" ]] && grep -Eq "^BROKEN: .*\b${breaks}\b" <<< "$out"; then
@@ -48,4 +50,5 @@ while IFS=$'\t' read -r name breaks why; do
   fi
 done < "${WORK}/list.tsv"
 
+[[ "$ran" -gt 0 ]] || { echo "mutants: no variant named '${ONLY}'. Names are in check/mutants.js" >&2; exit 2; }
 [[ "$fail" == "0" ]] && echo "mutants: every broken variant was caught" || { echo "mutants: the check missed a broken variant"; exit 1; }

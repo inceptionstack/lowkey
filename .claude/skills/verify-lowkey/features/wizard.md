@@ -27,9 +27,12 @@ Preconditions:
 
 - **Start.** Run `$LKV start wizard-1` then `$LKV wait wizard-1 'Ready\?' 60`. The welcome box `Lowkey Agent Installer` and the menu `Ready?` are on screen. Run `$LKV snap wizard-1 welcome`.
 - **Continue.** Run `$LKV pick wizard-1 Continue` then `$LKV wait wizard-1 'Install mode' 30`. The menu offers `Simple — quick setup, smart defaults` and `Advanced — full control over all settings`.
-- **Choose simple mode.** Run `$LKV pick wizard-1 Simple` then `$LKV wait wizard-1 'Which agent do you want to deploy' 180`. Above the menu, step `[1/6] Pre-flight checks` shows `✓ Identity:`, `Account:`, `Region:`, `Branch:` and a Bedrock line. Run `$LKV snap wizard-1 preflight-and-packs`.
+- **Choose simple mode.** Run `$LKV pick wizard-1 Simple` then `$LKV wait wizard-1 'Which agent do you want to deploy|Rename this AWS account' 180`.
+- **Account rename, if asked.** If the line printed is `Rename this AWS account?`, the cursor is on `Rename to <name>` and Enter would rename the account. Run `$LKV pick wizard-1 Skip` then `$LKV wait wizard-1 'Which agent do you want to deploy' 180`. An account already named `Lowkey...` is not asked and prints `✓ Account already named for Lowkey`.
+- **Pack menu.** Above the menu, step `[1/6] Pre-flight checks` shows `✓ Identity:`, `Account:`, `Region:`, `Branch:` and a Bedrock line. Run `$LKV snap wizard-1 preflight-and-packs`.
 - **Choose a pack.** Run `$LKV pick wizard-1 claude-code` then `$LKV wait wizard-1 'Permission profile' 60`. The screen shows `✓ Agent: claude-code`.
-- **Choose a profile.** Run `$LKV pick wizard-1 personal_assistant` then `$LKV wait wizard-1 'Ready to deploy\?' 180`. The review box shows `Agent  claude-code`, `Profile  personal_assistant`, an `Instance` row with a monthly price, and `Environment  claude-code-<n>-<hex>`. Run `$LKV snap wizard-1 review`.
+- **Choose a profile.** Run `$LKV pick wizard-1 personal_assistant` then `$LKV wait wizard-1 'Ready to deploy\?|quota increase' 180`. If the line printed asks about a VPC quota increase, the account's VPC quota is full or nearly full: answer no with `$LKV keys wizard-1 n` (it is a yes/no prompt; a yes files a quota request for the account), report it, and stop the recipe if the wizard then says the deploy will likely fail.
+- **Review.** The review box shows `Agent  claude-code`, `Profile  personal_assistant`, an `Instance` row with a monthly price, and `Environment  claude-code-<n>-<hex>`. Run `$LKV snap wizard-1 review`.
 - **Cancel.** Run `$LKV keys wizard-1 C-c` then `$LKV wait-exit wizard-1 15`. It prints `exited 130`, and `$LKV screen wizard-1 4` shows `✗ Cancelled`. Run `$LKV snap wizard-1 cancelled`.
 - **Proof of no side effects.** Run `ENV=$($LKV env wizard-1)`, then `aws cloudformation describe-stacks --stack-name "$ENV-stack"` (must fail with `does not exist`) and `aws ec2 describe-vpcs --filters "Name=tag:loki:watermark,Values=$ENV" --query 'length(Vpcs)' --output text` (must print `0`). Save both outputs in the evidence folder.
 - **Stop.** Run `$LKV stop wizard-1`. `~/.lowkey/verify/wizard-1/install.log` lists every AWS call the wizard made: all are `describe`, `get` or `list`, plus two Bedrock `converse` calls.
@@ -39,7 +42,9 @@ Preconditions:
 
 - Do not pick `Deploy` in this recipe. It starts a real, billed deployment at once: simple mode has no second question.
 - The pre-flight step takes 10 to 40 seconds and calls Bedrock once. In an account without model access it prints a warning and goes on. The review box then has a `Bedrock ⚠` row.
-- In advanced mode the first pre-flight question is `Deploy to account <id> in <region>?`, and later steps ask about instance size, VPC, security services and account rename. Answering yes to a rename or a quota request changes the account before the review screen.
+- In advanced mode the first pre-flight question is `Deploy to account <id> in <region>?`, and later steps ask about instance size, VPC and security services.
+- The account rename and VPC quota questions come up in simple mode too. A yes to either changes the account before the review screen. Never press a bare Enter on a menu you did not expect: read it with `$LKV screen` first.
+- Some packs ask more before the review. `kiro-cli` asks about an API key, `kirocrew` about its code harness and Telegram, `troika` about its primary agent. `claude-code` asks nothing more, which is why this recipe uses it.
 - An account with other Lowkey deployments prints `Found <n> existing Lowkey deployment(s)` before the review. That is a notice, not an error.
 - The environment name is picked fresh on every run, so `$LKV env` is the only reliable way to know it.
 - After Ctrl-C the installer's log ends with `installer exiting with code 130`. No saved copy is written to `~/.lowkey/logs/` for a cancel.

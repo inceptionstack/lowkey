@@ -35,7 +35,7 @@ Preconditions:
   - `aws cloudformation delete-stack --stack-name "$ENV-stack"` then `aws cloudformation wait stack-delete-complete --stack-name "$ENV-stack"`.
   - Empty and delete the template bucket `$ENV-cfn-templates-<account-id>` (it holds object versions: delete those too).
   - Delete the SSM document `Lowkey-Session-<pack>` only when your run printed `✓ Created Lowkey-Session-<pack> SSM document` and no other instance tagged `loki:pack=<pack>` exists.
-  - A KiroCrew deploy with dashboard sign-in also has `$ENV-edge-stack` in `us-east-1` and secrets under `/lowkey/$ENV/`.
+  - A KiroCrew deploy with dashboard sign-in also has, all in `us-east-1`: the stack `$ENV-edge-stack`, the versioned bucket `$ENV-edge-<account-id>` (empty it, versions included, then delete it), and secrets under `/lowkey/$ENV/`.
 - **Confirm removal.** `aws cloudformation describe-stacks --stack-name "$ENV-stack"` fails with `does not exist`.
 
 ## Gotchas
@@ -46,4 +46,6 @@ Preconditions:
 - Do not use `uninstall.sh` to remove a test deployment. Its default answer removes every Lowkey deployment in the account, and a shared test account has live ones.
 - A failed stack rolls back but stays in `ROLLBACK_COMPLETE`, and the bucket stays. Remove both the same way.
 - The completion screen of a KiroCrew deploy prints the dashboard admin password. It is then in `transcript.txt` and the snap.
-- The bootstrap wait reads SSM parameters `/loki/setup-status` and `/loki/setup-step`, which are account-wide. Two deploys in one account at the same time can read each other's status.
+- The bootstrap wait first deletes, then reads, the SSM parameters `/loki/setup-status`, `/loki/setup-step` and `/loki/setup-log`. They are shared by the whole account and region. Two deploys there at the same time can read each other's status, so do not start a test deploy while someone else's deploy is bootstrapping.
+- The deploy ends by writing the SSM document `Lowkey-Session-<pack>`. If it exists, the deploy updates it and makes the new version the default, for every live deployment of that pack in the region. With a branch that changes the pack's `shell-profile.sh`, that changes how other people's sessions start. Deploy a pack nobody else in the account runs, or say in your report that the document was updated.
+- `$LKV env` gives the name on the latest review screen. Check it against the `Environment` row of your `review` snap before you delete anything.

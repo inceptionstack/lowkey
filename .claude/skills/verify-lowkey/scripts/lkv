@@ -104,30 +104,36 @@ cmd_start() {
       | awk '$1 ~ /^lkv-/ && $2 == 0 && /install\.sh/ && !/uninstall\.sh/ {print $1}' | head -1)"
     [[ -z "$other" ]] || die "installer run ${other} is still live. Installers share /tmp/lowkey-install.log, so run one at a time"
   fi
+  # The installer about to start truncates /tmp/lowkey-install.log. Save it
+  # first for every earlier run that has ended and not been stopped yet.
+  finalize_ended_runs
   mkdir -p "${dir}/screens"; chmod 700 "$dir"
   # Run a snapshot, not the working file: bash reads a script as it runs, so an
   # edit to install.sh during a run would change the run.
   cp "${REPO_ROOT}/${script}" "${dir}/${script}"
-  local args=("$@")
-  [[ "$script" == "install.sh" ]] && args=(--debug-in-repo "${args[@]}")
+  # ${a[@]+"${a[@]}"}: an empty array is an error under `set -u` in bash 3.2 (macOS).
+  local args=()
+  [[ "$script" == "install.sh" ]] && args=(--debug-in-repo)
+  [[ $# -gt 0 ]] && args+=("$@")
   {
     echo "run:     ${run}"
-    echo "script:  ${script} ${args[*]}"
+    echo "script:  ${script} ${args[*]+${args[*]}}"
     echo "started: $(date -u +%FT%TZ)"
     echo "branch:  $(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
     echo "commit:  $(git -C "$REPO_ROOT" rev-parse HEAD)"
     echo "dirty:   $(git -C "$REPO_ROOT" status --porcelain --untracked-files=no | tr '\n' ';')"
   } > "${dir}/meta.txt"
   local quoted="" a
-  for a in "${args[@]}"; do quoted+=" $(printf '%q' "$a")"; done
-  # exec: the script is the pane's own process and leads its process group, as
-  # with `bash install.sh` in a terminal. LOWKEY_TELEMETRY=0: verification runs
-  # must not count in the install statistics.
-  tmux new-session -d -s "$(session "$run")" -x "$COLS" -y "$ROWS" -c "$REPO_ROOT" \
-    "sleep 1; exec env LOWKEY_TELEMETRY=0 bash $(printf '%q' "${dir}/${script}")${quoted}"
+  for a in ${args[@]+"${args[@]}"}; do quoted+=" $(printf '%q' "$a")"; done
+  # A launcher file, so the command line is read by bash whatever the user's
+  # login shell is. exec: the script is the pane's own process and leads its
+  # process group, as with `bash install.sh` in a terminal. LOWKEY_TELEMETRY=0:
+  # verification runs must not count in the install statistics.
+  printf '#!/usr/bin/env bash\nsleep 1\nexec env LOWKEY_TELEMETRY=0 bash %q%s\n' "${dir}/${script}" "$quoted" > "${dir}/launch.sh"
+  tmux new-session -d -s "$(session "$run")" -x "$COLS" -y "$ROWS" -c "$REPO_ROOT" bash "${dir}/launch.sh"
   tmux set-option -t "=$(session "$run"):" remain-on-exit on >/dev/null
   tmux pipe-pane -t "=$(session "$run"):" "cat >> $(printf '%q' "${dir}/transcript.raw")"
-  echo "started $(session "$run"): ${script} ${args[*]}"
+  echo "started $(session "$run"): ${script} ${args[*]+${args[*]}}"
   echo "evidence: ${dir}"
 }
 
@@ -198,18 +204,23 @@ cmd_pick() {
   [[ -n "$want" ]] || die "missing <text>"
   local menu cur target n i key
   menu="$(menu_lines "$run")" || die "no gum menu on screen (no 'navigate • enter submit' line). See: lkv screen $run"
-  cur="$(printf '%s\n' "$menu" | grep -n '^> ' | head -1 | cut -d: -f1)"
-  target="$(printf '%s\n' "$menu" | cut -c3- | grep -n -F -- "$want" | awk -F: -v w="$want" 'index($0, ":" w) == length($1) + 1 {print $1}' | head -1)"
+  cur="$(printf '%s\n' "$menu" | awk '/^> / {print NR; exit}')"
+  # Line numbers of the options that start with the wanted text.
+  target="$(printf '%s\n' "$menu" | cut -c3- | awk -v w="$want" 'index($0, w) == 1 {print NR}')"
   [[ -n "$cur" ]] || die "menu has no cursor line"
   [[ -n "$target" ]] || { printf '%s\n' "$menu" >&2; die "no option starts with '${want}'"; }
+  if [[ "$(printf '%s\n' "$target" | wc -l)" -gt 1 ]]; then
+    printf '%s\n' "$menu" >&2; die "more than one option starts with '${want}'. Give more of the text"
+  fi
   n=$(( target - cur )); key=Down
   (( n < 0 )) && { n=$(( -n )); key=Up; }
   for (( i = 0; i < n; i++ )); do tmux send-keys -t "=$(session "$run"):" "$key"; sleep 0.15; done
   sleep 0.4
   menu="$(menu_lines "$run")" || die "menu vanished while moving the cursor"
-  printf '%s\n' "$menu" | grep '^> ' | cut -c3- | grep -q -F -- "$want" \
+  local landed; landed="$(printf '%s\n' "$menu" | awk '/^> / {print substr($0, 3); exit}')"
+  [[ "${landed:0:${#want}}" == "$want" ]] \
     || { printf '%s\n' "$menu" >&2; die "cursor did not land on '${want}'"; }
-  echo "picked: $(printf '%s\n' "$menu" | grep '^> ' | cut -c3-)"
+  echo "picked: ${landed}"
   tmux send-keys -t "=$(session "$run"):" Enter
 }
 
@@ -226,18 +237,37 @@ cmd_type() {
   tmux send-keys -t "=$(session "$run"):" Enter
 }
 
+# /tmp/lowkey-install.log belongs to the latest installer on this machine.
+# It is this run's only when all of these hold:
+#   - its "args:" line is exactly this run's flags,
+#   - it was begun at or after this run's start (its first timestamp),
+#   - this run's log has not been closed yet (see below).
+# A run's log is closed (install.log.final) the first time it is saved after
+# the script has ended. After that a later installer's log can never replace it.
 save_logs() {
   local dir; dir="$(run_dir "$1")"
+  [[ -d "$dir" ]] || return 0
   [[ -f "${dir}/transcript.raw" ]] && strip_ansi < "${dir}/transcript.raw" > "${dir}/transcript.txt"
-  # /tmp/lowkey-install.log belongs to the latest installer on this machine.
-  # Keep it only when it is this run's: its "args:" line carries our flags.
-  if [[ -f "${dir}/install.sh" && -r /tmp/lowkey-install.log ]]; then
-    local want; want="$(sed -n 's/^script:  install.sh //p' "${dir}/meta.txt")"
-    if grep -q -F -- "args: ${want}" /tmp/lowkey-install.log; then
+  if [[ -f "${dir}/install.sh" && ! -f "${dir}/install.log.final" && -r /tmp/lowkey-install.log ]]; then
+    local want started begun
+    want="$(sed -n 's/^script:  install.sh //p' "${dir}/meta.txt")"
+    started="$(sed -n 's/^started: //p' "${dir}/meta.txt")"
+    begun="$(head -1 /tmp/lowkey-install.log | cut -d' ' -f1)"
+    if awk -v w="args: ${want}" 'length($0) >= length(w) && substr($0, length($0) - length(w) + 1) == w && substr($0, length($0) - length(w), 1) == " " {found = 1} END {exit !found}' /tmp/lowkey-install.log \
+       && [[ ! "$begun" < "$started" ]]; then
       cp /tmp/lowkey-install.log "${dir}/install.log"
+      if has_session "$1" && pane_dead "$1"; then touch "${dir}/install.log.final"; fi
     fi
   fi
   return 0
+}
+
+finalize_ended_runs() {
+  local name
+  while read -r name; do
+    [[ -n "$name" ]] || continue
+    if pane_dead "${name#lkv-}"; then save_logs "${name#lkv-}"; fi
+  done < <( { tmux list-sessions -F '#{session_name}' 2>/dev/null || true; } | grep '^lkv-' || true)
 }
 
 cmd_snap() {
@@ -255,14 +285,18 @@ cmd_env() {
   local run="${1:-}"; need_run "$run"
   local dir env; dir="$(run_dir "$run")"
   [[ -f "${dir}/transcript.raw" ]] || die "no transcript for run ${run}"
-  env="$(strip_ansi < "${dir}/transcript.raw" | sed -nE 's/.*Environment:?[[:space:]]+([a-z0-9][a-z0-9-]*-[0-9]+-[0-9a-f]+).*/\1/p' | head -1)"
+  env="$(strip_ansi < "${dir}/transcript.raw" | sed -nE 's/.*Environment:?[[:space:]]+([a-z0-9][a-z0-9-]*-[0-9]+-[0-9a-f]+).*/\1/p' | tail -1)"
+  # The last name wins: "Change settings (advanced mode)" on the review screen
+  # makes the installer pick a new environment name.
   [[ -n "$env" ]] || die "run ${run} has not shown its review screen yet, so it has no environment name"
   echo "$env"
 }
 
 cmd_stop() {
   local run="${1:-}"; need_run "$run"
+  has_session "$run" || [[ -d "$(run_dir "$run")" ]] || die "no run named ${run}: no tmux session and no evidence folder"
   if has_session "$run"; then
+    save_logs "$run"
     { echo "ended:   $(date -u +%FT%TZ)"; echo "status:  $(cmd_status "$run")"; } >> "$(run_dir "$run")/meta.txt"
     tmux kill-session -t "=$(session "$run")"
     echo "killed $(session "$run")"
@@ -270,6 +304,8 @@ cmd_stop() {
     echo "no session $(session "$run") (already gone)"
   fi
   save_logs "$run"
+  # Stopped: from here on this run's log is closed.
+  [[ ! -f "$(run_dir "$run")/install.log" ]] || touch "$(run_dir "$run")/install.log.final"
   echo "evidence kept: $(run_dir "$run")"
 }
 

@@ -11,6 +11,20 @@ module.exports = [
     to: 'if (!isPageLoad(request)) return request;',
   },
   {
+    name: 'preflight-requests-pass',
+    breaks: 'GATE',
+    why: 'an OPTIONS request is forwarded without a sign-in',
+    from: '  if (request.uri === CALLBACK_PATH) return finishSignIn(auth, request, host);',
+    to: "  if (request.method === 'OPTIONS') return request;\n  if (request.uri === CALLBACK_PATH) return finishSignIn(auth, request, host);",
+  },
+  {
+    name: 'prefetch-header-passes',
+    breaks: 'GATE',
+    why: 'a request with one extra header is forwarded without a sign-in',
+    from: '  if (request.uri === CALLBACK_PATH) return finishSignIn(auth, request, host);',
+    to: "  if (request.headers['sec-purpose']) return request;\n  if (request.uri === CALLBACK_PATH) return finishSignIn(auth, request, host);",
+  },
+  {
     name: 'code-not-stripped',
     breaks: 'CODE',
     why: 'the library sees ?code= on every path and trades it without a nonce check',
@@ -58,6 +72,20 @@ module.exports = [
     why: 'an error inside the function forwards the request',
     from: "    // Fail closed — do NOT forward an unauthenticated request\n    return {",
     to: "    if (event && event.Records) return event.Records[0].cf.request;\n    return {",
+  },
+  {
+    name: 'callback-path-any-case',
+    breaks: 'CODE',
+    why: 'the callback also answers on /AUTH/CALLBACK, a path Cognito was never told about',
+    from: 'if (request.uri === CALLBACK_PATH) return finishSignIn(auth, request, host);',
+    to: 'if (request.uri.toLowerCase() === CALLBACK_PATH) return finishSignIn(auth, request, host);',
+  },
+  {
+    name: 'stale-cookie-background-starts-sign-in',
+    breaks: 'QUIET',
+    why: 'a background request with an expired cookie gets a sign-in redirect that replaces the nonce cookies',
+    from: "if (!isPageLoad(request)) return plain('401', 'Unauthorized', 'Sign-in required.');",
+    to: "if (!isPageLoad(request) && !request.headers.cookie) return plain('401', 'Unauthorized', 'Sign-in required.');",
   },
   {
     name: 'background-requests-start-sign-in',

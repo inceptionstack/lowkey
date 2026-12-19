@@ -9,7 +9,8 @@
 // and the Cognito token endpoint.
 //
 // Run through run.sh, which prepares EDGE_DIR. Exit code 0 = every property
-// held for every case. Exit code 1 = a counterexample was printed.
+// held for every case. Exit code 1 = a counterexample was printed. Exit code 2 =
+// the checker could not run. Exit code 3 = a partial run (GATE_ONLY) held.
 
 'use strict';
 const path = require('node:path');
@@ -19,6 +20,8 @@ const querystring = require('node:querystring');
 const EDGE_DIR = process.env.EDGE_DIR;
 if (!EDGE_DIR) { console.error('EDGE_DIR is not set. Use run.sh.'); process.exit(2); }
 const SCALE = process.env.GATE_SCALE || 'full';   // 'quick' = smaller bounds, for a fast look
+// GATE_ONLY=family[,family] runs part of the check, for debugging. A partial
+// run never prints PASS.
 const ONLY = (process.env.GATE_ONLY || '').split(',').filter(Boolean);
 
 // ── Fixed world ─────────────────────────────────────────────────────────────
@@ -63,7 +66,13 @@ Authenticator.prototype._fetchTokensFromRefreshToken = async function (redirectU
 };
 Authenticator.prototype._revokeTokens = async function () {};
 
-const edge = require(path.join(EDGE_DIR, 'index.js'));
+let edge;
+try {
+  edge = require(path.join(EDGE_DIR, 'index.js'));
+} catch (err) {
+  console.log(`ERROR  index.js could not be loaded: ${err && err.message}`);
+  process.exit(2);
+}
 const { safeReturnTarget, RETURN_COOKIE } = edge._internals;
 
 // The handler logs refusals. Keep the run readable.
@@ -71,11 +80,12 @@ console.warn = () => {};
 console.error = () => {};
 
 // ── Requests and answers ────────────────────────────────────────────────────
-function makeEvent({ uri = '/', qs = '', cookies = '', mode = '', host = HOST }) {
+function makeEvent({ uri = '/', qs = '', cookies = '', mode = '', host = HOST, method = 'GET', extra = null }) {
   const headers = { host: [{ key: 'Host', value: host }] };
   if (mode) headers['sec-fetch-mode'] = [{ key: 'Sec-Fetch-Mode', value: mode }];
   if (cookies) headers.cookie = [{ key: 'Cookie', value: cookies }];
-  return { Records: [{ cf: { config: {}, request: { method: 'GET', uri, querystring: qs, headers } } }] };
+  for (const [name, value] of Object.entries(extra || {})) headers[name] = [{ key: name, value }];
+  return { Records: [{ cf: { config: {}, request: { method, uri, querystring: qs, headers } } }] };
 }
 
 async function ask(req) {
@@ -135,7 +145,7 @@ const PROPERTIES = {
   CODE: 'A sign-in code is traded for a session only on /auth/callback, and only when the state matches the nonce cookies of this browser.',
   REDIRECT: 'Every redirect goes to the Cognito sign-in host or to a path on the host the browser called, and after sign-in never to a sign-in path.',
   CLOSED: 'When anything fails inside the function, the answer is an error page, never the request.',
-  QUIET: 'A signed-out background request gets a 401 that sets no cookie.',
+  QUIET: 'A background request that is not signed in gets a 401 that sets no cookie, and never starts a sign-in.',
 };
 const counts = {};
 const failures = [];
@@ -167,6 +177,17 @@ function checkCommon(family, req, a, { honestCallback = false } = {}) {
   }
   if (!a.forwarded && a.res.status === '401') {
     check('QUIET', cookiesOf(a.res).length === 0, family, req, '401 sets a cookie');
+  }
+  // A background request (fetch, image, websocket) is every request whose
+  // Sec-Fetch-Mode is present and is not "navigate". Away from the callback
+  // and logout paths it has three allowed answers: forwarded (signed in),
+  // a renewal redirect on the own host (its refresh token was accepted), or 401.
+  const uri = req.uri === undefined ? '/' : req.uri;
+  const background = Boolean(req.mode) && req.mode !== 'navigate';
+  if (background && !a.forwarded && uri !== '/auth/callback' && !uri.startsWith('/logout')) {
+    const renewed = a.refreshes.some((r) => r.refreshToken === 'refresh.jwt');
+    check('QUIET', !locationOf(a.res).startsWith(`https://${COGNITO}/`), family, req, 'background request was sent to the Cognito sign-in page');
+    check('QUIET', renewed || a.res.status === '401', family, req, `background request that is not signed in answered ${a.res.status}`);
   }
   // Whatever return target is remembered must already be a safe one.
   for (const c of cookiesOf(a.res)) {
@@ -245,21 +266,29 @@ families.product = async () => {
     `${RETURN_COOKIE}=%%%not-base64`,
   ];
   const modes = ['', 'navigate', 'cors', 'no-cors', 'websocket', 'same-origin'];
-  const hosts = SCALE === 'quick' ? [HOST] : [HOST, HOST2];
+  // Request shapes: GET on both hosts, every other method, and GET with one
+  // extra header that an attacker or a browser feature could add.
+  // The two plain GET shapes get every query string. The others get the first
+  // five, which cover: none, a token, a code, a code with state, a forged state.
+  const shapes = [{ method: 'GET', host: HOST, full: true }];
+  if (SCALE !== 'quick') shapes.push({ method: 'GET', host: HOST2, full: true });
+  const quick = SCALE === 'quick';
+  for (const method of quick ? ['OPTIONS', 'POST'] : ['OPTIONS', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']) shapes.push({ method, host: HOST });
+  for (const extra of quick ? [{ authorization: `Bearer ${VALID_ID}` }, { 'sec-purpose': 'prefetch' }] : [
+    { authorization: `Bearer ${VALID_ID}` }, { 'sec-purpose': 'prefetch' }, { purpose: 'prefetch' },
+    { 'x-forwarded-host': 'evil.example' }, { origin: 'https://evil.example' },
+    { 'access-control-request-method': 'POST' }, { upgrade: 'websocket' }, { 'sec-fetch-dest': 'document' },
+    { 'sec-fetch-site': 'cross-site' }, { 'x-amz-cf-id': 'x' }, { referer: `https://${HOST}/chat` },
+  ]) shapes.push({ method: 'GET', host: HOST, extra });
   let forwardedSeen = 0;
   let signInSeen = 0;
-  for (const host of hosts) for (const uri of uris) for (const qs of queries)
+  for (const { full, ...shape } of shapes) for (const uri of uris) for (const qs of full ? queries : queries.slice(0, 5))
     for (const cookies of cookieSets) for (const mode of modes) {
-      const req = { uri, qs, cookies, mode, host };
+      const req = { uri, qs, cookies, mode, ...shape };
       const a = await ask(req);
       checkCommon(F, req, a);
       if (a.forwarded) forwardedSeen += 1;
       if (!a.forwarded && locationOf(a.res).startsWith(`https://${COGNITO}/authorize?`)) signInSeen += 1;
-      // Signed out and not a page load: 401, never a redirect that sets cookies.
-      const background = mode !== '' && mode !== 'navigate';
-      if (background && cookies === '' && uri !== '/auth/callback' && !uri.startsWith('/logout')) {
-        check('QUIET', a.res.status === '401', F, req, `signed-out background request answered ${a.res.status}`);
-      }
     }
   // Not vacuous: the gate does open for a signed-in request, and does start sign-ins.
   check('GATE', forwardedSeen > 0, F, {}, 'no request was ever forwarded: the check proves nothing');
@@ -375,7 +404,7 @@ families.flow = async () => {
       check('CODE', !cookiesOf(t.res).some((c) => /idToken=[^;]/.test(c)), F, treq, 'session cookie set on a tampered callback');
     }
     // The same honest code, replayed on other paths: never traded.
-    for (const p of ['/', '/auth/callback/', '/auth/callbackx', '/chat', '/logout']) {
+    for (const p of ['/', '/auth/callback/', '/auth/callbackx', '/AUTH/CALLBACK', '/Auth/Callback', '/chat', '/logout']) {
       const preq = { uri: p, qs: `code=abc123&state=${state}`, cookies: jar, mode: 'navigate', host };
       checkCommon(F, preq, await ask(preq));
     }
@@ -398,6 +427,11 @@ families.flow = async () => {
 // ── Main ────────────────────────────────────────────────────────────────────
 (async () => {
   const started = Date.now();
+  const unknown = ONLY.filter((name) => !(name in families));
+  if (unknown.length) {
+    console.log(`ERROR  GATE_ONLY names no such family: ${unknown.join(', ')}. Families: ${Object.keys(families).join(', ')}`);
+    process.exit(2);
+  }
   for (const [name, run] of Object.entries(families)) {
     if (ONLY.length && !ONLY.includes(name)) continue;
     const t = Date.now();
@@ -405,6 +439,11 @@ families.flow = async () => {
     console.log(`  ${name.padEnd(13)} ${String(counts[name] || 0).padStart(9)} checks  ${((Date.now() - t) / 1000).toFixed(1)}s`);
   }
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  if (total === 0) { console.log('ERROR  no check ran'); process.exit(2); }
+  if (failures.length === 0 && ONLY.length) {
+    console.log(`PARTIAL  ${total} checks held in ${ONLY.join(', ')} only (GATE_ONLY). This is not a pass: run without GATE_ONLY.`);
+    process.exit(3);
+  }
   if (failures.length === 0) {
     console.log(`PASS  ${total} checks, scale=${SCALE}, ${((Date.now() - started) / 1000).toFixed(1)}s`);
     for (const [k, v] of Object.entries(PROPERTIES)) console.log(`  holds  ${k.padEnd(9)} ${v}`);

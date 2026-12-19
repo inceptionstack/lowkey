@@ -47,7 +47,7 @@ Teardown of the session: `$LKV stop <run>`.
 
 ## Drive
 
-Use option text, not positions. `lkv pick` finds the menu option that starts with the text you give, moves the cursor there, checks it landed, and presses Enter.
+Use option text, not positions. `lkv pick` finds the menu option that starts with the text you give, moves the cursor there, checks it landed, and presses Enter. It refuses text that no option, or more than one option, starts with (`ki` fits both `kirocrew` and `kiro-cli`).
 
 ```bash
 $LKV pick <run> Continue                       # welcome menu "Ready?"
@@ -67,7 +67,7 @@ Other commands:
 - `$LKV type <run> '<text>'` types text and Enter, for the text prompts of advanced mode.
 - `$LKV wait-exit <run> [secs]` waits for the script to end and prints `exited <code>`.
 - `$LKV status <run>` prints `running` or `exited <code>`.
-- `$LKV env <run>` prints the environment name the run chose, once the review screen has shown. The stack is `<env>-stack`.
+- `$LKV env <run>` prints the environment name the run chose, once the review screen has shown. The stack is `<env>-stack`. It is the name on the latest review screen: `Change settings (advanced mode)` makes the installer pick a new one.
 
 Stable handles are the header of each menu (`Ready?`, `Install mode`, `Which agent do you want to deploy?`, `Permission profile`, `Ready to deploy?`), the numbered step boxes (`[1/6] Pre-flight checks` ... `[6/6] Done!`; 7 steps in advanced mode), and the review box rows (`Agent`, `Profile`, `Instance`, `Environment`).
 
@@ -83,7 +83,8 @@ Everything is in `~/.lowkey/verify/<run>/` (override with `LKV_HOME`):
 | `install.sh` | the exact script that ran |
 | `transcript.txt` | the whole terminal session, colours removed (`transcript.raw` has them) |
 | `screens/NN-<name>.txt` | screens you saved with `$LKV snap <run> <name>` |
-| `install.log` | the installer's own log: every AWS call with its exit code |
+| `launch.sh` | the exact command line the terminal ran |
+| `install.log` | the installer's own log: every AWS call with its exit code. Copied from `/tmp/lowkey-install.log` only when its `args:` line and start time are this run's, and closed (`install.log.final`) once the run has ended, so a later installer's log cannot replace it. A run whose flags hold a secret gets no copy: the installer masks the flags in its log |
 
 Proof standards:
 
@@ -91,7 +92,7 @@ Proof standards:
 - Snap the action and the result: the menu before the pick, the screen after.
 - Check side effects in AWS yourself, with `aws` commands, and save the output next to the screens. The installer's green ticks are its own claim.
 - `--test` / `--dry-run` proves only that the script parses and prints a banner. It stops before the welcome screen, makes no AWS call, and is not a dry run of a deploy. With `LOWKEY_TELEMETRY=0` unset it also sends a telemetry beacon.
-- The wizard up to the review screen makes read-only AWS calls only (see `install.log`). Nothing is created before `Deploy` is chosen, except in advanced mode when you agree to an account rename or a quota request.
+- The wizard up to the review screen normally makes read-only AWS calls only (see `install.log`), and nothing is deployed before `Deploy` is chosen. Two questions on the way, in simple and in advanced mode, change the account when answered yes: `Rename this AWS account?` (shown when the account name does not start with `Lowkey`; pick `Skip`) and `Request a VPC quota increase (+5) now?` (shown when the VPC quota is full or nearly full; answer no). `features/wizard.md` says how to answer them.
 - Screens and logs show the AWS account id, and a KiroCrew deploy prints the dashboard admin password. Do not paste evidence into a pull request without removing them.
 
 ## Cleanup
@@ -117,4 +118,4 @@ $LKV runs            # what is still open
 
 ## Keeping this current
 
-`/pstack:maintain-verification-skill` brings the feature map back in line when the wizard changes.
+When the wizard changes, update the feature files in the same pull request. If the pstack plugin is installed, `/pstack:maintain-verification-skill` does that walk for you.
