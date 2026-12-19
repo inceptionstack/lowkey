@@ -1,0 +1,299 @@
+#!/usr/bin/env bash
+# lkv — drive the Lowkey installer or uninstaller in a tmux terminal and keep proof.
+# One run = one tmux session named lkv-<run> + one evidence folder.
+# Usage: lkv help
+set -euo pipefail
+
+REPO_ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+LKV_HOME="${LKV_HOME:-$HOME/.lowkey/verify}"
+COLS=250
+ROWS=50
+
+die() { echo "lkv: $*" >&2; exit 1; }
+session() { echo "lkv-$1"; }
+run_dir() { echo "${LKV_HOME}/$1"; }
+need_run() { [[ -n "${1:-}" ]] || die "missing <run> name"; [[ "$1" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "run name must be lowercase letters, digits and dashes"; }
+has_session() { tmux has-session -t "=$(session "$1")" 2>/dev/null; }
+need_session() { has_session "$1" || die "no tmux session $(session "$1"). Start it with: lkv start $1"; }
+pane_dead() { [[ "$(tmux display-message -p -t "=$(session "$1"):" '#{pane_dead}')" == "1" ]]; }
+strip_ansi() { sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g; s/\x1b[()][A-Z0-9]//g; s/\r//g'; }
+screen_text() { tmux capture-pane -p -J -t "=$(session "$1"):"; }
+
+cmd_help() {
+  cat <<'USAGE'
+lkv — drive the Lowkey installer in a tmux terminal and keep proof
+
+  lkv doctor                      Read-only: is this checkout and AWS login worth driving?
+  lkv start <run> [--uninstall] [-- <script args>]
+                                  Start install.sh (or uninstall.sh) in session lkv-<run>.
+                                  install.sh always gets --debug-in-repo.
+  lkv wait <run> <regex> [secs]   Wait until the screen matches the regex (default 120 s).
+                                  Fails at once if the script exits first.
+  lkv wait-exit <run> [secs]      Wait until the script exits, then print its exit code (default 120 s).
+  lkv screen <run> [lines]        Print the current screen (default: all non-empty lines).
+  lkv pick <run> <text>           In a gum menu: move to the option that starts with <text>, press Enter.
+  lkv keys <run> <key>...         Send tmux key names: Enter, Down, Up, C-c, Escape ...
+  lkv type <run> <text>           Type literal text, then Enter (for text prompts).
+  lkv snap <run> <name>           Save the screen to <evidence>/screens/NN-<name>.txt.
+  lkv status <run>                running, or exited with the script's exit code.
+  lkv env <run>                   The environment name this run chose (stack is <env>-stack).
+  lkv stop <run>                  Save the install log, then kill only session lkv-<run>.
+  lkv runs                        List lkv sessions and evidence folders.
+
+Evidence: ${LKV_HOME:-~/.lowkey/verify}/<run>/   (meta.txt, script snapshot, transcript.raw,
+          transcript.txt, screens/, install.log). `lkv stop` never deletes it.
+USAGE
+}
+
+cmd_doctor() {
+  local bad=0 tool branch head remote_head dirty live
+  echo "repo:      ${REPO_ROOT}"
+  [[ -f "${REPO_ROOT}/install.sh" && -f "${REPO_ROOT}/packs/registry.yaml" ]] \
+    && echo "ok   lowkey checkout (install.sh, packs/registry.yaml)" \
+    || { echo "BAD  not a lowkey checkout"; bad=1; }
+  for tool in tmux aws jq git curl; do
+    command -v "$tool" >/dev/null && echo "ok   ${tool}: $(command -v "$tool")" || { echo "BAD  ${tool} missing"; bad=1; }
+  done
+  if command -v gum >/dev/null || [[ -x /tmp/gum-bin/gum ]]; then
+    echo "ok   gum present"
+  else
+    echo "note gum absent: install.sh downloads it to /tmp/gum-bin on first run (needs github.com)"
+  fi
+  bash -n "${REPO_ROOT}/install.sh" && bash -n "${REPO_ROOT}/uninstall.sh" \
+    && echo "ok   install.sh and uninstall.sh parse" || { echo "BAD  bash -n failed"; bad=1; }
+
+  branch="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
+  head="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+  dirty="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no | wc -l)"
+  echo "build:     branch ${branch} @ ${head:0:7}, ${dirty} tracked file(s) modified"
+  remote_head="$(git -C "$REPO_ROOT" ls-remote --heads origin "$branch" 2>/dev/null | cut -f1)"
+  if [[ -z "$remote_head" ]]; then
+    echo "WARN branch ${branch} is not on origin: a deployed instance cannot fetch it (wizard-only drives are fine)"
+  elif [[ "$remote_head" != "$head" ]]; then
+    echo "WARN origin/${branch} is at ${remote_head:0:7}, not ${head:0:7}: a deployed instance bootstraps from origin"
+  else
+    echo "ok   origin/${branch} matches HEAD"
+  fi
+  [[ "$dirty" == "0" ]] || echo "WARN uncommitted changes: install.sh runs from the working tree, but the CloudFormation template and packs deploy from the committed HEAD"
+
+  if aws sts get-caller-identity --query '[Account,Arn]' --output text >/dev/null 2>&1; then
+    echo "ok   AWS login: $(aws sts get-caller-identity --query Arn --output text), region $(aws configure get region 2>/dev/null || echo 'unset (us-east-1)')"
+  else
+    echo "BAD  no valid AWS login (aws sts get-caller-identity failed)"; bad=1
+  fi
+
+  live="$( { tmux list-sessions -F '#{session_name} #{pane_dead}' 2>/dev/null || true; } | awk '$1 ~ /^lkv-/ && $2 == 0 {print $1}' | tr '\n' ' ')"
+  echo "sessions:  ${live:-none running}"
+  if pgrep -f '^bash ([^ ]*/)?install\.sh( |$)' >/dev/null 2>&1; then
+    echo "WARN an install.sh is running on this machine. All installers share /tmp/lowkey-install.log, so wait for it."
+  fi
+  echo "evidence:  ${LKV_HOME}"
+  [[ "$bad" == "0" ]] && echo "doctor: OK" || { echo "doctor: NOT OK"; exit 1; }
+}
+
+cmd_start() {
+  local run="${1:-}" script="install.sh"; need_run "$run"; shift
+  [[ "${1:-}" == "--uninstall" ]] && { script="uninstall.sh"; shift; }
+  [[ "${1:-}" == "--" ]] && shift
+  has_session "$run" && die "session $(session "$run") already exists. Use another run name, or: lkv stop $run"
+  local dir; dir="$(run_dir "$run")"
+  [[ -e "$dir" ]] && die "evidence folder ${dir} already exists. Use a new run name: evidence is never overwritten"
+  if [[ "$script" == "install.sh" ]]; then
+    local other
+    other="$( { tmux list-sessions -F '#{session_name} #{pane_dead} #{pane_start_command}' 2>/dev/null || true; } \
+      | awk '$1 ~ /^lkv-/ && $2 == 0 && /install\.sh/ && !/uninstall\.sh/ {print $1}' | head -1)"
+    [[ -z "$other" ]] || die "installer run ${other} is still live. Installers share /tmp/lowkey-install.log, so run one at a time"
+  fi
+  mkdir -p "${dir}/screens"; chmod 700 "$dir"
+  # Run a snapshot, not the working file: bash reads a script as it runs, so an
+  # edit to install.sh during a run would change the run.
+  cp "${REPO_ROOT}/${script}" "${dir}/${script}"
+  local args=("$@")
+  [[ "$script" == "install.sh" ]] && args=(--debug-in-repo "${args[@]}")
+  {
+    echo "run:     ${run}"
+    echo "script:  ${script} ${args[*]}"
+    echo "started: $(date -u +%FT%TZ)"
+    echo "branch:  $(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
+    echo "commit:  $(git -C "$REPO_ROOT" rev-parse HEAD)"
+    echo "dirty:   $(git -C "$REPO_ROOT" status --porcelain --untracked-files=no | tr '\n' ';')"
+  } > "${dir}/meta.txt"
+  local quoted="" a
+  for a in "${args[@]}"; do quoted+=" $(printf '%q' "$a")"; done
+  # exec: the script is the pane's own process and leads its process group, as
+  # with `bash install.sh` in a terminal. LOWKEY_TELEMETRY=0: verification runs
+  # must not count in the install statistics.
+  tmux new-session -d -s "$(session "$run")" -x "$COLS" -y "$ROWS" -c "$REPO_ROOT" \
+    "sleep 1; exec env LOWKEY_TELEMETRY=0 bash $(printf '%q' "${dir}/${script}")${quoted}"
+  tmux set-option -t "=$(session "$run"):" remain-on-exit on >/dev/null
+  tmux pipe-pane -t "=$(session "$run"):" "cat >> $(printf '%q' "${dir}/transcript.raw")"
+  echo "started $(session "$run"): ${script} ${args[*]}"
+  echo "evidence: ${dir}"
+}
+
+cmd_screen() {
+  local run="${1:-}"; need_run "$run"; need_session "$run"
+  if [[ -n "${2:-}" ]]; then screen_text "$run" | grep -v '^[[:space:]]*$' | tail -n "$2"
+  else screen_text "$run" | grep -v '^[[:space:]]*$'; fi
+}
+
+cmd_status() {
+  local run="${1:-}"; need_run "$run"; need_session "$run"
+  if pane_dead "$run"; then
+    echo "exited $(tmux display-message -p -t "=$(session "$run"):" '#{pane_dead_status}')"
+  else
+    echo "running"
+  fi
+}
+
+cmd_wait() {
+  local run="${1:-}" re="${2:-}" timeout="${3:-120}" start=$SECONDS; need_run "$run"; need_session "$run"
+  [[ -n "$re" ]] || die "missing <regex>"
+  while true; do
+    if screen_text "$run" | grep -Eq -- "$re"; then
+      screen_text "$run" | grep -E -- "$re" | tail -1
+      return 0
+    fi
+    if pane_dead "$run"; then
+      echo "lkv: script $(cmd_status "$run") before the screen matched: ${re}" >&2
+      screen_text "$run" | grep -v '^[[:space:]]*$' | tail -15 >&2
+      return 1
+    fi
+    if (( SECONDS - start >= timeout )); then
+      echo "lkv: no match for '${re}' after ${timeout}s. Screen now:" >&2
+      screen_text "$run" | grep -v '^[[:space:]]*$' | tail -15 >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+cmd_wait_exit() {
+  local run="${1:-}" timeout="${2:-120}" start=$SECONDS; need_run "$run"; need_session "$run"
+  until pane_dead "$run"; do
+    (( SECONDS - start < timeout )) || { echo "lkv: script still running after ${timeout}s" >&2; return 1; }
+    sleep 1
+  done
+  cmd_status "$run"
+}
+
+# The gum menu is the block of option lines right above gum's help line.
+# The cursor line starts with "> ", the others with two spaces.
+menu_lines() {
+  screen_text "$1" | awk '
+    { lines[NR] = $0 }
+    /navigate .* enter submit/ { help = NR }
+    END {
+      if (!help) exit 1
+      last = help - 1
+      while (last > 0 && lines[last] ~ /^[[:space:]]*$/) last--
+      first = last
+      while (first > 1 && (lines[first-1] ~ /^> / || lines[first-1] ~ /^  [^ ]/)) first--
+      for (i = first; i <= last; i++) print lines[i]
+    }'
+}
+
+cmd_pick() {
+  local run="${1:-}" want="${2:-}"; need_run "$run"; need_session "$run"
+  [[ -n "$want" ]] || die "missing <text>"
+  local menu cur target n i key
+  menu="$(menu_lines "$run")" || die "no gum menu on screen (no 'navigate • enter submit' line). See: lkv screen $run"
+  cur="$(printf '%s\n' "$menu" | grep -n '^> ' | head -1 | cut -d: -f1)"
+  target="$(printf '%s\n' "$menu" | cut -c3- | grep -n -F -- "$want" | awk -F: -v w="$want" 'index($0, ":" w) == length($1) + 1 {print $1}' | head -1)"
+  [[ -n "$cur" ]] || die "menu has no cursor line"
+  [[ -n "$target" ]] || { printf '%s\n' "$menu" >&2; die "no option starts with '${want}'"; }
+  n=$(( target - cur )); key=Down
+  (( n < 0 )) && { n=$(( -n )); key=Up; }
+  for (( i = 0; i < n; i++ )); do tmux send-keys -t "=$(session "$run"):" "$key"; sleep 0.15; done
+  sleep 0.4
+  menu="$(menu_lines "$run")" || die "menu vanished while moving the cursor"
+  printf '%s\n' "$menu" | grep '^> ' | cut -c3- | grep -q -F -- "$want" \
+    || { printf '%s\n' "$menu" >&2; die "cursor did not land on '${want}'"; }
+  echo "picked: $(printf '%s\n' "$menu" | grep '^> ' | cut -c3-)"
+  tmux send-keys -t "=$(session "$run"):" Enter
+}
+
+cmd_keys() {
+  local run="${1:-}"; need_run "$run"; need_session "$run"; shift
+  [[ $# -gt 0 ]] || die "missing keys"
+  tmux send-keys -t "=$(session "$run"):" "$@"
+}
+
+cmd_type() {
+  local run="${1:-}"; need_run "$run"; need_session "$run"
+  [[ $# -ge 2 ]] || die "missing <text>"
+  tmux send-keys -t "=$(session "$run"):" -l -- "$2"
+  tmux send-keys -t "=$(session "$run"):" Enter
+}
+
+save_logs() {
+  local dir; dir="$(run_dir "$1")"
+  [[ -f "${dir}/transcript.raw" ]] && strip_ansi < "${dir}/transcript.raw" > "${dir}/transcript.txt"
+  # /tmp/lowkey-install.log belongs to the latest installer on this machine.
+  # Keep it only when it is this run's: its "args:" line carries our flags.
+  if [[ -f "${dir}/install.sh" && -r /tmp/lowkey-install.log ]]; then
+    local want; want="$(sed -n 's/^script:  install.sh //p' "${dir}/meta.txt")"
+    if grep -q -F -- "args: ${want}" /tmp/lowkey-install.log; then
+      cp /tmp/lowkey-install.log "${dir}/install.log"
+    fi
+  fi
+  return 0
+}
+
+cmd_snap() {
+  local run="${1:-}" name="${2:-}"; need_run "$run"; need_session "$run"
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "snap name must be lowercase letters, digits and dashes"
+  local dir n file; dir="$(run_dir "$run")"
+  n="$(find "${dir}/screens" -name '*.txt' | wc -l)"
+  file="${dir}/screens/$(printf '%02d' $(( n + 1 )))-${name}.txt"
+  { echo "# $(date -u +%FT%TZ)  $(cmd_status "$run")"; screen_text "$run"; } > "$file"
+  save_logs "$run"
+  echo "$file"
+}
+
+cmd_env() {
+  local run="${1:-}"; need_run "$run"
+  local dir env; dir="$(run_dir "$run")"
+  [[ -f "${dir}/transcript.raw" ]] || die "no transcript for run ${run}"
+  env="$(strip_ansi < "${dir}/transcript.raw" | sed -nE 's/.*Environment:?[[:space:]]+([a-z0-9][a-z0-9-]*-[0-9]+-[0-9a-f]+).*/\1/p' | head -1)"
+  [[ -n "$env" ]] || die "run ${run} has not shown its review screen yet, so it has no environment name"
+  echo "$env"
+}
+
+cmd_stop() {
+  local run="${1:-}"; need_run "$run"
+  if has_session "$run"; then
+    { echo "ended:   $(date -u +%FT%TZ)"; echo "status:  $(cmd_status "$run")"; } >> "$(run_dir "$run")/meta.txt"
+    tmux kill-session -t "=$(session "$run")"
+    echo "killed $(session "$run")"
+  else
+    echo "no session $(session "$run") (already gone)"
+  fi
+  save_logs "$run"
+  echo "evidence kept: $(run_dir "$run")"
+}
+
+cmd_runs() {
+  echo "tmux sessions:"
+  { tmux list-sessions -F '  #{session_name}  dead=#{pane_dead}' 2>/dev/null || true; } | grep '^  lkv-' || echo "  none"
+  echo "evidence folders in ${LKV_HOME}:"
+  ls -1 "$LKV_HOME" 2>/dev/null | sed 's/^/  /' || echo "  none"
+}
+
+case "${1:-help}" in
+  doctor) shift; cmd_doctor "$@" ;;
+  start)  shift; cmd_start "$@" ;;
+  wait)   shift; cmd_wait "$@" ;;
+  wait-exit) shift; cmd_wait_exit "$@" ;;
+  screen) shift; cmd_screen "$@" ;;
+  pick)   shift; cmd_pick "$@" ;;
+  keys)   shift; cmd_keys "$@" ;;
+  type)   shift; cmd_type "$@" ;;
+  snap)   shift; cmd_snap "$@" ;;
+  status) shift; cmd_status "$@" ;;
+  env)    shift; cmd_env "$@" ;;
+  stop)   shift; cmd_stop "$@" ;;
+  runs)   shift; cmd_runs "$@" ;;
+  help|-h|--help) cmd_help ;;
+  *) die "unknown command '$1'. Try: lkv help" ;;
+esac
