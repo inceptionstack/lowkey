@@ -77,7 +77,10 @@ ok "systemd units removed"
 log "2/6 on-instance scripts"
 for u in ec2-user ubuntu "${SUDO_USER:-}" "$(id -un)"; do
   [[ -z "$u" ]] && continue
-  try "rm -f /home/${u}/.openclaw/workspace/idle-check.sh /home/${u}/.openclaw/workspace/idle-check.py"
+  # Same home lookup as install-idle.sh (getent, not /home/<user>): root lives in /root.
+  h="$(getent passwd "$u" | cut -d: -f6 || true)"
+  [[ -n "$h" ]] || continue
+  try "rm -f \"${h}/.openclaw/workspace/idle-check.sh\" \"${h}/.openclaw/workspace/idle-check.py\""
 done
 ok "scripts removed"
 
