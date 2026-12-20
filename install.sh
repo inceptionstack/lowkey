@@ -2720,7 +2720,7 @@ choose_deploy_method() {
   local method_choice
   _gum_or_die method_choice $GUM choose --header "Deployment method" --selected "CloudFormation CLI" \
     "CloudFormation CLI" \
-    "CloudFormation Console"
+    "CloudFormation Console" || method_choice="CloudFormation CLI"
   case "$method_choice" in
     "CloudFormation CLI")     DEPLOY_METHOD="$DEPLOY_CFN_CLI" ;;
     "CloudFormation Console") DEPLOY_METHOD="$DEPLOY_CFN_CONSOLE" ;;
