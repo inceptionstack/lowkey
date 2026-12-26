@@ -204,7 +204,7 @@ Lowkey uses a **pack-based architecture** for deploying different AI agent runti
 | Pack | Type | Description |
 |------|------|-------------|
 | `bedrockify` | Base (auto-installed) | OpenAI-compatible proxy for Amazon Bedrock. Runs as a systemd daemon on port 8090. Most agent packs depend on this. |
-| `openclaw` | Agent | Full stateful AI agent with 24/7 gateway, persistent memory, multi-channel support (Telegram, Discord, Slack). Includes Claude Code. |
+| `openclaw` | Agent | Full stateful AI agent with 24/7 gateway, persistent memory, multi-channel support (Telegram, Discord, Slack). |
 | `claude-code` | Agent | Anthropic's Claude Code CLI. Native Bedrock support (no bedrockify needed), pinned version (override on the box: `packs/claude-code/install.sh --version latest`), AWS plugins + MCP proxy, full tool permissions. |
 | `hermes` | Agent *(experimental)* | NousResearch Hermes CLI agent. Self-improving skills, learning loop, lightweight. Uses bedrockify for model access. |
 | `pi` | Agent *(experimental)* | Pi Coding Agent. Minimal terminal coding harness with read, write, edit, bash tools. Pure Node.js. |
@@ -223,7 +223,7 @@ install.sh → picks pack → CloudFormation → EC2 instance
         ├── Phase 1: System setup (SSM, Node.js, volumes)
         ├── Writes /tmp/loki-pack-config.json (packs read via jq)
         ├── Phase 2: Install deps (bedrockify) → Install pack (openclaw/hermes)
-        └── Phase 3: Brain files, Claude Code, Bedrock check
+        └── Phase 3: Brain files, SSM shell profile, Bedrock check
 ```
 
 Each pack reads only what it needs from the JSON config file. The bootstrap dispatcher resolves dependencies automatically from `packs/registry.yaml`.

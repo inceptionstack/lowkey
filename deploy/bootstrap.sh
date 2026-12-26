@@ -7,7 +7,7 @@
 # Phase 1: System setup (SSM, dnf, data volume, mise, Node.js, Docker on the
 #          builder profile, .openclaw symlink)
 # Phase 2: Pack dispatch (resolve deps from packs/registry.yaml, run install.sh files)
-# Phase 3: Post-install (brain files, Claude Code, SSM shell profile, cfn-signal)
+# Phase 3: Post-install (brain files, SSM shell profile, cfn-signal)
 #
 # Environment variables (all optional unless noted):
 #   STACK_NAME   — CloudFormation stack name (enables cfn-signal when set)
@@ -628,7 +628,6 @@ if ! grep -q 'mise activate' "${HOME}/.bashrc" 2>/dev/null; then
 fi
 
 step "Node.js"
-export MISE_NODE_VERIFY=false
 mise use -g "node@${NODE_VERSION}"
 eval "$(/home/ec2-user/.local/bin/mise activate bash)"
 ok "Node installed: $(node --version 2>/dev/null || echo unknown)"

@@ -407,6 +407,8 @@ assert_eq "docker is not in the all-profile package list" "0" \
   "$(grep -E '^dnf install -y git ' "$BOOTSTRAP_SH" | grep -c docker || true)"
 assert_eq "mise is still installed once, for every profile" "1" \
   "$(grep -c 'https://mise.run' "$BOOTSTRAP_SH")"
+assert_eq "bootstrap installs the pinned Node.js" "1" \
+  "$(grep -cxF 'mise use -g "node@${NODE_VERSION}"' "$BOOTSTRAP_SH")"
 # The docs name both versions: they must be the ones bootstrap installs.
 mise_pin="$(sed -nE 's/^export MISE_VERSION=(v[0-9.]+)$/\1/p' "$BOOTSTRAP_SH")"
 node_pin="$(sed -nE 's/^NODE_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' "$BOOTSTRAP_SH")"
