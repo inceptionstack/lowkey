@@ -948,12 +948,14 @@ fi
 # An edit that Kiro Crew already holds for review is the owner's to judge: the
 # step then changes nothing and says so.
 KIROCREW_DENIED_FILE="${KIROCREW_CFG_DIR}/denied_commands.json"
-# denied_held_sig — the signature of a held edit of the file, or nothing.
+# denied_held WORD — the signature on the WORD line ("Apply:" or "Discard:") of
+# a held edit of the file, or nothing. A held removal of the file has only a
+# "Discard:" line.
 # shortcut: read from the `config pending` text; switch to a deny-list write
 # command when Kiro Crew has one.
-denied_held_sig() {
+denied_held() {
   kirocrew config pending list 2>/dev/null \
-    | awk '$1 == "Apply:" && $(NF-1) == "denied_commands.json" { print $NF; exit }' || true
+    | awk -v word="$1" '$1 == word && $(NF-1) == "denied_commands.json" { print $NF; exit }' || true
 }
 # denied_write JQ_FILTER — merge into the file, so the owner's own rules stay.
 denied_write() {
@@ -975,7 +977,7 @@ denied_write() {
   # Kiro Crew holds a settings file edited by another program for review, and
   # a held edit is not in effect. No `kirocrew` command writes this file, so
   # accept this edit the way Kiro Crew offers.
-  sig="$(denied_held_sig)"
+  sig="$(denied_held Apply:)"
   if [[ -n "${sig}" ]]; then
     kirocrew config pending apply denied_commands.json "${sig}" >/dev/null \
       || fail "kirocrew config pending apply denied_commands.json failed"
@@ -988,11 +990,13 @@ denied_write() {
 denied_need_on() {
   if [[ "${KIROCREW_PROFILE:-}" == "builder" ]] \
      && { [[ -z "${KIROCREW_HAVE:-}" ]] || kirocrew_harness_version_ge "${KIROCREW_HAVE}" 0.17; }; then
+    ! jq -e '.disable_all == false and (has("enabled_ids") | not)' "${KIROCREW_DENIED_FILE}" &>/dev/null \
+      || warn "Kiro Crew's built-in deny rules are off on this builder box. Turn on the ones you want in Settings > Security."
     return 1
   fi
-  ! jq -e '(.disable_all | . != null and . != false) or (.enabled_ids | type == "array")' "${KIROCREW_DENIED_FILE}" &>/dev/null
+  ! jq -e '(.disable_all | tostring | ascii_downcase | IN("true", "1", "yes", "on")) or (.enabled_ids | type == "array")' "${KIROCREW_DENIED_FILE}" &>/dev/null
 }
-if [[ -n "$(denied_held_sig)" ]]; then
+if [[ -n "$(denied_held Discard:)" ]]; then
   step "Kiro Crew's built-in deny rules"
   warn "Not changed: ${KIROCREW_DENIED_FILE} was edited outside Kiro Crew and waits for your review."
   warn "Run 'kirocrew config pending list', apply or discard the edit, then run this pack again."
@@ -1009,8 +1013,9 @@ print(json.dumps([rule.id for rule in BUILTIN_DENIED_RULES]))')" \
     || fail "could not read Kiro Crew's built-in deny rules"
   denied_write ".enabled_ids = ${denied_ids}"
   # Ask Kiro Crew what is in force, not the file.
-  denied_on="$(kirocrew security deny-list 2>/dev/null | grep -c '✗' || true)"
-  denied_want="$(jq --argjson ids "${denied_ids}" '($ids - (.disabled_ids // [])) | length' "${KIROCREW_DENIED_FILE}")"
+  # The owner's own patterns are listed after the built-in ones.
+  denied_on="$(kirocrew security deny-list 2>/dev/null | sed '/^[^ ].*User-configured/,$d' | grep -c '✗' || true)"
+  denied_want="$(jq --argjson ids "${denied_ids}" '($ids - (.disabled_ids | if type == "array" then . else [] end)) | length' "${KIROCREW_DENIED_FILE}")"
   (( denied_on >= denied_want )) \
     || fail "Kiro Crew enforces ${denied_on} of ${denied_want} built-in deny rules after they were turned on (${KIROCREW_DENIED_FILE})"
   ok "Built-in deny rules on: ${denied_on} (change them in Settings > Security)"

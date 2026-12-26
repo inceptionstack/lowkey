@@ -1582,6 +1582,10 @@ BUILDER_STUB='
       echo "  Apply:   kirocrew config pending apply denied_commands.json abc123"
       echo "  Discard: kirocrew config pending discard denied_commands.json abc123"
     fi
+    if [[ "$*" == "config pending list" && "${HELD:-}" == removed ]]; then
+      echo "denied_commands.json was removed outside Kiro Crew; the saved version stays in effect."
+      echo "  Discard: kirocrew config pending discard denied_commands.json removed"
+    fi
   }
   # The Python behind the kirocrew command: prints the rule ids it is asked for.
   kirocrew_python() { echo rule_python; }
@@ -1650,7 +1654,11 @@ if ! calls_has "kirocrew config pending apply denied_commands.json abc123"; then
 else
   fail "the pack approved an edit it did not make"
 fi
+HELD_BY=removed
+BEFORE='';                        rules_rerun "" '' "a removal of the file is held: no new file is approved over it"
 unset HELD_BY
+BEFORE='{"disable_all":"false"}'; rules_rerun "" '{"disable_all":"false","enabled_ids":["rule-a","rule-b"]}' "disable_all \"false\" as text: rules on"
+BEFORE='{"disabled_ids":"x"}';    rules_rerun "" '{"disabled_ids":"x","enabled_ids":["rule-a","rule-b"]}' "disabled_ids that is no list: rules on, install goes on"
 BEFORE='{"disable_all":"true"}';  rules_rerun "" '{"disable_all":"true"}' "disable_all as text counts as off, as Kiro Crew reads it"
 BEFORE='{"enabled_ids":null}';    rules_rerun "" "${RULES_ON}" "enabled_ids that is no list: rules on"
 BEFORE=$'\n';                     rules_rerun "" "${RULES_ON}" "file with only a newline: rules on"
