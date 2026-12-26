@@ -17,6 +17,8 @@
 set -euo pipefail
 
 LOGFILE="${LOGFILE:-/var/log/loki-bootstrap.log}"
+# Root only: the log can hold login links. (--help also runs without root.)
+install -m 600 /dev/null "$LOGFILE" 2>/dev/null || true
 exec > >(tee "$LOGFILE") 2>&1
 
 # Trap for unexpected exits — clean up SSM publisher and signal CFN failure
@@ -340,7 +342,10 @@ if [[ -z "${KIROCREW_TG_BOT_TOKEN:-}" && -n "${KIROCREW_TG_BOT_TOKEN_SECRET:-}" 
 fi
 
 # ── Write pack config JSON ────────────────────────────────────────────────────
+# It can hold tokens: closed from the start, and removed however bootstrap ends.
 PACK_CONFIG="/tmp/loki-pack-config.json"
+trap 'rm -f "${PACK_CONFIG}"' EXIT
+install -m 600 /dev/null "${PACK_CONFIG}"
 jq -n \
   --arg pack "$PACK_NAME" \
   --arg profile "$PROFILE_NAME" \
@@ -501,7 +506,7 @@ systemctl is-active amazon-ssm-agent >/dev/null 2>&1 && ok "SSM agent running" |
 (
   while [ ! -f /tmp/loki-bootstrap-done ]; do
     aws ssm put-parameter --name "/loki/setup-log" \
-      --value "$(tail -c 4000 "${LOGFILE}")" \
+      --value "$(tail -c 4000 "${LOGFILE}" | sed -E 's/token=[A-Za-z0-9_.-]+/token=***/g')" \
       --type String --overwrite --region "${REGION}" >/dev/null 2>&1 || true
     aws ssm put-parameter --name "/loki/setup-status" \
       --value "IN_PROGRESS" \
@@ -509,7 +514,7 @@ systemctl is-active amazon-ssm-agent >/dev/null 2>&1 && ok "SSM agent running" |
     sleep 30
   done
   aws ssm put-parameter --name "/loki/setup-log" \
-    --value "$(tail -c 4000 "${LOGFILE}")" \
+    --value "$(tail -c 4000 "${LOGFILE}" | sed -E 's/token=[A-Za-z0-9_.-]+/token=***/g')" \
     --type String --overwrite --region "${REGION}" >/dev/null 2>&1 || true
   aws ssm put-parameter --name "/loki/setup-status" \
     --value "COMPLETE" \
