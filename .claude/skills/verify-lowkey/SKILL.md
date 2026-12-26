@@ -27,7 +27,7 @@ $LKV wait <run> 'Ready\?' 60                     # ready = the first menu is on 
 ```
 
 - `<run>` is a new name each time (`wizard-3`, `deploy-pr204`). An existing evidence folder is never reused.
-- First run on a machine downloads gum to `/tmp/gum-bin` (needs github.com). After that, start to first menu takes about 3 seconds.
+- First run on a machine downloads gum to `~/.lowkey/gum-<version>/` (needs github.com). After that, start to first menu takes about 3 seconds.
 - A run with flags that skip the welcome menu (`-y`, `--help`, `--test`) has no `Ready?` screen. Wait for the text the feature file names.
 - `lkv start` runs a snapshot of `install.sh` taken at start, with `LOWKEY_TELEMETRY=0` so verification runs stay out of the install statistics.
 - Needs: `tmux`, `aws` (logged in), `jq`, `git`, `curl`. The AWS login decides which account the wizard inspects and deploys to.

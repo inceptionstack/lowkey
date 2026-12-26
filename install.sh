@@ -1375,10 +1375,19 @@ _ilog INFO "aws cli: $(command aws --version 2>&1 | head -1 || echo 'not found')
 _ilog INFO "args: ${_ARGS_FOR_LOG:-<none>}"
 
 # ============================================================================
-# gum — UI toolkit (installed to /tmp, no root required)
+# gum — UI toolkit (installed to ~/.lowkey, no root required)
 # ============================================================================
 GUM=""  # set by install_gum — required, script fails without it
-GUM_VERSION="0.14.5"  # fallback version
+GUM_VERSION="2.0.2"
+# sha256 of gum_<version>_<os>_<arch>.tar.gz, from checksums.txt of the release.
+gum_sha256() {
+  case "$1" in
+    Darwin_arm64)  echo 4777a69b1170b8db23c95d5889fb32186cfda1a3ac950d339aa17e3513633890 ;;
+    Darwin_x86_64) echo 5374966c7c7199ea879fcaa525ddc6d447a098d3d35496e430a9a1ef38d30485 ;;
+    Linux_arm64)   echo 8ebf8b54ec1e8c81f2bb58b59ff9b70998186a4d11375f0cf357b80e0ccfa1d5 ;;
+    Linux_x86_64)  echo d842e06d93dbed90af48cb8dd10698db6f22e331fc40346bb37bbc753109edc2 ;;
+  esac
+}
 
 # ── Shared platform detection ────────────────────────────────────────────────
 # Sets DETECTED_OS and DETECTED_ARCH (x86_64/arm64 — gum, generic).
@@ -1412,28 +1421,37 @@ install_gum() {
   if command -v gum &>/dev/null; then
     GUM="gum"; return 0
   fi
-  local gum_bin="/tmp/gum-bin/gum"
-  if [[ -x "$gum_bin" ]]; then
-    GUM="$gum_bin"; return 0
+  local gum_dir="${HOME}/.lowkey/gum-${GUM_VERSION}"
+  if [[ -x "$gum_dir/gum" ]]; then
+    GUM="$gum_dir/gum"; return 0
   fi
 
   detect_platform || fail "Unsupported OS/architecture for gum: $(uname -s)/$(uname -m)"
-  local os="$DETECTED_OS" arch="$DETECTED_ARCH"
+  local platform="${DETECTED_OS}_${DETECTED_ARCH}"
+  local url="https://github.com/charmbracelet/gum/releases/download/v${GUM_VERSION}/gum_${GUM_VERSION}_${platform}.tar.gz"
 
-  # Try to get latest version from GitHub API, fall back to known good
-  local version
-  version=$(curl -sf https://api.github.com/repos/charmbracelet/gum/releases/latest 2>/dev/null \
-    | grep '"tag_name"' | head -1 | sed 's/.*"v\([^"]*\)".*/\1/' || echo "")
-  [[ -z "$version" ]] && version="$GUM_VERSION"
-
-  local url="https://github.com/charmbracelet/gum/releases/download/v${version}/gum_${version}_${os}_${arch}.tar.gz"
-  mkdir -p /tmp/gum-bin
-  if curl -sfL "$url" | tar xz --strip-components=1 -C /tmp/gum-bin 2>/dev/null; then
-    chmod +x "$gum_bin"
-    GUM="$gum_bin"
-  else
-    fail "Could not install gum. Check network connectivity and try again."
+  local tmp sum
+  tmp=$(mktemp -d /tmp/lowkey-gum.XXXXXX) || fail "Could not create a temp folder for gum."
+  if ! curl -sfL "$url" -o "$tmp/gum.tar.gz"; then
+    rm -rf "$tmp"
+    fail "Could not download gum. Check network connectivity and try again."
   fi
+  if command -v sha256sum &>/dev/null; then
+    sum=$(sha256sum "$tmp/gum.tar.gz" | cut -d' ' -f1)
+  else
+    sum=$(shasum -a 256 "$tmp/gum.tar.gz" | cut -d' ' -f1)
+  fi
+  if [[ "$sum" != "$(gum_sha256 "$platform")" ]]; then
+    rm -rf "$tmp"
+    fail "The gum download does not match its known checksum. Nothing was run. Try again, or install gum yourself."
+  fi
+  if ! { tar xzf "$tmp/gum.tar.gz" --strip-components=1 -C "$tmp" \
+         && mkdir -p "$gum_dir" && mv -f "$tmp/gum" "$gum_dir/gum" && chmod +x "$gum_dir/gum"; }; then
+    rm -rf "$tmp"
+    fail "Could not install gum in ${gum_dir}."
+  fi
+  rm -rf "$tmp"
+  GUM="$gum_dir/gum"
 }
 
 # ============================================================================
@@ -2793,8 +2811,8 @@ load_pack_registry() {
   _PACK_REGISTRY="${CLONE_DIR:-}/packs/registry.json"
   if [[ ! -f "$_PACK_REGISTRY" ]]; then
     local registry_url="https://raw.githubusercontent.com/inceptionstack/lowkey/${REPO_BRANCH:-main}/packs/registry.json"
-    _PACK_REGISTRY="/tmp/lowkey-registry-$$.json"
-    curl -sfL "$registry_url" -o "$_PACK_REGISTRY" 2>/dev/null || _PACK_REGISTRY=""
+    _PACK_REGISTRY=$(mktemp /tmp/lowkey-registry-XXXXXX) \
+      && curl -sfL "$registry_url" -o "$_PACK_REGISTRY" 2>/dev/null || _PACK_REGISTRY=""
   fi
   PACK_NAMES=()
   PACK_DESCS=()
@@ -3734,14 +3752,14 @@ show_summary() {
 # ============================================================================
 prepare_repo() {
   echo ""
-  CLONE_DIR="/tmp/lowkey-$$"
+  # A fresh private folder: another user of this computer cannot make it first.
+  CLONE_DIR=$(mktemp -d /tmp/lowkey-XXXXXX) || fail "Could not create a temp folder for the repository."
   dbg "prepare_repo: CLONE_DIR=$CLONE_DIR DEBUG_IN_REPO=$DEBUG_IN_REPO"
 
   if [[ "$DEBUG_IN_REPO" == "true" ]]; then
     local repo_root
     repo_root="$(git rev-parse --show-toplevel)"
     info "Debug mode: cloning local repo ${repo_root} → ${CLONE_DIR}"
-    rm -rf "$CLONE_DIR" 2>/dev/null || true
     git clone "$repo_root" "$CLONE_DIR" 2>/dev/null
     cd "$CLONE_DIR"
     ok "Local repo cloned: ${CLONE_DIR}"
@@ -3749,19 +3767,7 @@ prepare_repo() {
     echo ""
     info "Cloning lowkey into ${CLONE_DIR}..."
 
-    if [[ -d "$CLONE_DIR/.git" ]]; then
-      info "Directory exists, syncing to latest..."
-      run_or_fail "Git fetch" git -C "$CLONE_DIR" fetch origin
-      local branch
-      branch=$(git -C "$CLONE_DIR" symbolic-ref --short HEAD 2>/dev/null || echo "main")
-      if ! git -C "$CLONE_DIR" merge --ff-only "origin/$branch" 2>/dev/null; then
-        warn "Local repo diverged from remote — resetting to origin/$branch"
-        git -C "$CLONE_DIR" reset --hard "origin/$branch" 2>&1 | tail -1
-      fi
-    else
-      rm -rf "$CLONE_DIR" 2>/dev/null || true
-      run_or_fail "Cloning repository" git clone --depth 1 -b "${REPO_BRANCH:-main}" "$REPO_URL" "$CLONE_DIR"
-    fi
+    run_or_fail "Cloning repository" git clone --depth 1 -b "${REPO_BRANCH:-main}" "$REPO_URL" "$CLONE_DIR"
 
     cd "$CLONE_DIR"
     ok "Repository ready: ${CLONE_DIR}"
