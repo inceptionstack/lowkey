@@ -54,7 +54,7 @@
 **Infrastructure**
 - IaC first — CloudFormation or CDK, no click-ops
 - Graviton/arm64 instance types by default (t4g, m7g, c7g)
-- SSM `AmazonSSMManagedInstanceCore` on every EC2 IAM role
+- SSM `AmazonSSMManagedEC2InstanceDefaultPolicy` on every EC2 IAM role
 - CloudFront for all public HTTPS endpoints
 - Cognito for all auth (OIDC)
 - Encrypt all storage: EBS, Aurora, S3
