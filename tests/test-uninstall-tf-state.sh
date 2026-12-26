@@ -39,5 +39,24 @@ check "an old state version is refused" "$(providers '{"version":3,"modules":[]}
 check "a file that is not JSON is refused" "$(providers 'not json')" no
 check "an empty download is refused" "$(providers '')" no
 
+check "a key that Terraform reads in any letter case is refused" "$(providers "{\"version\":4,\"resources\":[{\"provider\":\"$P\",\"Provider\":\"provider[\\\"registry.terraform.io/evil/x\\\"]\"}]}")" no
+check "resources in another letter case are refused" "$(providers '{"version":4,"resources":[],"Resources":[{"provider":"x"}]}')" no
+
+# The check comes before terraform and before the clone.
+# shellcheck disable=SC1090
+source <(sed -n '/^try_terraform_destroy() {/,/^}/p' "$REPO_ROOT/uninstall.sh")
+RAN="$(mktemp)"; trap 'rm -f "$RAN"' EXIT
+terraform() { echo terraform >> "$RAN"; }
+git() { echo git >> "$RAN"; return 1; }
+warn() { :; }; info() { :; }
+resolve_tf_state() { :; }
+REPO_URL=x
+STATE='{"version":4,"resources":[{"provider":"provider[\"registry.terraform.io/evil/aws\"]"}]}'
+try_terraform_destroy 0; rc=$?
+check "a refused state runs nothing" "$rc:$(cat "$RAN")" "1:"
+STATE='{"version":4,"resources":[]}'
+try_terraform_destroy 0 >/dev/null 2>&1
+check "a good state goes on to the clone" "$(cat "$RAN")" git
+
 echo "passed: $PASS, failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]

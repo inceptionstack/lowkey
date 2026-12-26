@@ -121,10 +121,11 @@ tf_state_exists() {
 }
 
 # Terraform downloads and runs every provider that the state names. lowkey only
-# ever used HashiCorp's own. An unknown state version fails the check.
+# ever used HashiCorp's own. An unknown state version fails the check, and
+# so does a key such as "Provider": Terraform reads it, jq does not.
 tf_state_providers_ok() {
   aws s3 cp "s3://${_TF_BUCKET}/${_TF_KEY}" - --region "$SCAN_REGION" 2>/dev/null \
-    | jq -e '.version == 4 and all(.resources[]?.provider; test("(^|\\.)provider\\[\"registry\\.terraform\\.io/hashicorp/[a-z0-9-]+\"\\](\\.[A-Za-z0-9_-]+)?$"))' &>/dev/null
+    | jq -e 'all((., .resources[]) | keys[]; test("^[a-z_]+$")) and .version == 4 and all(.resources[]?.provider; test("(^|\\.)provider\\[\"registry\\.terraform\\.io/hashicorp/[a-z0-9-]+\"\\](\\.[A-Za-z0-9_-]+)?$"))' &>/dev/null
 }
 
 # ============================================================================
