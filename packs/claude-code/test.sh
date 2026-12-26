@@ -305,7 +305,7 @@ assert env.get('ANTHROPIC_MODEL') == 'us.anthropic.claude-sonnet-4-6'
 assert env.get('ANTHROPIC_DEFAULT_SONNET_MODEL') == 'us.anthropic.claude-sonnet-4-6'
 assert env.get('ANTHROPIC_DEFAULT_HAIKU_MODEL')
 allow = d.get('permissions', {}).get('allow', [])
-for r in ['Bash(*)', 'Read(*)', 'Write(*)', 'Edit(*)']:
+for r in ['Bash', 'Read', 'Write', 'Edit']:
     assert r in allow, r
 " 2>/dev/null; then
     pass "settings merge: env block (Bedrock) + permissions written"
@@ -331,7 +331,7 @@ assert d['env'].get('MY_VAR') == 'custom', 'custom env var clobbered'
 assert d['env'].get('CLAUDE_CODE_USE_BEDROCK') == '1'
 allow = d['permissions']['allow']
 assert 'WebFetch(*)' in allow, 'user allow rule clobbered'
-assert 'Bash(*)' in allow
+assert 'Bash' in allow
 assert 'Bash(rm*)' in d['permissions']['deny'], 'user deny rule clobbered'
 " 2>/dev/null; then
     pass "settings merge: idempotent — user customizations preserved"

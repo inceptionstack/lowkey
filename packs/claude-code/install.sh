@@ -298,7 +298,7 @@ else:
 if os.environ.get("CC_TOOL_APPROVALS", "allow-all") == "allow-all":
     perms = settings.setdefault("permissions", {})
     allow = perms.setdefault("allow", [])
-    for rule in ["Bash(*)", "Read(*)", "Write(*)", "Edit(*)"]:
+    for rule in ["Bash", "Read", "Write", "Edit"]:
         if rule not in allow:
             allow.append(rule)
     perms.setdefault("deny", [])
