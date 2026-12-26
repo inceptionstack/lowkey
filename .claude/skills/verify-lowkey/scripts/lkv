@@ -65,10 +65,10 @@ cmd_doctor() {
   for tool in tmux aws jq git curl; do
     command -v "$tool" >/dev/null && echo "ok   ${tool}: $(command -v "$tool")" || { echo "BAD  ${tool} missing"; bad=1; }
   done
-  if command -v gum >/dev/null || [[ -x /tmp/gum-bin/gum ]]; then
+  if command -v gum >/dev/null || compgen -G "${HOME}/.lowkey/gum-*/gum" >/dev/null; then
     echo "ok   gum present"
   else
-    echo "note gum absent: install.sh downloads it to /tmp/gum-bin on first run (needs github.com)"
+    echo "note gum absent: install.sh downloads it to ~/.lowkey on first run (needs github.com)"
   fi
   bash -n "${REPO_ROOT}/install.sh" && bash -n "${REPO_ROOT}/uninstall.sh" \
     && echo "ok   install.sh and uninstall.sh parse" || { echo "BAD  bash -n failed"; bad=1; }
