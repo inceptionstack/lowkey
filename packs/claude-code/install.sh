@@ -4,7 +4,7 @@
 # Usage:
 #   ./install.sh [--region us-east-1] [--model us.anthropic.claude-sonnet-4-6] \
 #                [--haiku-model us.anthropic.claude-haiku-4-5-20251001-v1:0] \
-#                [--version 2.1.332|stable|latest] [--skip-smoke-test] \
+#                [--version 2.1.352|stable|latest] [--skip-smoke-test] \
 #                [--access bedrock|login]
 #
 # Assumes:
@@ -23,7 +23,7 @@ source "${SCRIPT_DIR}/../common.sh"
 # ── Defaults ──────────────────────────────────────────────────────────────────
 # Pin to tested version for stability — update deliberately.
 # Installer accepts stable|latest|X.Y.Z (verified against claude.ai/install.sh).
-CLAUDE_CODE_VERSION_DEFAULT="2.1.332"
+CLAUDE_CODE_VERSION_DEFAULT="2.1.352"
 PACK_ARG_VERSION="$(pack_config_get version "${CLAUDE_CODE_VERSION_DEFAULT}")"
 # pack_option_get: not given on this run → as on the last run (common.sh).
 PACK_ARG_REGION="$(pack_option_get claude-code region "us-east-1")"

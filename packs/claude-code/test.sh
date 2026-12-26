@@ -74,6 +74,18 @@ sys.exit(0 if data.get('name') == 'claude-code' else 1)
     fail "manifest.yaml name does not match folder"
   fi
 
+  # The version appears in install.sh and here: both must name the same pin
+  CC_PIN="$(sed -nE 's/^CLAUDE_CODE_VERSION_DEFAULT="([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "${PACK_DIR}/install.sh")"
+  CC_MANIFEST_PIN="$(python3 -c "
+import yaml
+print(next(p['default'] for p in yaml.safe_load(open('${MANIFEST}'))['params'] if p['name'] == 'version'))
+" 2>/dev/null || true)"
+  if [[ -n "${CC_PIN}" && "${CC_PIN}" == "${CC_MANIFEST_PIN}" ]]; then
+    pass "manifest.yaml version default matches the install.sh pin"
+  else
+    fail "version pins differ: install.sh '${CC_PIN}', manifest.yaml '${CC_MANIFEST_PIN}'"
+  fi
+
   # deps is empty (no bedrockify)
   if python3 -c "
 import yaml, sys

@@ -22,9 +22,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../common.sh
 source "${SCRIPT_DIR}/../common.sh"
 
-# Codex CLI npm version — defaults to "latest" (opt-in auto-upgrade on re-run).
-# Override with env CODEX_CLI_VERSION="1.2.3" for reproducible / pinned installs.
-CODEX_CLI_VERSION="${CODEX_CLI_VERSION:-latest}"
+# Codex CLI npm version. Pin to tested version for stability — update deliberately.
+# Override with env CODEX_CLI_VERSION="1.2.3" (or "latest").
+CODEX_CLI_VERSION="${CODEX_CLI_VERSION:-0.180.0}"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 # pack_option_get: not given on this run → as on the last run (common.sh).
