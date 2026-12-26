@@ -70,7 +70,7 @@ The EC2 instance gets an instance profile with the profile-appropriate policy:
 | `account_assistant` | `arn:aws:iam::aws:policy/ReadOnlyAccess` + Bedrock inference |
 | `personal_assistant` | Inline policy: Bedrock `InvokeModel` only |
 
-All profiles also get `AmazonSSMManagedInstanceCore` so you can SSM in.
+All profiles also get `AmazonSSMManagedEC2InstanceDefaultPolicy` so you can SSM in.
 
 ## SSH
 

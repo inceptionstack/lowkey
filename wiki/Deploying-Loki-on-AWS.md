@@ -380,7 +380,7 @@ aws ssm get-parameter --name /openclaw/setup-log --query Parameter.Value --outpu
 ### Can't connect via SSM
 
 Make sure:
-1. The instance has the `AmazonSSMManagedInstanceCore` policy (the template includes this)
+1. The instance has the `AmazonSSMManagedEC2InstanceDefaultPolicy` policy (the template includes this)
 2. Your IAM user/role has `ssm:StartSession` permission
 3. You have the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) installed locally
 4. The instance is in a public subnet with internet access (the template creates this)

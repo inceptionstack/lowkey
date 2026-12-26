@@ -960,15 +960,27 @@ for script in "$INSTALL_SH" "${SCRIPT_DIR}/deploy/bootstrap.sh"; do
   fi
 done
 
-# ── Results ───────────────────────────────────────────────────────────────────
-printf "\033[1mTest: Deny policy does NOT block SSM Agent\033[0m\n"
-# ssm:GetParameter must NOT be in the deny — it breaks SSM Session Manager
-if grep -q '"ssm:GetParameter"' "${PROFILES_DIR}/account_assistant_deny.json" 2>/dev/null; then
-  fail "account_assistant_deny.json contains ssm:GetParameter — this breaks SSM Agent!"
+# No profile but builder may read Parameter Store values. The SSM Agent does not
+# need ssm:GetParameter: AWS's AmazonSSMManagedEC2InstanceDefaultPolicy has no
+# such grant.
+header "Test: non-builder profiles read no Parameter Store values or command output"
+if grep -q 'policy/AmazonSSMManagedInstanceCore' "$CFN_TEMPLATE"; then
+  fail_test "CFN template: AmazonSSMManagedInstanceCore grants ssm:GetParameter on every parameter"
 else
-  pass "account_assistant_deny.json does not deny ssm:GetParameter (SSM Agent safe)"
+  pass "CFN template: no AmazonSSMManagedInstanceCore"
 fi
+for action in ssm:GetParameter ssm:GetParameters ssm:GetParametersByPath ssm:GetParameterHistory \
+              ssm:GetCommandInvocation ssm:ListCommandInvocations; do
+  if jq -e --arg a "$action" 'any(.Statement[]; .Effect == "Deny" and .Resource == "*" and (.Action | index($a)))' \
+       "${PROFILES_DIR}/account_assistant_deny.json" >/dev/null \
+     && sed -n '/^  AccountAssistantDenyPolicy:/,/^  PersonalAssistantPolicy:/p' "$CFN_TEMPLATE" | grep -qx "              - ${action}"; then
+    pass "account_assistant is denied ${action} (template and profiles/)"
+  else
+    fail_test "account_assistant is not denied ${action} in the template and profiles/account_assistant_deny.json"
+  fi
+done
 
+# ── Results ───────────────────────────────────────────────────────────────────
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "  Profile Tests"
