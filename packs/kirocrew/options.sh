@@ -88,10 +88,14 @@ kirocrew_backend_in_effect() {
 }
 
 # kirocrew_python — the Python that runs the installed `kirocrew` command, read
-# from its first line. Its bin directory is Kiro Crew's venv.
+# from its first line. Its bin directory is Kiro Crew's venv. With a space in
+# the path (or a very long one) pip writes "#!/bin/sh" there: then the python
+# beside the real file.
 kirocrew_python() {
-  local py
-  py="$(sed -n '1s/^#![[:space:]]*//p' "$(command -v kirocrew)")"
+  local cmd py
+  cmd="$(command -v kirocrew)" || return 1
+  py="$(sed -n '1s/^#![[:space:]]*//p' "${cmd}")"
+  [[ "${py##*/}" == python* ]] || py="$(dirname "$(readlink -f "${cmd}")")/python3"
   [[ -x "${py}" ]] || return 1
   printf '%s\n' "${py}"
 }

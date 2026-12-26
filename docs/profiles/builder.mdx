@@ -65,13 +65,13 @@ systemctl show kirocrew-gateway -p NoNewPrivileges   # prints NoNewPrivileges=no
 
 ## What Kiro Crew blocks or asks about
 
-With the `kirocrew` pack on builder, Kiro Crew's built-in rules against dangerous shell commands are **off**, so the agent is not stopped. On the `account_assistant` and `personal_assistant` profiles the pack turns them on (since Kiro Crew 0.17 they ship turned off). Change single rules in the dashboard under **Settings > Security > Denied Commands**.
+With the `kirocrew` pack on builder, Kiro Crew's built-in rules against dangerous shell commands are **off**. Kiro Crew still always refuses to delete the root or the home folder itself. On the `account_assistant` and `personal_assistant` profiles the pack turns them on (since Kiro Crew 0.17 they ship turned off). Change single rules in the dashboard under **Settings > Security > Denied Commands**.
 
 Kiro Crew 0.17 also has a guard of its own, on every profile: a cloud command that cannot be undone, such as `aws cloudformation delete-stack`, `aws s3 rb` or `aws ec2 terminate-instances`, waits in the chat for your yes. It refuses nothing.
 
 | Where | What happens |
 |---|---|
-| Chat in Normal or Reads mode | Asks each time |
+| Chat in Normal, Reads or Approve for me mode | Asks each time |
 | Chat in Trust mode | Asks once for each AWS service, then not again in that chat |
 | YOLO mode | Never asks |
 | Scheduled jobs and other runs with nobody to ask | Never asks; the command is written to the security log |

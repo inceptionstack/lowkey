@@ -212,6 +212,7 @@ overnight_unit() {
     kirocrew() {
       echo "$*" | sed 's|--file .*|--file FILE|' >> "${OT}/calls"
       [[ -z "${REFUSE:-}" ]] || return 1
+      [[ -z "${OLD_CREW:-}" || "$*" != *overnight_update* ]] || return 1
       [[ "$*" != *--file* ]] || cat "${!#}" > "${OT}/loaded.json"
     }
     : > "${OT}/calls"; eval "${STEP10B}" ) && cat "${OT}/calls"
@@ -230,10 +231,53 @@ if grep -qx 'config set --local --file FILE' "${OT}/out" \
 else
   fail "older box, step 10b: $(cat "${OT}/out") / $(cat "${OT}/loaded.json" 2>/dev/null)"
 fi
-if REFUSE=1 overnight_unit > "${OT}/out" && [[ "$(grep -c '^WARN' "${OT}/out")" == 2 ]]; then
+if REFUSE=1 overnight_unit > "${OT}/out" && [[ "$(grep -c '^WARN' "${OT}/out")" == 1 ]]; then
   pass "Kiro Crew refuses the save (an edit is held): warned, install goes on"
 else
   fail "refused save, step 10b: $(cat "${OT}/out")"
+fi
+rm -f "${OT}/loaded.json"; OLD_CREW=1 overnight_unit > "${OT}/out"
+if [[ "$(tail -1 "${OT}/out")" == "config set --local auto_update false" && ! -e "${OT}/loaded.json" ]]; then
+  pass "older version pinned with --kirocrew-version: auto_update stays off, not removed"
+else
+  fail "older pinned version, step 10b: $(cat "${OT}/out")"
+fi
+
+# Step 10a: no engine, no Kiro chats. The default harness stops the install.
+STEP10A="$(sed -n '/^# ── Step 10a:/,/^# ── Step 10b:/p' "${INSTALL}" | sed '$d')"
+engine_unit() {  # HARNESS RC
+  ( set -euo pipefail; HARNESS="$1"; rc="$2"
+    step() { :; }; log() { :; }; ok() { echo OK; }; warn() { echo WARN; }; fail() { echo FAIL; exit 1; }
+    kirocrew() { [[ "$*" == "kas install" ]] || return 9; return "${rc}"; }
+    eval "${STEP10A}" ) || true
+}
+if [[ "$(engine_unit kiro-cli 0),$(engine_unit kiro-cli 1),$(engine_unit codex-cli 1)" == "OK,FAIL,WARN" ]]; then
+  pass "Kiro engine missing: the default harness stops the install, another harness warns"
+else
+  fail "step 10a: $(engine_unit kiro-cli 0),$(engine_unit kiro-cli 1),$(engine_unit codex-cli 1)"
+fi
+
+# kirocrew_python and the extras step, with a venv under another name (a box
+# that updated itself) and with the /bin/sh first line pip writes for a path
+# with a space.
+VT="${OT}/crew-venv-9.9.9"; mkdir -p "${VT}/bin" "${OT}/b" "${OT}/sp ace/bin"
+printf '#!/bin/sh\n' > "${VT}/bin/python3"; cp "${VT}/bin/python3" "${OT}/sp ace/bin/python3"
+printf '#!/bin/sh\necho "$*" >> "%s/pip"\n' "${OT}" > "${VT}/bin/pip"
+printf '#!%s/bin/python3\n' "${VT}" > "${VT}/bin/kirocrew"; printf '#!/bin/sh\n' > "${OT}/sp ace/bin/kirocrew"
+chmod +x "${VT}/bin/"* "${OT}/sp ace/bin/"*
+py_of() { ln -sfn "$1" "${OT}/b/kirocrew"; ( PATH="${OT}/b:/usr/bin:/bin"; source "${PACK_DIR}/options.sh"; kirocrew_python ); }
+if [[ "$(py_of "${OT}/sp ace/bin/kirocrew")" == "${OT}/sp ace/bin/python3" && "$(py_of "${VT}/bin/kirocrew")" == "${VT}/bin/python3" ]]; then
+  pass "kirocrew_python finds the venv's Python, also with a space in the path"
+else
+  fail "kirocrew_python: $(py_of "${OT}/sp ace/bin/kirocrew") / $(py_of "${VT}/bin/kirocrew")"
+fi
+STEP11="$(sed -n '/^# ── Step 11:/,/^# ── Step 12:/p' "${INSTALL}" | sed '$d')"
+( set -euo pipefail; PATH="${OT}/b:/usr/bin:/bin"; EXTRAS=aws; source "${PACK_DIR}/options.sh"
+  step() { :; }; ok() { :; }; warn() { :; }; log() { :; }; eval "${STEP11}" ) || true
+if grep -q 'install .*boto3' "${OT}/pip" 2>/dev/null; then
+  pass "extras go into the venv the kirocrew command runs from (crew-venv-<version> after a self-update)"
+else
+  fail "extras were not installed into ${VT}"
 fi
 rm -rf "${OT}"
 
@@ -1526,9 +1570,13 @@ if [[ -n "${STEP15}" ]]; then pass "install.sh has the builder steps (15, 15b)";
 # kirocrew stub: records each call; `config pending list` prints what Kiro
 # Crew prints when it holds denied_commands.json.
 BUILDER_STUB='
+  # HELD=after: held once the pack has written the file. HELD=before: an edit
+  # of someone else is held already.
   kirocrew() {
     echo "kirocrew $*" >> "${CALLS}"
-    if [[ "$*" == "config pending list" && -n "${HELD:-}" ]]; then
+    [[ "$*" != "security deny-list" ]] || printf "  ✗ %s\n" ${IN_FORCE-a b}
+    if [[ "$*" == "config pending list" ]] \
+       && { [[ "${HELD:-}" == before ]] || [[ "${HELD:-}" == after && "$(grep -c "config pending list" "${CALLS}")" -gt 1 ]]; }; then
       echo "denied_commands.json was changed outside Kiro Crew; the saved version stays in effect."
       echo "  added \"disable_all\": true"
       echo "  Apply:   kirocrew config pending apply denied_commands.json abc123"
@@ -1540,7 +1588,7 @@ BUILDER_STUB='
   rule_python() { echo "[\"rule-a\", \"rule-b\"]"; }
   KIROCREW_HOME="${HOME}/crew"'
 
-harness_unit "${BUILDER_STUB}"'; PACK_ARG_PROFILE=builder; HELD=1
+harness_unit "${BUILDER_STUB}"'; PACK_ARG_PROFILE=builder; HELD=after
   mkdir -p "${HOME}/crew"; echo "{\"overnight_update\":false}" > "${HOME}/crew/config.local.json"
   '"${STEP15}"
 if calls_has "kirocrew config set --local agent.sandbox off" \
@@ -1568,7 +1616,7 @@ fi
 # turns them on, once.
 denied_is() { [[ "$(jq -cS . "${HT}/home/crew/denied_commands.json" 2>/dev/null)" == "$1" ]]; }
 RULES_ON='{"enabled_ids":["rule-a","rule-b"]}'
-harness_unit "${BUILDER_STUB}"'; PACK_ARG_PROFILE=personal_assistant; KIROCREW_PROFILE=personal_assistant; HELD=1
+harness_unit "${BUILDER_STUB}"'; PACK_ARG_PROFILE=personal_assistant; KIROCREW_PROFILE=personal_assistant; HELD=after
   '"${STEP15}"
 if denied_is "${RULES_ON}" && calls_has "kirocrew config pending apply denied_commands.json abc123" \
    && ! grep -q "agent.sandbox" "${HT}/calls"; then
@@ -1579,7 +1627,7 @@ fi
 # rules_rerun FILE_BEFORE WANT_AFTER WHAT [PROFILE] — a bare re-run: no profile
 # is handed over, only the remembered one (default account_assistant) is known.
 rules_rerun() {
-  harness_unit "${BUILDER_STUB}"'; PACK_ARG_PROFILE=""; KIROCREW_PROFILE="'"${4-account_assistant}"'"; HELD=""
+  harness_unit "${BUILDER_STUB}"'; PACK_ARG_PROFILE=""; KIROCREW_PROFILE="'"${4-account_assistant}"'"; HELD="${HELD_BY:-}"; KIROCREW_HAVE="${HAVE:-0.15.0}"
     mkdir -p "${HOME}/crew"; printf "%s" "${BEFORE}" > "${HOME}/crew/denied_commands.json"
     '"${STEP15}"
   if denied_is "$2"; then pass "$3"; else fail "$3: $(cat "${HT}/home/crew/denied_commands.json") $(calls_dump)"; fi
@@ -1590,7 +1638,23 @@ rules_rerun "" '{"disabled_ids":["rule-b"],"enabled_ids":["rule-a","rule-b"],"us
   "re-run on a box from before 0.17: rules on, the owner's own rules and switched-off rules kept"
 BEFORE='{"enabled_ids":[]}';      rules_rerun "" '{"enabled_ids":[]}' "re-run: rules the owner turned off since stay off"
 BEFORE='{"disable_all":true}';    rules_rerun "" '{"disable_all":true}' "re-run: disable_all stays, no rules turned on"
-BEFORE='{"user_added":[]}';       rules_rerun "" '{"user_added":[]}' "re-run on a builder box: deny rules stay off" builder
+BEFORE='{"disable_all":true}';    rules_rerun "" '{"disable_all":true}' "re-run on a builder box: deny rules stay off" builder
+BEFORE='{"disable_all":false}';   rules_rerun "" '{"disable_all":false,"enabled_ids":["rule-a","rule-b"]}' "builder box from before 0.17 whose owner had the rules on: still on" builder
+export HAVE=0.17.0
+BEFORE='{"disable_all":false}';   rules_rerun "" '{"disable_all":false}' "builder box on 0.17: rules are not turned on" builder
+unset HAVE
+export HELD_BY=before
+BEFORE='{"user_added":[]}';       rules_rerun "" '{"user_added":[]}' "an outside edit is held: the file is left alone"
+if ! calls_has "kirocrew config pending apply denied_commands.json abc123"; then
+  pass "an outside edit is held: the pack does not approve it"
+else
+  fail "the pack approved an edit it did not make"
+fi
+unset HELD_BY
+BEFORE='{"disable_all":"true"}';  rules_rerun "" '{"disable_all":"true"}' "disable_all as text counts as off, as Kiro Crew reads it"
+BEFORE='{"enabled_ids":null}';    rules_rerun "" "${RULES_ON}" "enabled_ids that is no list: rules on"
+BEFORE=$'\n';                     rules_rerun "" "${RULES_ON}" "file with only a newline: rules on"
+BEFORE='{} {}';                   rules_rerun "" "${RULES_ON}" "two JSON values in the file: rules on"
 BEFORE='{"user_added":[]}';       rules_rerun "" '{"enabled_ids":["rule-a","rule-b"],"user_added":[]}' "no profile known: rules on" ""
 BEFORE='';                        rules_rerun "" "${RULES_ON}" "empty file: rules on"
 BEFORE='{broken';                 rules_rerun "" "${RULES_ON}" "broken file: rules on"
@@ -1600,6 +1664,13 @@ else
   fail "broken file: the old text is gone"
 fi
 unset BEFORE
+harness_unit "${BUILDER_STUB}"'; IN_FORCE=a; PACK_ARG_PROFILE=""; KIROCREW_PROFILE=personal_assistant
+  '"${STEP15}" || true
+if grep -q "^FAIL: Kiro Crew enforces 1 of 2" "${HT}/calls"; then
+  pass "Kiro Crew does not enforce what was written: the install stops"
+else
+  fail "rules not in force went unnoticed: $(calls_dump)"
+fi
 harness_unit "${BUILDER_STUB}"'; rule_python() { return 1; }; PACK_ARG_PROFILE=""; KIROCREW_PROFILE=personal_assistant
   '"${STEP15}" || true
 if grep -q "^FAIL: could not read Kiro Crew" "${HT}/calls"; then

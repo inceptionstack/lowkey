@@ -716,19 +716,23 @@ step "Keeping KiroCrew's overnight update off (version is pinned by the pack)"
 KIROCREW_CFG_DIR="${KIROCREW_HOME:-${HOME}/.kiro/crew}"
 mkdir -p "${KIROCREW_CFG_DIR}"
 local_cfg="${KIROCREW_CFG_DIR}/config.local.json"
-# Packs before 0.17 wrote auto_update here. Nothing reads it any more, and
-# every kirocrew command warns about it.
-if jq -e 'has("auto_update")' "${local_cfg}" &>/dev/null; then
-  tmp_cfg="$(mktemp)"
-  jq 'del(.auto_update)' "${local_cfg}" > "${tmp_cfg}"
-  kirocrew config set --local --file "${tmp_cfg}" >/dev/null \
-    || warn "Could not remove the retired auto_update setting from ${local_cfg}"
-  rm -f "${tmp_cfg}"
-fi
 if kirocrew config set --local overnight_update false >/dev/null; then
   ok "overnight_update=false (config.local.json)"
+  # Packs before 0.17 wrote auto_update here. Nothing reads it any more, and
+  # every kirocrew command warns about it.
+  if jq -e 'has("auto_update")' "${local_cfg}" &>/dev/null; then
+    tmp_cfg="$(mktemp)"
+    jq 'del(.auto_update)' "${local_cfg}" > "${tmp_cfg}"
+    kirocrew config set --local --file "${tmp_cfg}" >/dev/null \
+      || warn "Could not remove the retired auto_update setting from ${local_cfg}"
+    rm -f "${tmp_cfg}"
+  fi
+# An older version (--kirocrew-version) does not know that name and updates
+# itself unless this is off.
+elif kirocrew config set --local auto_update false >/dev/null 2>&1; then
+  ok "auto_update=false (config.local.json)"
 else
-  warn "overnight_update not written — check: kirocrew config pending list"
+  warn "Self-update setting not written — check: kirocrew config pending list"
 fi
 
 # ── Step 11: Install pip extras ──────────────────────────────────────────────
@@ -941,16 +945,28 @@ fi
 # shortcut: a rule that a later Kiro Crew adds is not turned on by a re-run;
 # compare the rule ids when the pinned version changes.
 #
-# denied_write merges into the file, so the owner's own rules are kept.
-denied_write() {  # JQ_FILTER
-  local file="${KIROCREW_CFG_DIR}/denied_commands.json" tmp sig
+# An edit that Kiro Crew already holds for review is the owner's to judge: the
+# step then changes nothing and says so.
+KIROCREW_DENIED_FILE="${KIROCREW_CFG_DIR}/denied_commands.json"
+# denied_held_sig — the signature of a held edit of the file, or nothing.
+# shortcut: read from the `config pending` text; switch to a deny-list write
+# command when Kiro Crew has one.
+denied_held_sig() {
+  kirocrew config pending list 2>/dev/null \
+    | awk '$1 == "Apply:" && $(NF-1) == "denied_commands.json" { print $NF; exit }' || true
+}
+# denied_write JQ_FILTER — merge into the file, so the owner's own rules stay.
+denied_write() {
+  local file="${KIROCREW_DENIED_FILE}" tmp sig
   mkdir -p "${KIROCREW_CFG_DIR}"
   tmp="$(mktemp)"
-  if [[ ! -s "${file}" ]]; then
-    jq -n "{} | $1" > "${tmp}" || fail "could not write ${file}"
-  elif ! jq "$1" "${file}" > "${tmp}" 2>/dev/null; then
-    warn "${file} is not valid JSON; kept as ${file}.invalid and written new"
-    cp -p "${file}" "${file}.invalid"
+  if [[ -s "${file}" ]] && ! jq -se 'length == 1 and (.[0] | type == "object")' "${file}" &>/dev/null; then
+    warn "${file} is not one JSON object; kept as ${file}.invalid and written new"
+    mv "${file}" "${file}.invalid"
+  fi
+  if [[ -s "${file}" ]]; then
+    jq "$1" "${file}" > "${tmp}" || fail "could not write ${file}"
+  else
     jq -n "{} | $1" > "${tmp}" || fail "could not write ${file}"
   fi
   mv "${tmp}" "${file}"
@@ -958,22 +974,33 @@ denied_write() {  # JQ_FILTER
   chmod 600 "${file}"
   # Kiro Crew holds a settings file edited by another program for review, and
   # a held edit is not in effect. No `kirocrew` command writes this file, so
-  # accept the edit the way Kiro Crew offers.
-  # shortcut: reads the signature from the `config pending` text; switch to a
-  # deny-list write command when Kiro Crew has one.
-  sig="$(kirocrew config pending list 2>/dev/null \
-    | awk '$1 == "Apply:" && $(NF-1) == "denied_commands.json" { print $NF; exit }' || true)"
+  # accept this edit the way Kiro Crew offers.
+  sig="$(denied_held_sig)"
   if [[ -n "${sig}" ]]; then
     kirocrew config pending apply denied_commands.json "${sig}" >/dev/null \
       || fail "kirocrew config pending apply denied_commands.json failed"
   fi
 }
-if [[ "${PACK_ARG_PROFILE:-}" == "builder" ]]; then
+# denied_need_on — 0 when the rules have to be turned on: the owner has not
+# decided about them on 0.17 (no enabled_ids list), nor turned them all off.
+# On a builder box only when it comes from before 0.17 with the rules on,
+# which its owner chose.
+denied_need_on() {
+  if [[ "${KIROCREW_PROFILE:-}" == "builder" ]] \
+     && { [[ -z "${KIROCREW_HAVE:-}" ]] || kirocrew_harness_version_ge "${KIROCREW_HAVE}" 0.17; }; then
+    return 1
+  fi
+  ! jq -e '(.disable_all | . != null and . != false) or (.enabled_ids | type == "array")' "${KIROCREW_DENIED_FILE}" &>/dev/null
+}
+if [[ -n "$(denied_held_sig)" ]]; then
+  step "Kiro Crew's built-in deny rules"
+  warn "Not changed: ${KIROCREW_DENIED_FILE} was edited outside Kiro Crew and waits for your review."
+  warn "Run 'kirocrew config pending list', apply or discard the edit, then run this pack again."
+elif [[ "${PACK_ARG_PROFILE:-}" == "builder" ]]; then
   step "Configuring denied_commands (builder profile — disable_all=true)"
   denied_write '.disable_all = true'
   ok "Built-in deny rules off (builder profile, denied_commands.json, disable_all=true)"
-elif [[ "${KIROCREW_PROFILE:-}" != "builder" ]] \
-     && ! jq -e '.disable_all == true or has("enabled_ids")' "${KIROCREW_CFG_DIR}/denied_commands.json" &>/dev/null; then
+elif denied_need_on; then
   step "Turning on Kiro Crew's built-in deny rules (${KIROCREW_PROFILE:-no} profile)"
   denied_ids="$("$(kirocrew_python)" -I -c '
 import json
@@ -981,7 +1008,12 @@ from kiro_crew.security import BUILTIN_DENIED_RULES
 print(json.dumps([rule.id for rule in BUILTIN_DENIED_RULES]))')" \
     || fail "could not read Kiro Crew's built-in deny rules"
   denied_write ".enabled_ids = ${denied_ids}"
-  ok "Built-in deny rules on: $(jq length <<< "${denied_ids}") (denied_commands.json, change them in Settings > Security)"
+  # Ask Kiro Crew what is in force, not the file.
+  denied_on="$(kirocrew security deny-list 2>/dev/null | grep -c '✗' || true)"
+  denied_want="$(jq --argjson ids "${denied_ids}" '($ids - (.disabled_ids // [])) | length' "${KIROCREW_DENIED_FILE}")"
+  (( denied_on >= denied_want )) \
+    || fail "Kiro Crew enforces ${denied_on} of ${denied_want} built-in deny rules after they were turned on (${KIROCREW_DENIED_FILE})"
+  ok "Built-in deny rules on: ${denied_on} (change them in Settings > Security)"
 fi
 
 # Step 15c: Telegram channel wiring (opt-in via wizard)
