@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# tests/test-uninstall-tf-state.sh — uninstall.sh runs terraform only on a state
+# file in this account's own bucket that names HashiCorp providers only.
+# No AWS: `aws` is a stub.
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PASS=0; FAIL=0
+check() { if [[ "$2" == "$3" ]]; then echo "  ok: $1"; PASS=$((PASS + 1)); else echo "  FAIL: $1: got '$2', want '$3'"; FAIL=$((FAIL + 1)); fi; }
+
+# shellcheck disable=SC1090
+source <(sed -n '/^# The bucket name can come from a VPC tag/,/^# Phase: Banner/p' "$REPO_ROOT/uninstall.sh")
+
+_TF_BUCKET=b ACCOUNT_ID=123456789012; SCAN_REGION=us-east-1; _TF_KEY=lowkey/terraform.tfstate
+OWNER=123456789012; STATE=""
+aws() {
+  case "$1 $2" in
+    "s3api head-bucket"|"s3api head-object") [[ " $* " == *" --expected-bucket-owner ${OWNER} "* ]] ;;
+    "s3 cp") printf '%s' "$STATE" ;;
+    *) return 1 ;;
+  esac
+}
+exists() { _TF_BUCKET="$1"; tf_state_exists && echo yes || echo no; }
+providers() { STATE="$1"; tf_state_providers_ok && echo yes || echo no; }
+P='provider[\"registry.terraform.io/hashicorp/aws\"]'
+
+echo "terraform state checks"
+check "own bucket is used" "$(exists lowkey-tfstate-123456789012)" yes
+OWNER=999999999999
+check "a bucket of another account is not used" "$(exists lowkey-tfstate-123456789012)" no
+OWNER=123456789012
+check "a bucket name with a quote is not used" "$(exists 'x" evil = "y')" no
+check "HashiCorp providers pass" "$(providers "{\"version\":4,\"resources\":[{\"provider\":\"$P\"},{\"provider\":\"module.net.$P.west\"}]}")" yes
+check "an empty state passes" "$(providers '{"version":4,"resources":[]}')" yes
+check "another provider is refused" "$(providers "{\"version\":4,\"resources\":[{\"provider\":\"$P\"},{\"provider\":\"provider[\\\"registry.terraform.io/evil/aws\\\"]\"}]}")" no
+check "another registry is refused" "$(providers '{"version":4,"resources":[{"provider":"provider[\"evil.example/hashicorp/aws\"]"}]}')" no
+check "a resource with no provider is refused" "$(providers '{"version":4,"resources":[{"type":"x"}]}')" no
+check "an old state version is refused" "$(providers '{"version":3,"modules":[]}')" no
+check "a file that is not JSON is refused" "$(providers 'not json')" no
+check "an empty download is refused" "$(providers '')" no
+
+echo "passed: $PASS, failed: $FAIL"
+[[ "$FAIL" -eq 0 ]]
