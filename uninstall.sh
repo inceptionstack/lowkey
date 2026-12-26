@@ -107,10 +107,25 @@ resolve_tf_state() {
   fi
 }
 
+# The bucket name can come from a VPC tag, which others in the account can set.
+# Use a bucket only when its name is well formed and this account owns it.
+own_bucket_exists() {
+  [[ "$1" =~ ^[a-z0-9.-]+$ ]] \
+    && aws s3api head-bucket --bucket "$1" --expected-bucket-owner "$ACCOUNT_ID" --region "$SCAN_REGION" &>/dev/null
+}
+
 # Check if TF state file exists at the resolved location.
 tf_state_exists() {
-  aws s3api head-bucket --bucket "$_TF_BUCKET" --region "$SCAN_REGION" &>/dev/null \
-    && aws s3api head-object --bucket "$_TF_BUCKET" --key "$_TF_KEY" --region "$SCAN_REGION" &>/dev/null
+  own_bucket_exists "$_TF_BUCKET" && [[ "$_TF_KEY" =~ ^[A-Za-z0-9._/-]+$ ]] \
+    && aws s3api head-object --bucket "$_TF_BUCKET" --key "$_TF_KEY" --expected-bucket-owner "$ACCOUNT_ID" --region "$SCAN_REGION" &>/dev/null
+}
+
+# Terraform downloads and runs every provider that the state names. lowkey only
+# ever used HashiCorp's own. An unknown state version fails the check, and
+# so does a key such as "Provider": Terraform reads it, jq does not.
+tf_state_providers_ok() {
+  aws s3 cp "s3://${_TF_BUCKET}/${_TF_KEY}" - --region "$SCAN_REGION" 2>/dev/null \
+    | jq -e 'all((., .resources[]) | keys[]; test("^[a-z_]+$")) and .version == 4 and all(.resources[]?.provider; test("^(module\\.[A-Za-z0-9_-]+\\.)*provider\\[\"registry\\.terraform\\.io/hashicorp/[a-z0-9-]+\"\\](\\.[A-Za-z0-9_-]+)?$"))' &>/dev/null
 }
 
 # ============================================================================
@@ -534,6 +549,8 @@ try_terraform_destroy() {
   resolve_tf_state "$idx"
   tf_state_exists || { warn "TF state not found at s3://${_TF_BUCKET}/${_TF_KEY}"; return 1; }
 
+  tf_state_providers_ok || { warn "TF state cannot be read (needs jq), or names a provider that lowkey does not use. Not running terraform on it."; return 1; }
+
   info "Using terraform destroy (state: s3://${_TF_BUCKET}/${_TF_KEY})"
 
   local tf_dir; tf_dir="$(mktemp -d)/lowkey"
@@ -787,7 +804,7 @@ offer_state_cleanup() {
 
     # TF state bucket (tagged or conventional)
     resolve_tf_state "$i"
-    if aws s3api head-bucket --bucket "$_TF_BUCKET" --region "$SCAN_REGION" &>/dev/null; then
+    if own_bucket_exists "$_TF_BUCKET"; then
       found=true; buckets+=("$_TF_BUCKET")
       echo -e "    Terraform state bucket: ${YELLOW}${_TF_BUCKET}${NC}"
     fi
