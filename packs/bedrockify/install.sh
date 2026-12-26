@@ -77,7 +77,19 @@ if command -v bedrockify &>/dev/null; then
   log "bedrockify already installed (${BEDROCKIFY_EXISTING}) — updating"
 fi
 
-curl -fsSL https://raw.githubusercontent.com/inceptionstack/bedrockify/main/install.sh | bash
+# Pin to tested version — update deliberately. The hashes are from the
+# release's checksums.txt: update them together with the version.
+BEDROCKIFY_PIN="v0.4.0"
+case "$(uname -m)" in
+  aarch64|arm64) _arch="arm64"; _sha="93a966f7d069a43825132c985333ea365c0f0266f38641d819663690fc204ff9" ;;
+  x86_64|amd64)  _arch="amd64"; _sha="3bc282aba56f8d2181339607c7ade200774052efd9ef99386869a617f5dc3579" ;;
+  *) fail "No bedrockify binary for $(uname -m)" ;;
+esac
+_tmp="$(mktemp)"
+download_verified "https://github.com/inceptionstack/bedrockify/releases/download/${BEDROCKIFY_PIN}/bedrockify-linux-${_arch}" "${_sha}" "${_tmp}" \
+  || fail "bedrockify ${BEDROCKIFY_PIN} could not be downloaded and checked"
+sudo install -m 0755 "${_tmp}" /usr/local/bin/bedrockify
+rm -f "${_tmp}"
 
 # Ensure binary is on PATH
 if ! command -v bedrockify &>/dev/null; then
