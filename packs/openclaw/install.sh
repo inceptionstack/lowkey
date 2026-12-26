@@ -101,7 +101,7 @@ ok "node found: ${NODE_VERSION}"
 step "Installing OpenClaw"
 
 # Pin to tested version for stability — update deliberately
-OPENCLAW_VERSION="2026.6.11"
+OPENCLAW_VERSION="2026.12.18"
 npm install -g "openclaw@${OPENCLAW_VERSION}"
 
 # Reshim if mise is available
@@ -125,16 +125,21 @@ ok "OpenClaw installed: ${OC_VERSION}"
 # external plugin. Without it every LLM request fails with:
 #   "No API provider registered for api: bedrock-converse-stream"
 step "Installing Bedrock provider plugin"
-# Idempotent: install if missing, update if already present
-if openclaw plugins list 2>/dev/null | grep -q "amazon-bedrock"; then
-  openclaw plugins update @openclaw/amazon-bedrock-provider \
-    && ok "@openclaw/amazon-bedrock-provider updated" \
-    || warn "Bedrock plugin update failed (non-fatal — existing version still active)"
-else
-  openclaw plugins install @openclaw/amazon-bedrock-provider \
-    && ok "@openclaw/amazon-bedrock-provider installed" \
-    || { warn "Bedrock provider plugin install failed — gateway will not start"; exit 1; }
+# Same version as OpenClaw: a newer plugin refuses an older OpenClaw.
+# --force also replaces the copy an earlier run installed.
+# A config from an older OpenClaw can hold keys this version refuses, and then
+# every command stops ("OpenClaw config is invalid"). Doctor rewrites those.
+if [[ -f "${HOME}/.openclaw/openclaw.json" ]] && ! openclaw config validate &>/dev/null; then
+  log "Existing OpenClaw config is from another version — running openclaw doctor --fix"
+  # Doctor needs the state directory for itself; the gateway is started again below.
+  XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user stop openclaw-gateway.service 2>/dev/null || true
+  timeout 600 openclaw doctor --fix --non-interactive </dev/null \
+    || warn "openclaw doctor --fix did not finish cleanly"
 fi
+openclaw plugins install --force --pin --accept-capabilities \
+    "npm:@openclaw/amazon-bedrock-provider@${OPENCLAW_VERSION}" \
+  && ok "@openclaw/amazon-bedrock-provider ${OPENCLAW_VERSION} installed" \
+  || { warn "Bedrock provider plugin install failed — gateway will not start"; exit 1; }
 
 # ── Workspace and state dir ───────────────────────────────────────────────────
 step "Workspace setup"
