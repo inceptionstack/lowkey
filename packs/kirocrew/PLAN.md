@@ -53,7 +53,7 @@ Source: https://kiro.dev/docs/crew/installation.md
 
 | Step | Description | Notes |
 |------|-------------|-------|
-| 6 | Discover Python ≥ 3.12 for optional pipx | KiroCrew v0.7.2 requires Python 3.12+. The official installer provisions a managed CPython 3.12 by default, so a host such as Ubuntu 22.04 may have no supported system interpreter and still install successfully. |
+| 6 | Discover Python ≥ 3.12 for optional pipx | KiroCrew v0.15.0 requires Python 3.12+. The official installer provisions a managed CPython 3.12 by default, so a host such as Ubuntu 22.04 may have no supported system interpreter and still install successfully. |
 | 7 | Install pipx (if not present) | KiroCrew installer prefers pipx; pre-install for cleaner management |
 | 8 | Run upstream KiroCrew installer | `curl -fsSL https://download.crew.kiro.dev/cli.sh \| sh -s -- --channel <channel> [--version <ver>]` |
 | 9 | Verify `kirocrew` binary in PATH | `kirocrew --version`; fail with actionable message if not found |
@@ -143,8 +143,8 @@ params:
     description: "KiroCrew release channel (stable | nightly | insider)"
     default: "stable"  # confirmed by Roy 2026-08-05
   - name: kirocrew-version
-    description: "Pin KiroCrew to the published v0.7.2 artifact on the stable channel"
-    default: "0.7.2"
+    description: "Pin KiroCrew to the published v0.15.0 artifact on the stable channel"
+    default: "0.15.0"
   - name: extras
     description: "Comma-separated pip extras to install after wheel (voice, aws)"
     default: "aws,voice"  # confirmed by Roy 2026-08-05
@@ -334,7 +334,7 @@ TimeoutStartSec=300
 TimeoutStopSec=30
 KillSignal=SIGINT
 
-# Hardening
+# Hardening. install.sh removes this line and the next for the builder profile (see below)
 NoNewPrivileges=true
 # No mount-namespace directives (ProtectSystem/ProtectHome/ReadWritePaths/
 # PrivateTmp): KiroCrew 0.7+ refuses owner tokens to callers outside the
@@ -527,7 +527,8 @@ Offline tests (no network, no sudo):
 - File exists at resources/kirocrew-gateway.service
 - Contains `__PORT__` and `__HOME__` placeholders
 - Has `User=ec2-user`
-- Has NoNewPrivileges and no mount-namespace directives (test.sh enforces)
+- Template has NoNewPrivileges and no mount-namespace directives (test.sh enforces)
+- Installed unit: no NoNewPrivileges on the builder profile, also after a bare re-run; kept on every other profile (test.sh runs step 16 for each)
 
 ### Registry consistency
 - `kirocrew` in registry.yaml
@@ -553,8 +554,48 @@ Offline tests (no network, no sudo):
 - No additional secrets needed — KiroCrew reuses the same `KIRO_API_KEY` env var
 - Channel validation: accept only `stable|nightly|insider` (matches upstream); reject with exit 2
 - systemd unit: NoNewPrivileges only; mount-namespace hardening removed for KiroCrew 0.7+ owner-token checks
+- **Builder profile: the agent can become root.** See "Builder profile: limits on the machine" below.
 - Shell profile at `/etc/profile.d/kirocrew.sh` is world-readable — must NEVER contain secrets
 - `~/.kiro/crew/.env` (credentials file) inherits default umask; consider explicit chmod 600 in setup
+
+### Builder profile: limits on the machine
+
+A builder machine is meant to be changed by the agent, root included. **An agent
+on a builder KiroCrew machine can become root** (`sudo` without a password from
+any chat). Every other profile keeps the limits.
+
+Removed on builder (every other profile keeps them):
+
+| Limit | Where | Why removed |
+|---|---|---|
+| `NoNewPrivileges=true` in the gateway unit | template `resources/kirocrew-gateway.service:27`, taken out at `install.sh:1050-1071` | Every agent shell is a child of the gateway; under the flag the kernel refuses setuid, so `sudo` fails although sudoers allows it |
+| Agent sandbox (`agent.sandbox`) | `install.sh:930-938` sets `off` | Was already off on builder; the agent needs the whole filesystem |
+| Command deny list (`denied_commands.json`) | `install.sh:955-987` sets `disable_all=true` | Was already off on builder |
+
+The unit is written on every pack run, the profile is handed over only on the
+first. Step 16 therefore goes by `KIROCREW_PROFILE` (`options.sh:113`): the
+profile of this run, else the remembered one. A bare re-run on a builder box
+keeps the flag off; a re-run that is handed another profile puts it back.
+The profile is remembered only at the end of a whole run. When no profile is
+known at all (a first builder run died after step 16, then a bare re-run),
+step 16 reads the installed unit and keeps it without the flag if it has none.
+A gateway that is already running keeps the unit it was started with: after a
+re-run that changed the unit, `sudo systemctl restart kirocrew-gateway`.
+
+Left in place on builder:
+
+| Limit | Where | Why left |
+|---|---|---|
+| Codex sandbox floor (`agent.harness_sandbox.codex=auto`) | `harness.sh:121-130`, called at `install.sh:905-911` | Kiro Crew refuses to start Codex without a sandbox; removing it breaks Codex chats |
+| Claude Code `--tool-approvals ask` | `harness.sh:163-165` | Keeps Kiro Crew's own approval, deny and audit steps in the path; with the deny list off it blocks no command |
+| `User=ec2-user` / `Group=ec2-user` in the unit | `resources/kirocrew-gateway.service:8-9` | Not a limit once `sudo` works; owner-token checks and file ownership need the gateway to be ec2-user |
+| Mode 600 on `.env`, `config.local.json`, `denied_commands.json`, `~/.codex/config.toml` | `install.sh:400`, `:433`, `:744`, `:974`, `:1015`, `:1029`, `harness.sh:187` | Owned by ec2-user, the user the agent runs as: they hide secrets from other users, they do not stop the agent |
+| `no-new-privileges` on Kiro Crew cron `--command` jobs | Kiro Crew itself (its own wrapper around the zero-token shell), not this repo | Not set by the deploy and not ours to change: `sudo` still fails in a cron `--command` job on builder, whatever `agent.sandbox` says. Agent chats are free. Seen on live machines |
+| Mount-namespace directives | none in the unit or `kirocrew-gateway.service.d/10-playwright.conf` | Nothing to remove |
+
+Not proven by test.sh: `sudo -n true` from a real agent shell. That needs a
+live builder machine (`systemctl show kirocrew-gateway -p NoNewPrivileges`
+prints `no`, then `sudo -n true` in a chat).
 
 ---
 
@@ -567,7 +608,7 @@ Offline tests (no network, no sudo):
 | V3-L1 | ExecStart hardcodes binary path | Fixed: uses `__BINPATH__` placeholder, resolved via `command -v kirocrew` at install time |
 | V3-L2 | Step 10 extras path | Fixed: will use resolved path (same as V3-L1 logic) |
 | V3-N1 | pipx inject vs extras syntax | Noted: implementer maps extras→packages (voice→boto3,amazon-transcribe; aws→boto3) |
-| H1 | KiroCrew Python version claim | Updated for v0.7.2: the wheel requires Python 3.12+, while hosts with older system Python delegate to the upstream managed-CPython path. |
+| H1 | KiroCrew Python version claim | Updated for v0.15.0: the wheel requires Python 3.12+, while hosts with older system Python delegate to the upstream managed-CPython path. |
 | H2 | Installer URL resilience | Added: clear fail message with actionable hints (DNS/proxy/firewall) |
 | H3 | Missing --model flag | Fixed: arg parser accepts `--model` and ignores with informational log |
 | H4 | Venv path wrong | Fixed: `~/.kiro/crew-venv` (beside data home, not inside — matches upstream) |

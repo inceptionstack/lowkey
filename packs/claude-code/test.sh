@@ -406,6 +406,58 @@ assert all(isinstance(x, str) for x in d['permissions']['allow'])
     fail "settings merge: temp file not created with restrictive permissions"
   fi
 
+  # --tool-approvals ask: Bedrock env written, no approval rule added, existing rules kept
+  rm -f "${TMP_SETTINGS}"
+  SETTINGS_FILE="${TMP_SETTINGS}" CC_REGION="us-east-1" CC_MODEL="m" CC_HAIKU_MODEL="h" \
+    CC_ACCESS="bedrock" CC_TOOL_APPROVALS="ask" python3 -c "${MERGE_PY}" 2>/dev/null || true
+  if python3 -c "
+import json
+d = json.load(open('${TMP_SETTINGS}'))
+assert d['env']['CLAUDE_CODE_USE_BEDROCK'] == '1'
+assert 'permissions' not in d, d
+" 2>/dev/null; then
+    pass "settings merge: --tool-approvals ask writes the Bedrock env and no approval rule"
+  else
+    fail "settings merge: --tool-approvals ask must not add permissions"
+  fi
+  printf '{"permissions":{"allow":["Read(*)"]}}\n' > "${TMP_SETTINGS}"
+  SETTINGS_FILE="${TMP_SETTINGS}" CC_REGION="us-east-1" CC_MODEL="m" CC_HAIKU_MODEL="h" \
+    CC_ACCESS="bedrock" CC_TOOL_APPROVALS="ask" python3 -c "${MERGE_PY}" 2>/dev/null || true
+  if python3 -c "
+import json
+d = json.load(open('${TMP_SETTINGS}'))
+assert d['permissions']['allow'] == ['Read(*)'], d
+" 2>/dev/null; then
+    pass "settings merge: --tool-approvals ask keeps the user's own rules"
+  else
+    fail "settings merge: --tool-approvals ask changed existing rules"
+  fi
+
+  # --access login: no Bedrock key written; pack-managed Bedrock keys removed, other env kept
+  printf '{"env":{"CLAUDE_CODE_USE_BEDROCK":"1","AWS_REGION":"us-east-1","ANTHROPIC_MODEL":"m","MY_VAR":"keep"}}\n' > "${TMP_SETTINGS}"
+  SETTINGS_FILE="${TMP_SETTINGS}" CC_REGION="us-east-1" CC_MODEL="m" CC_HAIKU_MODEL="h" \
+    CC_ACCESS="login" python3 -c "${MERGE_PY}" 2>/dev/null || true
+  if python3 -c "
+import json
+env = json.load(open('${TMP_SETTINGS}')).get('env', {})
+for k in ('CLAUDE_CODE_USE_BEDROCK', 'AWS_REGION', 'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL'):
+    assert k not in env, k
+assert env.get('MY_VAR') == 'keep'
+" 2>/dev/null; then
+    pass "settings merge: --access login leaves no Bedrock setting and keeps other env"
+  else
+    fail "settings merge: --access login left Bedrock settings or dropped user env"
+  fi
+
+  for bad in "--access apikey" "--tool-approvals yes"; do
+    # shellcheck disable=SC2086
+    if ( bash "${INSTALL}" ${bad} >/dev/null 2>&1 ); then
+      fail "install.sh accepted ${bad}"
+    else
+      pass "install.sh refuses ${bad}"
+    fi
+  done
+
   rm -f "${TMP_SETTINGS}"
 else
   skip "settings merge tests: python3 not available"
@@ -504,6 +556,34 @@ if grep -q 'mkdir -p' "${INSTALL}"; then
   pass "install.sh uses mkdir -p for directory creation"
 else
   fail "install.sh does not use mkdir -p"
+fi
+
+# A second run: the pinned version is already here → the installer is not run.
+# The install step is cut out of install.sh and run with claude/curl/bash stubbed.
+CC_STEP="$(sed -n '/^step "Installing Claude Code"/,/^if ! command -v claude/p' "${INSTALL}" | sed '1d;$d')"
+cc_step_unit() {  # HAVE WANT → prints the commands the step ran
+  ( set -euo pipefail
+    HOME="$(mktemp -d)"; CC_VERSION="$2"
+    ok() { :; }; log() { :; }
+    curl() { echo "curl"; }; bash() { echo "installer ${*:2}"; }; rm() { :; }
+    if [[ -n "$1" ]]; then eval "claude() { echo \"$1 (Claude Code)\"; }"
+    else command() { [[ "$2" != claude ]] && builtin command "$@"; }; fi  # hide a real one
+    eval "${CC_STEP}" )
+}
+if [[ -n "${CC_STEP}" && -z "$(cc_step_unit 2.1.332 2.1.332)" ]]; then
+  pass "pinned Claude Code already installed: installer not run"
+else
+  fail "pinned Claude Code already installed, but the step ran: $(cc_step_unit 2.1.332 2.1.332 | tr '\n' ';')"
+fi
+if [[ "$(cc_step_unit 2.1.100 2.1.332 | tr '\n' ';')" == "curl;installer 2.1.332;" ]]; then
+  pass "Claude Code below the pin: installer runs with the pinned version"
+else
+  fail "Claude Code below the pin was not upgraded: $(cc_step_unit 2.1.100 2.1.332 | tr '\n' ';')"
+fi
+if [[ "$(cc_step_unit "" 2.1.332 | tr '\n' ';')" == "curl;installer 2.1.332;" ]]; then
+  pass "no Claude Code on the box: installer runs (first install)"
+else
+  fail "first install did not run the installer: $(cc_step_unit "" 2.1.332 | tr '\n' ';')"
 fi
 
 # ── Test: claude command available (LIVE — skippable) ─────────────────────────

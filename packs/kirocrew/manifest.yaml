@@ -26,7 +26,7 @@ params:
     default: "stable"
   - name: kirocrew-version
     description: "KiroCrew version passed to the upstream installer as --version. Pinned by default; an empty value does NOT float to the channel's latest, because pack_config_get falls back to the pinned default whenever the configured value is empty. This is the published ARTIFACT version, verified independently of the GitHub release tag. It must match the channel because both values form cli/<channel>/<version>/cli-manifest.json; before changing the pin, confirm that feed/<channel>/latest-cli.json, the manifest, and its wheel URL all publish the exact version."
-    default: "0.7.2"
+    default: "0.15.0"
   - name: extras
     description: "Comma-separated pip extras to install after wheel (voice, aws)"
     default: "aws,voice"
@@ -39,6 +39,15 @@ params:
   - name: kirocrew-home
     description: "Override KiroCrew data home (env: KIROCREW_HOME)"
     default: ""
+  - name: harness
+    description: "Code harness new chats start on (kiro-cli | claude-code | codex-cli). Empty means not chosen: Kiro CLI, and the pack changes nothing. claude-code and codex-cli are installed by their own packs plus the ACP adapter Kiro Crew needs."
+    default: ""
+  - name: harness-access
+    description: "Model access for the claude-code and codex-cli harnesses (bedrock | login). bedrock uses the instance role, no key is stored. login configures no credentials: sign in on the instance. Empty means bedrock."
+    default: ""
+  - name: harness-model
+    description: "Default model of the first agent (Kiro Crew agent.model). Empty picks a default per harness and access: claude-code on bedrock us.anthropic.claude-sonnet-5-5, codex-cli on bedrock openai.gpt-6.2-sol, codex-cli on login gpt-5.4, otherwise the harness's own default."
+    default: ""
 
 health_check:
   command: "kiro-cli --version && kirocrew --version"
@@ -48,6 +57,7 @@ provides:
   commands:
     - kiro-cli
     - kirocrew
+    - gh
   services:
     - kirocrew-gateway
 
