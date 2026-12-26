@@ -27,6 +27,19 @@
         "lambda:GetFunction"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "DenyParameterAndCommandValues",
+      "Effect": "Deny",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParametersByPath",
+        "ssm:GetParameterHistory",
+        "ssm:GetCommandInvocation",
+        "ssm:ListCommandInvocations"
+      ],
+      "Resource": "*"
     }
   ]
 }

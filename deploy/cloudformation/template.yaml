@@ -981,7 +981,10 @@ Resources:
               Service: ec2.amazonaws.com
             Action: sts:AssumeRole
       ManagedPolicyArns:
-        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        # Session Manager and Run Command. AWS's AmazonSSMManagedInstanceCore
+        # without ssm:GetParameter(s): that one lets every profile read all
+        # Parameter Store values in the account, SecureStrings included.
+        - arn:aws:iam::aws:policy/AmazonSSMManagedEC2InstanceDefaultPolicy
         - !If [IsBuilder, 'arn:aws:iam::aws:policy/AdministratorAccess', !Ref 'AWS::NoValue']
         - !If [IsAccountAssistant, 'arn:aws:iam::aws:policy/ReadOnlyAccess', !Ref 'AWS::NoValue']
       Policies:
@@ -1181,7 +1184,7 @@ Resources:
               - bedrock:ListInferenceProfiles
             Resource: '*'
 
-  # Deny policy for account_assistant - secrets, S3 objects, Lambda code
+  # Deny policy for account_assistant - secrets, parameter values, command output, S3 objects, Lambda code
   AccountAssistantDenyPolicy:
     Type: AWS::IAM::Policy
     Condition: IsAccountAssistant
@@ -1247,6 +1250,18 @@ Resources:
             Effect: Deny
             Action:
               - lambda:GetFunction
+            Resource: '*'
+          # Parameter values, and the output of commands run on instances:
+          # both can hold secrets. Names and command lists stay readable.
+          - Sid: DenyParameterAndCommandValues
+            Effect: Deny
+            Action:
+              - ssm:GetParameter
+              - ssm:GetParameters
+              - ssm:GetParametersByPath
+              - ssm:GetParameterHistory
+              - ssm:GetCommandInvocation
+              - ssm:ListCommandInvocations
             Resource: '*'
 
   # Inline policy for personal_assistant (Bedrock + SSM connectivity + STS only)
