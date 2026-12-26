@@ -300,7 +300,7 @@ Parameters:
     Type: String
     Default: ''
     AllowedValues: ['', 'kiro-cli', 'claude-code', 'codex-cli']
-    Description: "KiroCrew pack only: the code harness new chats start on. Empty or 'kiro-cli' = Kiro CLI (default). 'claude-code' and 'codex-cli' are Experimental in Kiro Crew; the pack installs the CLI and its ACP adapter. 'codex-cli' keeps Kiro Crew's sandbox on."
+    Description: "KiroCrew pack only: the code harness new chats start on. Empty or 'kiro-cli' = Kiro Crew's own Kiro agent (default). 'claude-code' and 'codex-cli' are Experimental in Kiro Crew; the pack installs the CLI and its ACP adapter. 'codex-cli' keeps Kiro Crew's sandbox on."
 
   KirocrewHarnessAccess:
     Type: String

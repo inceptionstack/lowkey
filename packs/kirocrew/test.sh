@@ -1948,7 +1948,7 @@ wiz_h_case() {  # wiz_h_case NAME WANT ARGS...
 }
 CC_PRE="Claude Code (default, experimental)"
 wiz_h_case "Enter → Claude Code on Bedrock, Sonnet 5.5" "claude-code|bedrock|us.anthropic.claude-sonnet-5-5|${CC_PRE}" ""
-wiz_h_case "Kiro CLI picked by hand still works"        "|||${CC_PRE}"                                "Kiro CLI"
+wiz_h_case "Kiro agent picked by hand still works"        "|||${CC_PRE}"                                "Kiro agent"
 wiz_h_case "Codex picked by hand still works"           "codex-cli|bedrock|openai.gpt-6.2-sol|${CC_PRE}"  "Codex"
 wiz_h_case "menu fails (Escape) → the preselected Claude Code" "claude-code|bedrock|us.anthropic.claude-sonnet-5-5|" "" "" false 1
 wiz_h_case "-y, no harness flag → Kiro CLI, nothing asked (headless default unchanged)" "|||" "" "" true
