@@ -8,7 +8,10 @@ on:
       - 'tests/**'
       - 'scripts/**'
       - 'deploy/**'
+      - 'bootstraps/**'
+      - 'profiles/**'
       - 'install.sh'
+      - 'uninstall.sh'
       - '.github/workflows/pack-tests.yml'
   pull_request:
     paths:
@@ -16,7 +19,11 @@ on:
       - 'tests/**'
       - 'scripts/**'
       - 'deploy/**'
+      - 'bootstraps/**'
+      - 'profiles/**'
       - 'install.sh'
+      - 'uninstall.sh'
+      - '.github/workflows/pack-tests.yml'
 
 permissions:
   contents: read
@@ -28,7 +35,9 @@ jobs:
       tests: ${{ steps.find.outputs.tests }}
       has_tests: ${{ steps.find.outputs.has_tests }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Discover test scripts
         id: find
@@ -53,14 +62,17 @@ jobs:
       matrix:
         test: ${{ fromJson(needs.discover.outputs.tests) }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install test prereqs
-        run: python3 -m pip install --quiet pyyaml
+        run: python3 -m pip install --quiet pyyaml==6.0.3
 
       - name: Run ${{ matrix.test }}
         run: |
-          chmod +x "${{ matrix.test }}"
-          bash "${{ matrix.test }}"
+          chmod +x "$TEST"
+          bash "$TEST"
         env:
           CI: "true"
+          TEST: ${{ matrix.test }}

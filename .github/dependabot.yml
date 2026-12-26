@@ -1,0 +1,14 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: npm
+    directory: /packs/kirocrew/webui-auth-edge
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

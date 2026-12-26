@@ -5,16 +5,17 @@ on:
     branches: [main, 'feature/**']
     paths:
       - 'deploy/cloudformation/**'
-      - 'install.sh'
-      - 'uninstall.sh'
-      - 'tests/test-instance-sizes.sh'
+      - '**.sh'
+      - 'scripts/**'
+      - '.claude/skills/**/scripts/**'
       - '.github/workflows/validate.yml'
   pull_request:
     paths:
       - 'deploy/cloudformation/**'
-      - 'install.sh'
-      - 'uninstall.sh'
-      - 'tests/test-instance-sizes.sh'
+      - '**.sh'
+      - 'scripts/**'
+      - '.claude/skills/**/scripts/**'
+      - '.github/workflows/validate.yml'
 
 permissions:
   contents: read
@@ -23,7 +24,9 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Bash syntax check
         run: |
@@ -33,7 +36,10 @@ jobs:
 
       - name: ShellCheck
         run: |
-          shellcheck --severity=error install.sh uninstall.sh || true
+          # Every tracked shell script, also those with no .sh name or no shebang.
+          { git ls-files '*.sh'; git grep -lIE '^#!.*(bash|/sh|env sh)' -- ':!*.md'; } | sort -u > /tmp/scripts
+          wc -l < /tmp/scripts
+          xargs -d '\n' shellcheck --shell=bash --severity=error < /tmp/scripts
 
       - name: Instance size table tests
         run: bash tests/test-instance-sizes.sh
