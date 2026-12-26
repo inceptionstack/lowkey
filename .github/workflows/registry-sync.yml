@@ -15,6 +15,7 @@ on:
       - 'packs/registry.json'
       - 'scripts/sync-registry'
       - 'tests/test-sync-registry.sh'
+      - '.github/workflows/registry-sync.yml'
 
 permissions:
   contents: read
@@ -24,10 +25,12 @@ jobs:
     name: registry.json in sync with registry.yaml
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install PyYAML
-        run: python3 -m pip install --quiet pyyaml
+        run: python3 -m pip install --quiet pyyaml==6.0.3
 
       - name: sync-registry --check
         run: bash scripts/sync-registry --check

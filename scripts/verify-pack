@@ -271,7 +271,7 @@ if bad:
     warn_c "install.sh doesn't use pack_config_get (OK if no config needed)"
   fi
 
-  # shellcheck (if available)
+  # Run ShellCheck (if available)
   if command -v shellcheck &>/dev/null; then
     if shellcheck -S warning "$install" 2>/dev/null; then
       pass "install.sh passes shellcheck"
