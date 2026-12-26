@@ -104,7 +104,7 @@ step "Installing Codex CLI"
 
 if command -v codex &>/dev/null; then
   CODEX_EXISTING="$(codex --version 2>/dev/null || echo unknown)"
-  log "codex already installed (${CODEX_EXISTING}) — upgrading"
+  log "codex already installed (${CODEX_EXISTING}), wanted ${CODEX_CLI_VERSION} — replacing"
 fi
 
 # Resolve npm install strategy:
