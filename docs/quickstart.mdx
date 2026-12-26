@@ -94,7 +94,7 @@ Pass `-y` (or `--non-interactive`) plus the pack and profile to skip prompts ent
     Each pack has its own logic — systemd service, CLI binary, or both. See the per-agent pages under [Agents](/agents/overview) for specifics.
   </Accordion>
   <Accordion title="Security services turn on (builder / account_assistant)">
-    Security Hub, GuardDuty, Inspector, Access Analyzer, Config recorder. Personal assistant profile keeps them off.
+    Security Hub, GuardDuty, Inspector, Access Analyzer, Config recorder. These are account-wide; the installer warns first and lets you say no (`--security-services off` with `-y`). Personal assistant profile keeps them off.
   </Accordion>
   <Accordion title="Connect via SSM">
     ```bash

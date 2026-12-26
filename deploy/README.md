@@ -30,7 +30,7 @@ The stack creates the following architecture:
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `EnvironmentName` | `openclaw` | Prefix for all resource names |
-| `InstanceType` | `t4g.xlarge` | EC2 instance type (ARM64 Graviton only) |
+| `InstanceType` | `t4g.xlarge` | EC2 instance type (ARM64 Graviton only; `t4g.medium` up to `m7g.16xlarge` with 64 vCPU / 256 GiB) |
 | `ProfileName` | *(required)* | Permission profile: `builder` (AdministratorAccess), `account_assistant` (ReadOnly), `personal_assistant` (Bedrock only) |
 | `ModelMode` | `bedrock` | `bedrock` (IAM), `litellm` (proxy), or `api-key` (direct) |
 | `DefaultModel` | `us.anthropic.claude-sonnet-4-6` | Bedrock model ID |

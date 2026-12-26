@@ -14,12 +14,19 @@ This page lists every flag accepted by `install.sh` (the script you get from `in
 | `--advanced` | Force advanced install mode (prompt for every parameter). |
 | `--pack <name>` | Pre-select agent pack. Valid: `openclaw`, `claude-code`, `codex-cli`, `kiro-cli`, `nemoclaw`, `hermes`, `pi`, `ironclaw`. |
 | `--profile <name>` | Pre-select profile. Valid: `builder`, `account_assistant`, `personal_assistant`. |
+| `--instance-type <type>` | Pre-select the EC2 size. Any profile: `t4g.medium`, `t4g.large`, `t4g.xlarge`. Builder only: `t4g.2xlarge`, `m7g.2xlarge`, `m7g.4xlarge`, `m7g.8xlarge`, `m7g.12xlarge`, `m7g.16xlarge` (64 vCPU, 256 GiB). Default: `t4g.xlarge` for builder, `t4g.medium` for the assistants. An unknown type, or a builder-only size with another profile, fails before anything is deployed. A pack minimum still wins if it is bigger. With `-y` the flag is the consent for the cost; the monthly cost is printed. See [instance sizes and costs](/profiles/builder#instance-sizes). |
 | `--method <cfn>` | Pre-select deploy method. Default: CFN via CLI. |
 | `--kiro-from-secret <id-or-arn>` | Secrets Manager id/arn whose `SecretString` is the Kiro API key (kiro-cli pack, headless mode). |
+| `--kirocrew-harness <name>` | kirocrew pack: code harness new chats start on. Valid: `kiro-cli`, `claude-code`, `codex-cli`. Without the flag, the wizard preselects `claude-code` and a headless `-y` install keeps `kiro-cli`. The pack installs the chosen harness and the adapter Kiro Crew needs. |
+| `--kirocrew-harness-access <type>` | kirocrew pack: model access for `claude-code` / `codex-cli`. Valid: `bedrock` (default; instance role, no key stored), `login` (nothing stored; sign in on the instance after deploy). |
+| `--kirocrew-harness-model <id>` | kirocrew pack: default model of the first agent. Default per harness: `us.anthropic.claude-sonnet-5-5` (Claude Code on Bedrock; the wizard offers Sonnet 5.5, Opus 5.5 and Fable 5.2), `openai.gpt-6.2-sol` (Codex on Bedrock; the wizard offers GPT-6.2 Sol, GPT-6.3 Astra (most expensive), GPT-6.2 Astra and GPT-6.1 Terra), `gpt-5.4` (Codex with login). Any other id still works through this flag. A `429 Too Many Requests` on a model means the account's Bedrock limit for that model is zero or too low; raise it in Service Quotas under Amazon Bedrock ("tokens per minute for" the model). |
 | `--debug-in-repo` | Dev-only: run the installer from the current working directory instead of downloading. |
 | `--test`, `--dry-run` | Run installer end-to-end without provisioning AWS resources. Telemetry tagged `is_test`. |
 | `--auto-rename-account-enabled` | Enable auto-rename of AWS account to `Loki-<name>` in headless (`-y`) mode. No-op in interactive mode (user is always prompted). |
 | `--disable-account-rename` | Skip account rename entirely. Suppresses the interactive rename prompt too. |
+| `--vpc-id <vpc-id>` | Reuse this VPC instead of creating one. The installer stops if it is not usable now. |
+| `--request-vpc-quota-increase` | Headless (`-y`) only: file a VPC quota increase (+5) when the quota is full or has one VPC left. Without it, `-y` never changes an account quota: when no VPC can be created it stops before creating anything and prints the ways forward. In interactive mode you are always asked. |
+| `--security-services <on\|off>` | `builder` / `account_assistant`: turn the five account-wide security services on, or leave all of them as they are (`off`). Default: the wizard asks; `-y` keeps them on and prints the warning and cost first. See [Security services](/reference/security-services). |
 | `--help`, `-h` | Show the help text and exit. |
 
 ## Canonical non-interactive invocations
@@ -43,11 +50,25 @@ This page lists every flag accepted by `install.sh` (the script you get from `in
       --pack codex-cli --profile builder
     ```
   </Tab>
+  <Tab title="Big builder (16 vCPU)">
+    ```bash
+    curl -sfL install.lowkey.run | bash -s -- -y \
+      --pack openclaw --profile builder \
+      --instance-type m7g.4xlarge
+    ```
+  </Tab>
   <Tab title="Kiro CLI headless builder">
     ```bash
     curl -sfL install.lowkey.run | bash -s -- -y \
       --pack kiro-cli --profile builder \
       --kiro-from-secret /lowkey/kiro-api-key
+    ```
+  </Tab>
+  <Tab title="KiroCrew on Claude Code (Bedrock)">
+    ```bash
+    curl -sfL install.lowkey.run | bash -s -- -y \
+      --pack kirocrew --profile builder \
+      --kirocrew-harness claude-code
     ```
   </Tab>
   <Tab title="NemoClaw (must be personal)">
@@ -60,7 +81,7 @@ This page lists every flag accepted by `install.sh` (the script you get from `in
 
 ## Advanced mode flags
 
-In advanced mode the installer prompts for everything interactively — VPC reuse, instance type, data volume size, region, each security service, etc. Pass `--advanced` to force it even with `-y`:
+In advanced mode the installer prompts for everything interactively — VPC reuse, instance type, region, each security service, etc. Pass `--advanced` to force it even with `-y`:
 
 ```bash
 curl -sfL install.lowkey.run | bash -s -- -y \
@@ -71,6 +92,18 @@ curl -sfL install.lowkey.run | bash -s -- -y \
 <Info>
 Advanced mode still honors `-y` for prompts that have a clear default; it only asks for the ones that genuinely need a decision.
 </Info>
+
+## Reusing a VPC
+
+Every `-y` install creates its own VPC. To put a deployment in an existing VPC, name it:
+
+```bash
+curl -sfL install.lowkey.run | bash -s -- -y \
+  --pack openclaw --profile builder \
+  --vpc-id vpc-0abc123
+```
+
+The installer stops if that VPC is not usable now: see [VPC defaults](/reference/simple-mode-defaults#vpc).
 
 ## Connect via SSM
 

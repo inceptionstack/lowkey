@@ -23,7 +23,7 @@ A **profile** controls how much AWS access the agent's EC2 instance has:
 | Profile | IAM | Typical use |
 |---|---|---|
 | `builder` | `AdministratorAccess` | Agent creates/modifies AWS resources (CDK, CloudFormation, deploy work) |
-| `account_assistant` | `ReadOnlyAccess` + targeted writes | Agent explains/audits infra, writes limited docs/tags |
+| `account_assistant` | `ReadOnlyAccess` + Bedrock inference | Agent explains/audits infra |
 | `personal_assistant` | Bedrock-only | Agent runs inference; no AWS API surface |
 
 Profiles also drive defaults: instance size, which security services turn on, whether the agent gets extra tool permissions.

@@ -10,12 +10,19 @@
 #                [--gateway-port 5476]
 #                [--start-gateway true|false]
 #                [--kirocrew-home /path/to/home]
+#                [--harness kiro-cli|claude-code|codex-cli]
+#                [--harness-access bedrock|login]
+#                [--harness-model MODEL_ID]
 #
 # Two-phase pack:
 #   Phase 1: Installs Kiro CLI (same logic as packs/kiro-cli — inline, no dep)
 #   Phase 2: Installs KiroCrew gateway on top (drives kiro-cli over ACP)
+#   Optional: --harness makes new chats start on Claude Code or Codex instead
+#             (see harness.sh). With no --harness nothing changes.
+#   Also:     the GitHub CLI (gh), installed but not signed in (see gh.sh).
 #
-# Idempotent: safe to re-run.
+# Idempotent: safe to re-run. A re-run with no options keeps what the box was
+# installed with (harness, model, region, ...): see options.sh.
 
 set -euo pipefail
 
@@ -23,20 +30,34 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # shellcheck source=../common.sh
 source "${SCRIPT_DIR}/../common.sh"
+# shellcheck source=harness.sh
+source "${SCRIPT_DIR}/harness.sh"
+# shellcheck source=gh.sh
+source "${SCRIPT_DIR}/gh.sh"
+# shellcheck source=options.sh
+source "${SCRIPT_DIR}/options.sh"
 
-# ── Defaults ──────────────────────────────────────────────────────────────────
-PACK_ARG_REGION="$(pack_config_get region "us-east-1")"
+# ── Options given on this run ─────────────────────────────────────────────────
+# From PACK_CONFIG here, then from the command line below. An option still
+# empty after both is filled by kirocrew_options_resolve (options.sh): from the
+# last run, else from the box, else the default shown in --help.
+PACK_ARG_REGION="$(pack_config_get region "")"
 PACK_ARG_FROM_SECRET="$(pack_config_get from-secret "")"
 PACK_ARG_API_KEY="$(pack_config_get kiro-api-key "")"
-PACK_ARG_CHANNEL="$(pack_config_get channel "stable")"
-PACK_ARG_KIROCREW_VERSION="$(pack_config_get kirocrew-version "0.7.2")"
-PACK_ARG_EXTRAS="$(pack_config_get extras "aws,voice")"
-PACK_ARG_GATEWAY_PORT="$(pack_config_get gateway-port "5476")"
-PACK_ARG_START_GATEWAY="$(pack_config_get start-gateway "true")"
+PACK_ARG_CHANNEL="$(pack_config_get channel "")"
+PACK_ARG_KIROCREW_VERSION="$(pack_config_get kirocrew-version "")"
+PACK_ARG_EXTRAS="$(pack_config_get extras "")"
+PACK_ARG_GATEWAY_PORT="$(pack_config_get gateway-port "")"
+PACK_ARG_START_GATEWAY="$(pack_config_get start-gateway "")"
 PACK_ARG_KIROCREW_HOME="$(pack_config_get kirocrew-home "")"
 PACK_ARG_PROFILE="$(pack_config_get profile "")"
 PACK_ARG_TG_BOT_TOKEN="$(pack_config_get telegram-bot-token "")"
 PACK_ARG_TG_USER_ID="$(pack_config_get telegram-user-id "")"
+# Code harness (empty = not chosen: the box keeps the harness it has; a new
+# box starts on Kiro CLI)
+PACK_ARG_HARNESS="$(pack_config_get harness "")"
+PACK_ARG_HARNESS_ACCESS="$(pack_config_get harness-access "")"
+PACK_ARG_HARNESS_MODEL="$(pack_config_get harness-model "")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -47,13 +68,14 @@ Install Kiro CLI + KiroCrew multi-agent gateway.
 
 Phase 1 installs Kiro CLI v2 (same as kiro-cli pack, inline).
 Phase 2 installs KiroCrew gateway on top (drives kiro-cli over ACP).
+Also installs the GitHub CLI (gh). It is not signed in: run 'gh auth login'.
 
 Options:
   --region             AWS region (informational only)              [default: us-east-1]
   --from-secret        Secrets Manager id/arn for Kiro API key      [default: ""]
   --channel            KiroCrew release channel                     [default: stable]
                        (stable | nightly | insider)
-  --kirocrew-version   Pin KiroCrew version                         [default: 0.7.2]
+  --kirocrew-version   Pin KiroCrew version                         [default: 0.15.0]
                        Channel and version BOTH form the download path
                        (cli/<channel>/<version>/cli-manifest.json), so they
                        must be compatible. This is the published ARTIFACT
@@ -65,7 +87,28 @@ Options:
   --gateway-port       KiroCrew gateway port                        [default: 5476]
   --start-gateway      Enable systemd service (true|false)          [default: true]
   --kirocrew-home      Override data home (KIROCREW_HOME)            [default: ~/.kiro/crew]
+  --harness            Code harness new chats start on              [default: kiro-cli]
+                       (kiro-cli | claude-code | codex-cli)
+                       claude-code and codex-cli are Experimental in Kiro Crew.
+                       The pack installs the CLI and its ACP adapter and sets
+                       agent.acp_backend. codex-cli keeps Kiro Crew's sandbox
+                       on (Kiro Crew refuses Codex with the sandbox off).
+  --harness-access     Model access for claude-code / codex-cli     [default: bedrock]
+                       (bedrock | login)
+                       bedrock: Amazon Bedrock through the instance's IAM
+                                role. No key is stored anywhere.
+                       login:   nothing is configured; sign in on the instance
+                                after install ('claude' then /login, or
+                                'codex login').
+  --harness-model      Default model of the first agent (agent.model)
+                       [default: claude-code+bedrock us.anthropic.claude-sonnet-5-5,
+                        codex-cli+bedrock openai.gpt-6.2-sol, codex-cli+login gpt-5.4,
+                        otherwise the harness's own default]
   --help               Show this help message
+
+Run again with no options, the pack keeps what the box was installed with
+(region, harness, access, model, ...). An option given on the run wins:
+--harness kiro-cli moves a Claude Code or Codex box back to Kiro CLI.
 
 Post-install:
   kirocrew doctor      Verify kiro-cli, auth, MCP, embeddings
@@ -76,6 +119,8 @@ Examples:
   ./install.sh --from-secret faststart/kiro-api-key
   ./install.sh --channel nightly --kirocrew-version <version-on-nightly>
   ./install.sh --start-gateway false
+  ./install.sh --harness claude-code
+  ./install.sh --harness codex-cli --harness-model openai.gpt-6.3-astra --region us-east-2
 EOF
 }
 
@@ -120,6 +165,15 @@ while [[ $# -gt 0 ]]; do
     --kirocrew-home)
       [[ $# -ge 2 && "$2" != -* ]] || { echo "error: --kirocrew-home requires a value" >&2; exit 2; }
       PACK_ARG_KIROCREW_HOME="$2"; shift 2 ;;
+    --harness)
+      [[ $# -ge 2 && "$2" != -* ]] || { echo "error: --harness requires a value (${KIROCREW_HARNESSES[*]})" >&2; exit 2; }
+      PACK_ARG_HARNESS="$2"; shift 2 ;;
+    --harness-access)
+      [[ $# -ge 2 && "$2" != -* ]] || { echo "error: --harness-access requires a value (${KIROCREW_HARNESS_ACCESSES[*]})" >&2; exit 2; }
+      PACK_ARG_HARNESS_ACCESS="$2"; shift 2 ;;
+    --harness-model)
+      [[ $# -ge 2 && "$2" != -* ]] || { echo "error: --harness-model requires a model id" >&2; exit 2; }
+      PACK_ARG_HARNESS_MODEL="$2"; shift 2 ;;
     --model)
       # Bootstrap passes --model kiro-cloud to all packs. Accept and ignore.
       [[ $# -ge 2 && "$2" != -* ]] || { echo "error: --model requires a value" >&2; exit 2; }
@@ -135,6 +189,10 @@ while [[ $# -gt 0 ]]; do
       echo "error: unexpected positional argument: $1" >&2; exit 2 ;;
   esac
 done
+
+# Options not given on this run: from the last run, else from the box, else
+# the default.
+kirocrew_options_resolve
 
 REGION="${PACK_ARG_REGION}"
 CHANNEL="${PACK_ARG_CHANNEL}"
@@ -159,11 +217,34 @@ esac
 
 # Port and start-gateway already validated inline during arg parsing
 
+# Code harness: refuse a bad value before anything is installed.
+kirocrew_harness_validate "${PACK_ARG_HARNESS}" "${PACK_ARG_HARNESS_ACCESS}" "${PACK_ARG_HARNESS_MODEL}" || exit 2
+HARNESS="${PACK_ARG_HARNESS:-kiro-cli}"
+HARNESS_ACCESS=""
+HARNESS_MODEL="${PACK_ARG_HARNESS_MODEL}"
+if [[ "${HARNESS}" != "kiro-cli" ]]; then
+  HARNESS_ACCESS="${PACK_ARG_HARNESS_ACCESS:-bedrock}"
+  # A box kept on "auto" (Kiro Crew's own setting) gets no default model.
+  [[ "${KIROCREW_MODEL_AUTO}" == "true" ]] \
+    || HARNESS_MODEL="${HARNESS_MODEL:-$(kirocrew_harness_default_model "${HARNESS}" "${HARNESS_ACCESS}")}"
+fi
+
 # Warn about argv-leak for --kiro-api-key
 if [[ -n "${PACK_ARG_API_KEY}" ]]; then
   warn "KIRO_API_KEY received via --kiro-api-key (argv). This value is"
   warn "likely visible in the invoking shell's history and was briefly in"
   warn "/proc/<pid>/cmdline. Consider rotating and switching to --from-secret."
+fi
+
+# AWS CLI default profile, before the first `aws` call below.
+# Login shells export AWS_PROFILE=default (deploy/bootstrap.sh). Without that
+# profile in ~/.aws/config, `aws` stops with "The config profile (default)
+# could not be found". This also repairs a box installed before bootstrap
+# wrote the file for every profile.
+if pack_aws_default_profile; then
+  ok "~/.aws/config has a default profile (instance role, no keys)"
+else
+  warn "Could not write ~/.aws/config (non-fatal) — aws needs AWS_PROFILE unset in a login shell"
 fi
 
 # Resolve --from-secret → KIRO_API_KEY
@@ -173,11 +254,17 @@ if [[ -n "${PACK_ARG_FROM_SECRET}" ]]; then
         --secret-id "${PACK_ARG_FROM_SECRET}" \
         --region "${REGION}" \
         --output json 2>&1)" || {
-    fail "failed to read secret ${PACK_ARG_FROM_SECRET} in ${REGION}. Check IAM perms and secret id. AWS said: ${SECRET_JSON}"
+    # A secret name kept from the last run: the key already on the box stays.
+    [[ "${FROM_SECRET_REMEMBERED}" == "true" ]] \
+      || fail "failed to read secret ${PACK_ARG_FROM_SECRET} in ${REGION}. Check IAM perms and secret id. AWS said: ${SECRET_JSON}"
+    warn "Could not read secret ${PACK_ARG_FROM_SECRET} (remembered from the last run) — the Kiro API key on this box is left as it is"
+    SECRET_JSON=""
   }
-  PACK_ARG_API_KEY="$(printf '%s' "${SECRET_JSON}" | jq -r 'if (.SecretString // "") == "" then empty else .SecretString end')"
-  if [[ -z "${PACK_ARG_API_KEY}" ]]; then
-    fail "secret ${PACK_ARG_FROM_SECRET} has no SecretString payload (binary secret? empty value?). Refusing to proceed."
+  if [[ -n "${SECRET_JSON}" ]]; then
+    PACK_ARG_API_KEY="$(printf '%s' "${SECRET_JSON}" | jq -r 'if (.SecretString // "") == "" then empty else .SecretString end')"
+    if [[ -z "${PACK_ARG_API_KEY}" ]]; then
+      fail "secret ${PACK_ARG_FROM_SECRET} has no SecretString payload (binary secret? empty value?). Refusing to proceed."
+    fi
   fi
 fi
 
@@ -192,6 +279,12 @@ if [[ -n "${PACK_ARG_API_KEY}" ]]; then
 else
   log "auth mode: interactive (run 'kiro-cli login --use-device-flow' after install)"
 fi
+if [[ "${HARNESS}" != "kiro-cli" ]]; then
+  log "harness=${HARNESS} access=${HARNESS_ACCESS} model=${HARNESS_MODEL:-<harness default>}"
+fi
+if [[ -n "${KIROCREW_OPTIONS_KEPT}" ]]; then
+  log "not given on this run, kept from this box: ${KIROCREW_OPTIONS_KEPT}"
+fi
 
 # ── Step 1: Prerequisites ─────────────────────────────────────────────────────
 step "Checking prerequisites"
@@ -203,27 +296,32 @@ fi
 # ── Step 2: Install Kiro CLI ──────────────────────────────────────────────────
 step "Installing Kiro CLI via upstream installer (stable channel → latest)"
 
-if command -v kiro-cli &>/dev/null; then
-  KIROCLI_EXISTING="$(kiro-cli --version 2>/dev/null || echo unknown)"
-  log "kiro-cli already installed (${KIROCLI_EXISTING}) — reinstalling"
-fi
+# Refresh PATH first, so a Kiro CLI from an earlier run is found
+export PATH="${HOME}/.local/bin:/usr/local/bin:${PATH}"
 
-curl -fsSL https://cli.kiro.dev/install -o /tmp/install-kiro-cli.sh
+# Earlier versions of this pack could, on a second run, leave
+# ~/.local/bin/node (or playwright-cli) as a link to itself. With that
+# directory first on PATH, every node, npm and npx call below would fail.
+# Remove such a link now; the Playwright step makes the links again.
+for _broken_link in "${HOME}/.local/bin/node" "${HOME}/.local/bin/playwright-cli"; do
+  if [[ -L "${_broken_link}" && ! -e "${_broken_link}" ]]; then
+    rm -f "${_broken_link}"
+    warn "Removed broken link ${_broken_link} (left by an earlier run)"
+  fi
+done
 
 # Run as ec2-user if we're root; otherwise run as current user.
 # Use -H so HOME is set to /home/ec2-user; the upstream kiro-cli installer
 # does mkdir "$HOME/.agents" and would create /.agents with empty HOME.
+# kiro_cli_install (common.sh) skips an install that is already current and
+# replaces an older one without asking: a re-run has no terminal to ask on.
 if [[ "$(id -u)" == "0" ]] && id ec2-user &>/dev/null; then
-  sudo -H -u ec2-user bash /tmp/install-kiro-cli.sh
+  kiro_cli_install sudo -H -u ec2-user bash
 else
   # We're already ec2-user (via bootstrap.sh's sudo -u). Ensure HOME is set
   # so nested "mkdir $HOME/..." calls in kiro-cli installer don't collapse to /.
-  HOME="${HOME:-/home/ec2-user}" bash /tmp/install-kiro-cli.sh
+  kiro_cli_install env HOME="${HOME:-/home/ec2-user}" bash
 fi
-rm -f /tmp/install-kiro-cli.sh
-
-# Refresh PATH for current session
-export PATH="${HOME}/.local/bin:/usr/local/bin:${PATH}"
 
 if ! command -v kiro-cli &>/dev/null; then
   fail "kiro-cli command not found after install. Check PATH or installer output."
@@ -275,6 +373,13 @@ if command -v uvenv &>/dev/null; then
 else
   warn "uvenv not found — will skip MCP server installs"
 fi
+
+# ── Step 3b: GitHub CLI (gh) ──────────────────────────────────────────────────
+# Optional tool, like uv and Playwright above: a failed download warns and the
+# install goes on, because the gateway works without gh. Install only — no
+# sign-in, no token, no git credential setup.
+step "Installing GitHub CLI (gh)"
+kirocrew_gh_install || warn "GitHub CLI (gh) not installed (non-fatal) — run this pack again to retry"
 
 # ── Step 4: Configure AWS MCP proxy ──────────────────────────────────────────
 step "Configuring AWS MCP proxy"
@@ -412,17 +517,21 @@ if command -v npm >/dev/null 2>&1; then
     warn "npm install -g @playwright/cli@${_PW_CLI_VERSION} failed — playwright unavailable (non-fatal)"
   fi
 
-  if command -v playwright-cli >/dev/null 2>&1; then
-    # 3. Symlink playwright-cli + node into ~/.local/bin (on the unit's PATH).
-    _pw_bin="$(command -v playwright-cli)"
-    _node_bin="$(command -v node 2>/dev/null || true)"
-    mkdir -p "${_PW_LINK_DIR}"
-    ln -sfn "${_pw_bin}" "${_PW_LINK_DIR}/playwright-cli"
-    if [[ -n "${_node_bin}" ]]; then
-      ln -sfn "${_node_bin}" "${_PW_LINK_DIR}/node"
+  # 3. Symlink playwright-cli + node into ~/.local/bin (on the unit's PATH).
+  #    pack_link_tool looks each one up outside ~/.local/bin: that directory is
+  #    first on PATH here, so on a second run `command -v node` is the link
+  #    itself. It also repairs a link an earlier run pointed at itself.
+  #    node goes first: playwright-cli is a node script.
+  if pack_link_tool node "${_PW_LINK_DIR}"; then
+    _pw_node_linked=1
+  else
+    _pw_node_linked=0
+    warn "node not found at install time — unit will rely on mise shims dir in PATH"
+  fi
+
+  if pack_link_tool playwright-cli "${_PW_LINK_DIR}"; then
+    if [[ "${_pw_node_linked}" -eq 1 ]]; then
       ok "Symlinked ${_PW_LINK_DIR}/{playwright-cli,node} for kirocrew-gateway unit PATH"
-    else
-      warn "node not found at install time — unit will rely on mise shims dir in PATH"
     fi
 
     # 4. Install Chromium + ffmpeg into the writable registry path.
@@ -556,23 +665,45 @@ if [[ -n "${KIROCREW_PY}" && "${KIROCREW_PY}" != "python3" ]]; then
   log "Prepended ${KIROCREW_PY} as python3 in PATH for upstream installer"
 fi
 
-log "Running: curl -fsSL ${KIROCREW_INSTALLER_URL} | sh -s -- ${KIROCREW_INSTALLER_ARGS[*]}"
+# A re-run of the pack with the pinned version already here installs nothing:
+# the upstream installer would rebuild the tree the running gateway was loaded
+# from. KIROCREW_REPLACED: an existing install was replaced by another
+# version, so step 16 must restart the gateway service, not only start it.
+KIROCREW_REPLACED=false
+KIROCREW_HAVE=""
+if command -v kirocrew &>/dev/null; then
+  # Replaced unless it turns out to be the pinned version — also when its
+  # version cannot be read.
+  KIROCREW_REPLACED=true
+  KIROCREW_HAVE="$(kirocrew --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+[^ ]*' | head -1 || true)"
+fi
 
-# Download to temp file first (avoid truncated-script execution on network failure)
-curl -fsSL "${KIROCREW_INSTALLER_URL}" -o /tmp/install-kirocrew.sh || {
-  fail "Failed to download KiroCrew installer. Possible causes:
+if [[ -n "${KIROCREW_HAVE}" && "${KIROCREW_HAVE}" == "${KIROCREW_VERSION}" ]]; then
+  KIROCREW_REPLACED=false
+  ok "KiroCrew ${KIROCREW_HAVE} already installed — not reinstalled"
+else
+  if [[ "${KIROCREW_REPLACED}" == "true" ]]; then
+    log "KiroCrew ${KIROCREW_HAVE:-(version unknown)} installed, wanted ${KIROCREW_VERSION:-latest} — replacing"
+  fi
+
+  log "Running: curl -fsSL ${KIROCREW_INSTALLER_URL} | sh -s -- ${KIROCREW_INSTALLER_ARGS[*]}"
+
+  # Download to temp file first (avoid truncated-script execution on network failure)
+  curl -fsSL "${KIROCREW_INSTALLER_URL}" -o /tmp/install-kirocrew.sh || {
+    fail "Failed to download KiroCrew installer. Possible causes:
   - Network: check DNS/proxy/firewall for download.crew.kiro.dev
   - CDN: the installer URL may be temporarily unavailable"
-}
+  }
 
-if ! sh /tmp/install-kirocrew.sh "${KIROCREW_INSTALLER_ARGS[@]}"; then
-  rm -f /tmp/install-kirocrew.sh
-  fail "KiroCrew installer failed. Possible causes:
-  - Python: KiroCrew v0.7.2 requires 3.12+; the official installer provisions managed CPython 3.12 by default, or use a supported system interpreter
+  if ! sh /tmp/install-kirocrew.sh "${KIROCREW_INSTALLER_ARGS[@]}"; then
+    rm -f /tmp/install-kirocrew.sh
+    fail "KiroCrew installer failed. Possible causes:
+  - Python: KiroCrew v0.15.0 requires 3.12+; the official installer provisions managed CPython 3.12 by default, or use a supported system interpreter
   - OpenSSL: required for signature verification
   - Channel: '${CHANNEL}' may not have a published release yet"
+  fi
+  rm -f /tmp/install-kirocrew.sh
 fi
-rm -f /tmp/install-kirocrew.sh
 
 # Refresh PATH
 export PATH="${HOME}/.local/bin:${PATH}"
@@ -689,8 +820,12 @@ KIROCREW_DATA_HOME="${KIROCREW_HOME:-${HOME}/.kiro/crew}"
 KIROCREW_MODELS_DIR="${KIROCREW_DATA_HOME}/models"
 mkdir -p "${KIROCREW_MODELS_DIR}"
 
+# A re-run of the pack: the model is already here. The fallback below would
+# start a second gateway on the same data home beside the running service.
+if find "${KIROCREW_MODELS_DIR}" -type f -size +500M 2>/dev/null | grep -q .; then
+  ok "Embedding model already present — preload skipped"
 # Approach A: Try dedicated download command (if kirocrew supports it)
-if kirocrew gateway --help 2>/dev/null | grep -q "download-model"; then
+elif kirocrew gateway --help 2>/dev/null | grep -q "download-model"; then
   log "Using kirocrew gateway --download-model-only"
   if kirocrew gateway --download-model-only 2>&1 | while IFS= read -r line; do log "  model: ${line}"; done; then
     ok "Embedding model preloaded via --download-model-only"
@@ -757,6 +892,28 @@ else
   warn "No embedding model found (>500MB) in ${KIROCREW_MODELS_DIR} — will download on first gateway start"
 fi
 
+# ── Step 14b: Code harness (only when one was chosen) ───────────────────────
+# Before the gateway service starts, so the first chat already runs on it.
+# With no --harness on a box that never had one this step does nothing. A box
+# this pack moved to Claude Code or Codex keeps that harness (HARNESS was
+# filled from it); only --harness kiro-cli, by name, moves it back.
+KIROCREW_CFG_DIR="${KIROCREW_HOME:-${HOME}/.kiro/crew}"
+if [[ "${HARNESS}" != "kiro-cli" ]]; then
+  step "Installing code harness: ${HARNESS} (access: ${HARNESS_ACCESS})"
+  kirocrew_harness_install "${HARNESS}" "${HARNESS_ACCESS}" "${HARNESS_MODEL}" "${REGION}"
+  kirocrew_harness_apply_config "${KIROCREW_CFG_DIR}" "${HARNESS}" "${HARNESS_MODEL}"
+  if [[ "${HARNESS}" == "codex-cli" ]]; then
+    # Kiro Crew refuses to start Codex unsandboxed, and the builder profile
+    # (step 15) sets agent.sandbox=off. A per-harness floor raises the
+    # sandbox for Codex sessions only; every other harness keeps the
+    # profile's setting.
+    kirocrew_harness_sandbox_floor "${KIROCREW_CFG_DIR}"
+  fi
+elif [[ -n "${PACK_ARG_HARNESS}${HARNESS_MODEL}" ]]; then
+  step "Configuring code harness: kiro-cli"
+  kirocrew_harness_apply_config "${KIROCREW_CFG_DIR}" "kiro-cli" "${HARNESS_MODEL}"
+fi
+
 # ── Step 15: Agent sandbox config (builder profile only) ────────────────────
 # The builder profile needs unrestricted filesystem + credential access
 # (AWS CLI, SSH keys, kiro-cli auth tokens). Write agent.sandbox=off to
@@ -772,28 +929,12 @@ fi
 KIROCREW_CFG_DIR="${KIROCREW_HOME:-${HOME}/.kiro/crew}"
 if [[ "${PACK_ARG_PROFILE:-}" == "builder" ]]; then
   step "Configuring agent sandbox (builder profile — disabling namespace sandbox)"
-  # KIRO_USER may not be set yet (step 5 only sets it inside the API-key branch).
-  # Initialize with a safe default so chown below doesn't fail under set -u.
-  KIRO_USER="${KIRO_USER:-ec2-user}"
-  mkdir -p "${KIROCREW_CFG_DIR}"
-  # Merge into config.local.json using jq so we don't clobber other local overrides
-  local_cfg="${KIROCREW_CFG_DIR}/config.local.json"
-  if [[ -f "${local_cfg}" ]]; then
-    # File exists — merge agent.sandbox into it
-    tmp_cfg="$(mktemp)"
-    if jq '.agent.sandbox = "off"' "${local_cfg}" > "${tmp_cfg}" 2>/dev/null; then
-      mv "${tmp_cfg}" "${local_cfg}"
-    else
-      rm -f "${tmp_cfg}"
-      warn "jq merge failed; writing agent.sandbox=off directly to ${local_cfg}"
-      printf '{"auto_update":false,"agent":{"sandbox":"off"}}\n' > "${local_cfg}"
-    fi
-  else
-    printf '{"auto_update":false,"agent":{"sandbox":"off"}}\n' > "${local_cfg}"
-  fi
-  chown "${KIRO_USER}:${KIRO_USER}" "${local_cfg}" 2>/dev/null || true
-  chmod 600 "${local_cfg}"
-  ok "agent.sandbox=off written to ${local_cfg} (builder profile, upgrade-safe)"
+  # Written with `kirocrew config set`, which merges into config.local.json:
+  # Kiro Crew holds a config file edited by another program for review, and a
+  # held edit is not in effect (the sandbox would stay on).
+  kirocrew config set --local agent.sandbox off >/dev/null \
+    || fail "kirocrew config set --local agent.sandbox off failed"
+  ok "agent.sandbox=off (builder profile, config.local.json, upgrade-safe)"
 fi
 
 # ── Step 15b: Denied commands allow-list (builder profile only) ────────────────
@@ -831,6 +972,17 @@ if [[ "${PACK_ARG_PROFILE:-}" == "builder" ]]; then
   fi
   chown "${KIRO_USER}:${KIRO_USER}" "${KIROCREW_DENIED_FILE}" 2>/dev/null || true
   chmod 600 "${KIROCREW_DENIED_FILE}"
+  # Kiro Crew holds a settings file edited by another program for review, and
+  # a held edit is not in effect (the deny-list would stay on). No `kirocrew`
+  # command writes this file, so accept the edit the way Kiro Crew offers.
+  # shortcut: reads the signature from the `config pending` text; switch to a
+  # deny-list write command when Kiro Crew has one.
+  denied_sig="$(kirocrew config pending list 2>/dev/null \
+    | awk '$1 == "Apply:" && $(NF-1) == "denied_commands.json" { print $NF; exit }' || true)"
+  if [[ -n "${denied_sig}" ]]; then
+    kirocrew config pending apply denied_commands.json "${denied_sig}" >/dev/null \
+      || fail "kirocrew config pending apply denied_commands.json failed"
+  fi
   ok "denied_commands.json written to ${KIROCREW_DENIED_FILE} (builder profile, disable_all=true, merge-preserving)"
 fi
 
@@ -840,8 +992,8 @@ fi
 #   - TELEGRAM_BOT_TOKEN=<token>  to  ~/.kiro/crew/.env  (env var; kirocrew
 #     prefers this over the config.bot_token fallback so the secret stays out
 #     of config.json — see docs/telegram-integration.md)
-#   - telegram.enabled = true, telegram.allowed_user_ids = [<id>]  merged
-#     into ~/.kiro/crew/config.json via jq (upgrade-safe: preserves other keys)
+#   - telegram.enabled = true, telegram.allowed_user_ids = [<id>]  set in
+#     ~/.kiro/crew/config.json with `kirocrew config set` (keeps other keys)
 # Done BEFORE the gateway starts so it picks up the channel on first boot.
 if [[ -n "${PACK_ARG_TG_BOT_TOKEN:-}" && -n "${PACK_ARG_TG_USER_ID:-}" ]]; then
   step "Wiring KiroCrew Telegram channel (bot token + allowed user ID)"
@@ -864,23 +1016,17 @@ if [[ -n "${PACK_ARG_TG_BOT_TOKEN:-}" && -n "${PACK_ARG_TG_USER_ID:-}" ]]; then
 
   # 2) Merge telegram.enabled + allowed_user_ids into config.json
   #    User IDs are numeric per Telegram / KiroCrew (allowed_user_ids: [123456789]).
-  if [[ -f "${KIROCREW_MAIN_CFG}" ]]; then
-    tmp_cfg="$(mktemp)"
-    if jq --argjson uid "${PACK_ARG_TG_USER_ID}" \
-         '.telegram = ((.telegram // {}) + {enabled: true, allowed_user_ids: [$uid]})' \
-         "${KIROCREW_MAIN_CFG}" > "${tmp_cfg}" 2>/dev/null; then
-      mv "${tmp_cfg}" "${KIROCREW_MAIN_CFG}"
-    else
-      rm -f "${tmp_cfg}"
-      warn "jq merge failed on ${KIROCREW_MAIN_CFG}; writing telegram-only config as fallback (existing keys will be lost)"
-      printf '{\n  "telegram": { "enabled": true, "allowed_user_ids": [%s] }\n}\n' "${PACK_ARG_TG_USER_ID}" > "${KIROCREW_MAIN_CFG}"
-    fi
-  else
-    # First-boot: no config.json yet. Kirocrew will merge this with its defaults.
-    printf '{\n  "telegram": { "enabled": true, "allowed_user_ids": [%s] }\n}\n' "${PACK_ARG_TG_USER_ID}" > "${KIROCREW_MAIN_CFG}"
-  fi
+  #    Written with `kirocrew config set`, which merges into config.json:
+  #    Kiro Crew holds a config file edited by another program for review, and
+  #    a held edit is not in effect (the bot would stay off).
+  [[ "${PACK_ARG_TG_USER_ID}" =~ ^[0-9]+$ ]] \
+    || fail "telegram-user-id must be a number (got: ${PACK_ARG_TG_USER_ID})"
+  kirocrew config set telegram.allowed_user_ids "[${PACK_ARG_TG_USER_ID}]" >/dev/null \
+    || fail "kirocrew config set telegram.allowed_user_ids failed"
+  kirocrew config set telegram.enabled true >/dev/null \
+    || fail "kirocrew config set telegram.enabled true failed"
   chown -R "${KIRO_USER}:${KIRO_USER}" "${KIROCREW_ENV_DIR}" 2>/dev/null || true
-  chmod 600 "${KIROCREW_MAIN_CFG}"
+  [[ ! -f "${KIROCREW_MAIN_CFG}" ]] || chmod 600 "${KIROCREW_MAIN_CFG}"
   ok "Telegram wired: bot token in ${KIROCREW_ENV_FILE}, allowed_user_ids=[${PACK_ARG_TG_USER_ID}] in ${KIROCREW_MAIN_CFG}"
 else
   [[ -n "${PACK_ARG_TG_BOT_TOKEN:-}${PACK_ARG_TG_USER_ID:-}" ]] && warn "Telegram: got one of (bot token, user ID) but not both; skipping wiring."
@@ -901,11 +1047,35 @@ if [[ "${START_GATEWAY}" == "true" ]]; then
     warn "Service template not found: ${SERVICE_SRC} — skipping"
   else
     # Template the unit file
-    sed -e "s|__PORT__|${GATEWAY_PORT}|g" \
-        -e "s|__HOME__|${KIROCREW_DATA_HOME}|g" \
-        -e "s|__BINPATH__|${KIROCREW_BIN_PATH}|g" \
-        "${SERVICE_SRC}" > /tmp/kirocrew-gateway.service
+    unit_sed=(-e "s|__PORT__|${GATEWAY_PORT}|g"
+              -e "s|__HOME__|${KIROCREW_DATA_HOME}|g"
+              -e "s|__BINPATH__|${KIROCREW_BIN_PATH}|g")
+    # Builder profile: the unit goes in without NoNewPrivileges. Every agent
+    # shell is a child of this service, and under that flag the kernel refuses
+    # setuid, so `sudo` fails even though sudoers allows it. Builder machines
+    # are meant to be changed by the agent, root included. KIROCREW_PROFILE is
+    # the profile of this run or the remembered one: the unit is written on
+    # every run, the profile is handed over only on the first.
+    # With no profile known at all, the box itself is read: the profile is
+    # remembered only at the end of a whole run, so a first builder run that
+    # died after this step leaves a unit without the flag and no remembered
+    # profile. The next bare run keeps that unit as it is.
+    unit_existed=false
+    ! sudo test -f "${SERVICE_DST}" || unit_existed=true
+    unit_builder=false
+    if [[ "${KIROCREW_PROFILE:-}" == "builder" ]]; then
+      unit_builder=true
+    elif [[ -z "${KIROCREW_PROFILE:-}" && "${unit_existed}" == "true" ]] \
+         && ! sudo grep -q '^NoNewPrivileges=' "${SERVICE_DST}"; then
+      unit_builder=true
+    fi
+    [[ "${unit_builder}" != "true" ]] || unit_sed+=(-e '/^# Hardening/d' -e '/^NoNewPrivileges=/d')
+    sed "${unit_sed[@]}" "${SERVICE_SRC}" > /tmp/kirocrew-gateway.service
 
+    # A running gateway keeps the unit it was started with. A first install
+    # has no unit yet, so nothing changed under anything.
+    unit_changed=false
+    [[ "${unit_existed}" != "true" ]] || sudo cmp -s /tmp/kirocrew-gateway.service "${SERVICE_DST}" || unit_changed=true
     sudo cp /tmp/kirocrew-gateway.service "${SERVICE_DST}"
     rm -f /tmp/kirocrew-gateway.service
 
@@ -921,11 +1091,18 @@ if [[ "${START_GATEWAY}" == "true" ]]; then
 
     sudo systemctl daemon-reload
     sudo systemctl enable kirocrew-gateway.service
-    if sudo systemctl start kirocrew-gateway.service; then
+    # "start" does nothing to a running service; after an upgrade the gateway
+    # has to be restarted to run the new version.
+    gw_action=start
+    [[ "${KIROCREW_REPLACED}" == "true" ]] && gw_action=restart
+    if sudo systemctl "${gw_action}" kirocrew-gateway.service; then
       # Verify
       sleep 2
       if systemctl is-active --quiet kirocrew-gateway.service; then
         ok "kirocrew-gateway.service started on port ${GATEWAY_PORT}"
+        if [[ "${gw_action}" == "start" && "${unit_changed}" == "true" ]]; then
+          log "If the gateway was already running, its unit file changed under it: sudo systemctl restart kirocrew-gateway"
+        fi
       else
         warn "kirocrew-gateway.service enabled but not active — check: journalctl -u kirocrew-gateway"
       fi
@@ -987,7 +1164,7 @@ NOTICE
   if [[ -n "${KIROCREW_DASH_TOKEN}" ]]; then
     cat <<NOTICE
   Login:     ${KIROCREW_URL}/?token=${KIROCREW_DASH_TOKEN}
-             (valid for 24 hours)
+             (open within 5 minutes; for a new link run: kirocrew token)
 NOTICE
   fi
 
@@ -996,7 +1173,8 @@ NOTICE
   Commands:
     kirocrew doctor              → Verify setup
     kirocrew setup               → Reconfigure
-    kirocrew token --ttl 2h      → Generate new login token\n    systemctl status kirocrew-gateway  → Service status
+    kirocrew token --ttl 2h      → Generate new login token
+    systemctl status kirocrew-gateway  → Service status
     journalctl -u kirocrew-gateway -f  → Logs
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1022,13 +1200,37 @@ else
 NOTICE
 fi
 
-if [[ -z "${PACK_ARG_API_KEY}" ]]; then
+if [[ "${HARNESS}" != "kiro-cli" && "${HARNESS_ACCESS}" == "login" ]]; then
+  echo ""
+  echo "  ⚠  ${HARNESS} sign-in required before the first chat (run on this instance):"
+  if [[ "${HARNESS}" == "claude-code" ]]; then
+    echo "     claude        then type /login"
+  else
+    echo "     codex login"
+  fi
+  echo ""
+fi
+
+if [[ -z "${PACK_ARG_API_KEY}" && "${HARNESS}" == "kiro-cli" ]]; then
   echo ""
   echo "  ⚠  kiro-cli authentication required:"
   echo "     kiro-cli login --use-device-flow"
   echo "     OR use kiro-cli --no-interactive with KIRO_API_KEY set"
   echo ""
 fi
+
+if command -v gh >/dev/null 2>&1 && gh --version >/dev/null 2>&1; then
+  echo "  ✓  GitHub CLI (gh) is installed and not signed in. Next step: gh auth login"
+else
+  echo "  ⚠  GitHub CLI (gh) is NOT installed (see the warning above). Run this pack again to retry."
+fi
+echo ""
+
+# ── Remember what this run used ──────────────────────────────────────────────
+# For a later run with no options (options.sh). No secret is written. Last, so
+# only an install that got this far is remembered: after a failed one the next
+# run reads the box itself.
+kirocrew_options_save "${HARNESS}" "${HARNESS_ACCESS}" "${HARNESS_MODEL}"
 
 # ── Done ──────────────────────────────────────────────────────────────────────
 write_done_marker "kirocrew"

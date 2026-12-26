@@ -30,12 +30,15 @@ Metadata:
           - TelegramUser
           - KirocrewTgBotTokenSecret
           - KirocrewTgUserId
+          - KirocrewHarness
+          - KirocrewHarnessAccess
+          - KirocrewHarnessModel
           - Primary
           - DailyDriver
           - CodexModel
           - RequestQuotaIncreases
       - Label:
-          default: "🛡️ Security Services"
+          default: "🛡️ Security Services (account-wide, about $13 per month in total, more on a busy account: AWS Config bills per recorded change; set all five to false to leave them off)"
         Parameters:
           - EnableSecurityHub
           - EnableGuardDuty
@@ -97,9 +100,9 @@ Metadata:
       EnableConfigRecorder:
         default: "Enable AWS Config Recorder"
       RootVolumeSize:
-        default: "Root Volume Size (GB)"
+        default: "Root Volume Size (GB) - 0 picks by profile (builder 500, account_assistant 256, personal_assistant 80)"
       DataVolumeSize:
-        default: "Data Volume Size (GB) - set 0 to skip"
+        default: "Data Volume Size (GB) - 0 = none (the default)"
       VpcCidr:
         default: "VPC CIDR Block"
       PublicSubnetCidr:
@@ -157,7 +160,7 @@ Parameters:
   InstanceType:
     Type: String
     Default: t4g.xlarge
-    Description: "EC2 instance size. t4g.medium works for light use. t4g.xlarge recommended for production. All options are ARM64 Graviton."
+    Description: "EC2 instance size. t4g.medium works for light use. t4g.xlarge recommended for production. m7g.2xlarge to m7g.16xlarge (64 vCPU, 256 GiB) for a builder running many agents at once; they cost far more per month and need enough on-demand vCPU quota. All options are ARM64 Graviton."
     AllowedValues:
       - t4g.medium
       - t4g.large
@@ -166,6 +169,11 @@ Parameters:
       - m7g.medium
       - m7g.large
       - m7g.xlarge
+      - m7g.2xlarge
+      - m7g.4xlarge
+      - m7g.8xlarge
+      - m7g.12xlarge
+      - m7g.16xlarge
       - c7g.large
       - c7g.xlarge
 
@@ -189,17 +197,17 @@ Parameters:
 
   RootVolumeSize:
     Type: Number
-    Default: 40
-    MinValue: 20
-    MaxValue: 200
-    Description: "Root disk size in GB. 40GB is sufficient for most deployments."
+    Default: 0
+    MinValue: 0
+    MaxValue: 16384
+    Description: "Root disk size in GB (encrypted gp3), 20 or more. 0 = pick by profile: 500 for builder, 256 for account_assistant, 80 for personal_assistant. Home, repos, builds, Docker and caches live on this disk. Do not change it on a stack that already runs, and with 0 do not change ProfileName either: a changed size makes CloudFormation replace the instance. Grow the disk in place instead (see docs/reference/cloudformation.mdx)."
 
   DataVolumeSize:
     Type: Number
-    Default: 80
+    Default: 0
     MinValue: 0
     MaxValue: 500
-    Description: "Separate data volume for OpenClaw state and workspaces. Set to 0 to skip (uses root volume instead). 80GB recommended for OpenClaw, 0 for Hermes."
+    Description: "Separate encrypted gp3 data disk in GB, kept when the instance is deleted. 0 = none, the default: the root disk holds everything, a pack's data folder (~/.openclaw) included. A stack made when the default was 80 keeps its stored 80 and its disk. Do not change it on a stack that already runs: adding or removing the disk makes CloudFormation replace the instance."
 
   KeyPairName:
     Type: String
@@ -287,6 +295,25 @@ Parameters:
     Default: ''
     Description: "KiroCrew Telegram numeric user ID (kirocrew pack only). Opt-in wiring. Digits only. Not sensitive (same class as TelegramUser)."
 
+
+  KirocrewHarness:
+    Type: String
+    Default: ''
+    AllowedValues: ['', 'kiro-cli', 'claude-code', 'codex-cli']
+    Description: "KiroCrew pack only: the code harness new chats start on. Empty or 'kiro-cli' = Kiro CLI (default). 'claude-code' and 'codex-cli' are Experimental in Kiro Crew; the pack installs the CLI and its ACP adapter. 'codex-cli' keeps Kiro Crew's sandbox on."
+
+  KirocrewHarnessAccess:
+    Type: String
+    Default: ''
+    AllowedValues: ['', 'bedrock', 'login']
+    Description: "KiroCrew pack only, for the claude-code and codex-cli harnesses: how the harness reaches its models. Empty or 'bedrock' = Amazon Bedrock through the instance role (no key is stored). 'login' = nothing is configured; sign in on the instance after install. Not a secret."
+
+  KirocrewHarnessModel:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,127}$'
+    ConstraintDescription: "A model id: letters, digits and . _ : / [ ] - only (max 128)."
+    Description: "KiroCrew pack only: default model of the first agent (Kiro Crew agent.model). Empty = the default for the harness and access (claude-code+bedrock: us.anthropic.claude-sonnet-5-5; codex-cli+bedrock: openai.gpt-6.2-sol; codex-cli+login: gpt-5.4; otherwise the harness's own default). For codex-cli on Bedrock the model must be offered in BedrockRegion."
 
   Primary:
     Type: String
@@ -422,6 +449,14 @@ Parameters:
 # RULES
 # ============================================================================
 Rules:
+  # 0 means "pick by profile"; any other root size keeps the old floor of 20 GB.
+  RootVolumeSizeFloor:
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+              - ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19']
+              - !Ref RootVolumeSize
+        AssertDescription: "RootVolumeSize must be 0 (pick by profile) or at least 20."
   SubnetRequiredWithVpc:
     RuleCondition: !Not [!Equals [!Ref ExistingVpcId, '']]
     Assertions:
@@ -467,7 +502,14 @@ Rules:
 # ============================================================================
 Conditions:
   HasKeyPair: !Not [!Equals [!Ref KeyPairName, '']]
+  # DataVolumeSize defaults to 0: no data disk. A stack made when the default
+  # was 80 keeps its stored 80 on update, so the instance's BlockDeviceMappings
+  # do not change.
   HasDataVolume: !Not [!Equals [!Ref DataVolumeSize, 0]]
+  # RootVolumeSize 0 (the default) lets the profile pick the root disk size.
+  # A stack made before this default existed keeps its stored size (40) on
+  # update, so the instance's BlockDeviceMappings do not change.
+  AutoRootVolumeSize: !Equals [!Ref RootVolumeSize, 0]
   IsLiteLLM: !Equals [!Ref ModelMode, 'litellm']
   IsApiKey: !Equals [!Ref ModelMode, 'api-key']
   IsBedrock: !Equals [!Ref ModelMode, 'bedrock']
@@ -484,6 +526,49 @@ Conditions:
   RunSecurityServices: !Not [!Condition IsPersonalAssistant]
   RunBedrockForm: !Equals [!Ref EnableBedrockForm, 'true']
   IsKiroCrew: !Equals [!Ref PackName, 'kirocrew']
+  # Codex on Bedrock goes through the bedrock-mantle endpoint, which the
+  # bedrock:InvokeModel grants of the non-builder profiles do not cover.
+  # Builder has AdministratorAccess and needs nothing more.
+  KiroCrewCodexOnBedrockNeedsGrant: !And
+    - !Condition IsKiroCrew
+    - !Equals [!Ref KirocrewHarness, 'codex-cli']
+    - !Not [!Equals [!Ref KirocrewHarnessAccess, 'login']]
+    - !Not [!Equals [!Ref ProfileName, 'builder']]
+  # A pack re-run can switch a box to Codex on Bedrock after the stack was
+  # made, so the one action a Codex chat needs must be on the role whatever
+  # harness the stack started with (non-builder profiles; builder has
+  # AdministratorAccess).
+  KiroCrewNotBuilder: !And
+    - !Condition IsKiroCrew
+    - !Condition IsNotBuilder
+  # KiroFromSecret holds the Kiro API key secret (kiro-cli and kirocrew packs).
+  # The value can be a plain name (the installer sends
+  # /lowkey/<env>/kiro-api-key) or a full ARN. An empty value must not give
+  # an IAM grant, because "secret:*" matches all secrets in the account.
+  HasKiroFromSecret: !Not [!Equals [!Ref KiroFromSecret, '']]
+  KiroFromSecretIsArn: !Equals
+    - !Select [0, !Split [':', !Ref KiroFromSecret]]
+    - 'arn'
+  # KirocrewTgBotTokenSecret holds the KiroCrew Telegram bot token. A headless
+  # install (-y) leaves it empty. An empty value must not give an IAM grant,
+  # because "secret:*" matches all secrets in the account.
+  HasKirocrewTgBotTokenSecret: !Not [!Equals [!Ref KirocrewTgBotTokenSecret, '']]
+  # The value can be a plain name or a full ARN (same rule as KiroFromSecret).
+  KirocrewTgBotTokenSecretIsArn: !Equals
+    - !Select [0, !Split [':', !Ref KirocrewTgBotTokenSecret]]
+    - 'arn'
+  # TelegramBotTokenSecret holds the roundhouse Telegram bot token. Same
+  # rules: no grant when it is empty, and the value can be a name or an ARN.
+  HasTelegramBotTokenSecret: !Not [!Equals [!Ref TelegramBotTokenSecret, '']]
+  TelegramBotTokenSecretIsArn: !Equals
+    - !Select [0, !Split [':', !Ref TelegramBotTokenSecret]]
+    - 'arn'
+  # True when bootstrap reads at least one secret. When it is false, the role
+  # gets no secrets policy and the account_assistant deny has no exemption.
+  HasInstanceSecret: !Or
+    - !Condition HasKiroFromSecret
+    - !Condition HasKirocrewTgBotTokenSecret
+    - !Condition HasTelegramBotTokenSecret
   EnableWebUI: !And
     - !Condition IsKiroCrew
     - !Equals [!Ref EnableWebUIAuth, 'true']
@@ -725,6 +810,17 @@ Resources:
       TargetType: instance
       Targets:
         - Id: !Ref Instance
+      # One load balancer node, so the gateway sees one caller address.
+      # The gateway pins a dashboard sign-in to the address of the caller it
+      # sees, and that caller is a load balancer node. With cross-zone on, the
+      # nodes of both subnets forward to the one instance, the address changes
+      # from call to call, and the gateway refuses about half of the signed-in
+      # calls with 403 "IP mismatch". With cross-zone off only the node in the
+      # instance's zone (the first load balancer subnet) forwards, and the
+      # other zone, which has no target, leaves the load balancer's DNS name.
+      TargetGroupAttributes:
+        - Key: load_balancing.cross_zone.enabled
+          Value: 'false'
       HealthCheckPath: /api/health
       HealthCheckIntervalSeconds: 30
       HealthCheckTimeoutSeconds: 10
@@ -889,31 +985,87 @@ Resources:
         - !If [IsBuilder, 'arn:aws:iam::aws:policy/AdministratorAccess', !Ref 'AWS::NoValue']
         - !If [IsAccountAssistant, 'arn:aws:iam::aws:policy/ReadOnlyAccess', !Ref 'AWS::NoValue']
       Policies:
-        # KiroCrew Telegram bot-token secret read access.
+        # Read access to the secrets that bootstrap reads: the KiroCrew
+        # Telegram bot token (KirocrewTgBotTokenSecret) and the Kiro API key
+        # (KiroFromSecret).
         # Inline on the role (not a sibling AWS::IAM::Policy) so it is
         # attached at role creation — the Instance's DependsOn InstanceProfile
         # is then sufficient and there is no race between UserData starting
         # and the permission propagating (Codex P1 on 818c0f8).
         #
-        # Installer always passes a plain secret name in the form
-        # /lowkey/<env>/kirocrew-telegram-bot-token, so the Resource is a
-        # single well-formed ARN built via !Sub — never mix a plain name
-        # with a pre-built ARN (Codex P1 on 818c0f8: doing both produced
-        # arn:...:secret:arn:aws:... which is malformed).
-        #
-        # Empty parameter → empty policy statement action; harmless because
-        # the resource pattern won't match anything, but the statement is
-        # present on the role so no follow-up IAM propagation is required.
-        - PolicyName: !Sub '${EnvironmentName}-kirocrew-tg-secret-read'
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Sid: ReadKirocrewTelegramBotToken
-                Effect: Allow
-                Action:
-                  - secretsmanager:GetSecretValue
-                  - secretsmanager:DescribeSecret
-                Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}*'
+        # Each statement has a guard. An empty parameter gives no statement,
+        # because "secret:${Param}*" with an empty value is "secret:*", which
+        # matches all secrets in the account. If both parameters are empty,
+        # the role gets no secrets policy (a policy with no statements is
+        # not valid). The vpc-bpa-read policy below stays, so the Policies
+        # list is never empty.
+        - !If
+          - HasInstanceSecret
+          - PolicyName: !Sub '${EnvironmentName}-kirocrew-tg-secret-read'
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                # The installer passes a plain secret name in the form
+                # /lowkey/<env>/kirocrew-telegram-bot-token. A caller can also
+                # give a full ARN. Name: "-??????" matches only the 6-character
+                # suffix that Secrets Manager adds, so a sibling secret such as
+                # <name>-backup does not match. ARN: the exact ARN only. Never
+                # put an ARN after "secret:" (Codex P1 on 818c0f8: that gave
+                # arn:...:secret:arn:aws:..., which is malformed).
+                - !If
+                  - HasKirocrewTgBotTokenSecret
+                  - Sid: ReadKirocrewTelegramBotToken
+                    Effect: Allow
+                    Action:
+                      - secretsmanager:GetSecretValue
+                      - secretsmanager:DescribeSecret
+                    Resource: !If
+                      - KirocrewTgBotTokenSecretIsArn
+                      - !Ref KirocrewTgBotTokenSecret
+                      - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}-??????'
+                  - !Ref 'AWS::NoValue'
+                # roundhouse Telegram bot token (TelegramBotTokenSecret).
+                # packs/roundhouse/install.sh reads it. Same rules as above.
+                - !If
+                  - HasTelegramBotTokenSecret
+                  - Sid: ReadRoundhouseTelegramBotToken
+                    Effect: Allow
+                    Action:
+                      - secretsmanager:GetSecretValue
+                      - secretsmanager:DescribeSecret
+                    Resource: !If
+                      - TelegramBotTokenSecretIsArn
+                      - !Ref TelegramBotTokenSecret
+                      - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${TelegramBotTokenSecret}-??????'
+                  - !Ref 'AWS::NoValue'
+                # Kiro API key secret (KiroFromSecret). Bootstrap reads it for
+                # all profiles. Only builder has AdministratorAccess, so without
+                # this statement personal_assistant and account_assistant fail
+                # with AccessDeniedException and the stack rolls back.
+                # The grant is on this one secret only. Do not grant
+                # /lowkey/<env>/*: the webui-admin and kirocrew-origin-verify
+                # secrets are under that prefix, and the agent must not read
+                # them.
+                - !If
+                  - HasKiroFromSecret
+                  - Sid: ReadKiroApiKey
+                    Effect: Allow
+                    Action:
+                      - secretsmanager:GetSecretValue
+                      - secretsmanager:DescribeSecret
+                    # Name: match only the 6-character suffix that Secrets
+                    # Manager adds ("-??????"), not a "*", so that a sibling
+                    # secret such as <name>-backup does not match (Codex P2 on
+                    # 66811c6). ARN: the exact ARN only (Codex P2 on e7bc01d).
+                    # shortcut: a partial ARN (with no suffix) does not match;
+                    # give the name or the full ARN. Add a partial-ARN case if
+                    # the installer starts to send partial ARNs.
+                    Resource: !If
+                      - KiroFromSecretIsArn
+                      - !Ref KiroFromSecret
+                      - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}-??????'
+                  - !Ref 'AWS::NoValue'
+          - !Ref 'AWS::NoValue'
         # Revalidate the VPC-wide prerequisite immediately before bootstrap.
         # Inline attachment avoids an IAM propagation race at instance launch.
         - PolicyName: !Sub '${EnvironmentName}-vpc-bpa-read'
@@ -936,6 +1088,9 @@ Resources:
 
   # Bootstrap operations for non-builder profiles (SSM status + cfn-signal)
   # Builder has AdministratorAccess which already includes these permissions.
+  # The grant stays on the role after bootstrap, so it names only what code on
+  # the box writes: the status parameters in the stack's region, and the
+  # signal for this stack. Nothing on the box deletes a parameter.
   BootstrapOperationsPolicy:
     Type: AWS::IAM::Policy
     Condition: IsNotBuilder
@@ -946,15 +1101,63 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
-          - Sid: BootstrapOperations
+          - Sid: BootstrapStatusParameters
+            Effect: Allow
+            Action: ssm:PutParameter
+            Resource:
+              - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/loki/setup-status'
+              - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/loki/setup-step'
+              - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/loki/setup-log'
+              - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/loki/daily-driver'
+          - Sid: BootstrapSignal
+            Effect: Allow
+            Action: cloudformation:SignalResource
+            Resource: !Ref AWS::StackId
+
+  # KiroCrew with the Codex harness on Bedrock (non-builder profiles only).
+  # Least privilege: inference only, in this account's Mantle projects in the
+  # Bedrock region. CallWithBearerToken is a permission-only action with no
+  # resource-level support, so it must use Resource '*'.
+  KiroCrewCodexMantlePolicy:
+    Type: AWS::IAM::Policy
+    Condition: KiroCrewCodexOnBedrockNeedsGrant
+    Properties:
+      PolicyName: !Sub '${EnvironmentName}-kirocrew-codex-mantle'
+      Roles:
+        - !Ref InstanceRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: BedrockMantleInference
             Effect: Allow
             Action:
-              - ssm:PutParameter
-              - ssm:DeleteParameter
-              - cloudformation:SignalResource
-            Resource:
-              - !Sub 'arn:aws:ssm:*:${AWS::AccountId}:parameter/loki/*'
-              - !Sub 'arn:aws:cloudformation:*:${AWS::AccountId}:stack/*'
+              - bedrock-mantle:CreateInference
+              - bedrock-mantle:Get*
+              - bedrock-mantle:List*
+            Resource: !Sub 'arn:aws:bedrock-mantle:${BedrockRegion}:${AWS::AccountId}:project/*'
+          - Sid: BedrockMantleCallWithBearerToken
+            Effect: Allow
+            Action: bedrock-mantle:CallWithBearerToken
+            Resource: '*'
+
+  # KiroCrew, non-builder profiles, any harness: lets a pack re-run switch
+  # the box to Codex on Bedrock (--harness codex-cli). Least privilege: only
+  # the action a Codex chat is denied without it, in this account's Mantle
+  # projects in the Bedrock region.
+  KiroCrewCodexSwitchPolicy:
+    Type: AWS::IAM::Policy
+    Condition: KiroCrewNotBuilder
+    Properties:
+      PolicyName: !Sub '${EnvironmentName}-kirocrew-codex-switch'
+      Roles:
+        - !Ref InstanceRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: BedrockMantleInference
+            Effect: Allow
+            Action: bedrock-mantle:CreateInference
+            Resource: !Sub 'arn:aws:bedrock-mantle:${BedrockRegion}:${AWS::AccountId}:project/*'
 
   # Bedrock inference for account_assistant (ReadOnlyAccess does not include invoke)
   AccountAssistantBedrockPolicy:
@@ -989,18 +1192,50 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
-          - Sid: DenySecretValues
-            Effect: Deny
-            Action:
-              - secretsmanager:GetSecretValue
-              - secretsmanager:GetResourcePolicy
-            NotResource:
-              # Bootstrap needs to read the KiroCrew Telegram bot-token secret
-              # (installer-managed, plain name /lowkey/<env>/kirocrew-telegram-bot-token)
-              # even under account_assistant. Explicit Deny always wins over the
-              # matching Allow on InstanceRole, so exempt this one ARN pattern
-              # via NotResource (Codex P1 on 818c0f8).
-              - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}*'
+          # Bootstrap needs to read the KiroCrew Telegram bot-token secret and
+          # the Kiro API key secret even under account_assistant. Explicit
+          # Deny always wins over the matching Allow on InstanceRole, so
+          # exempt the same ARNs as the Allow statements via NotResource
+          # (Codex P1 on 818c0f8).
+          # An empty parameter gives no entry (an empty value would give
+          # "secret:*" and exempt all secrets). If both parameters are empty,
+          # the NotResource list would be empty, which is not valid, so the
+          # statement denies Resource '*' instead.
+          - !If
+            - HasInstanceSecret
+            - Sid: DenySecretValues
+              Effect: Deny
+              Action:
+                - secretsmanager:GetSecretValue
+                - secretsmanager:GetResourcePolicy
+              NotResource:
+                - !If
+                  - HasKirocrewTgBotTokenSecret
+                  - !If
+                    - KirocrewTgBotTokenSecretIsArn
+                    - !Ref KirocrewTgBotTokenSecret
+                    - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KirocrewTgBotTokenSecret}-??????'
+                  - !Ref 'AWS::NoValue'
+                - !If
+                  - HasTelegramBotTokenSecret
+                  - !If
+                    - TelegramBotTokenSecretIsArn
+                    - !Ref TelegramBotTokenSecret
+                    - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${TelegramBotTokenSecret}-??????'
+                  - !Ref 'AWS::NoValue'
+                - !If
+                  - HasKiroFromSecret
+                  - !If
+                    - KiroFromSecretIsArn
+                    - !Ref KiroFromSecret
+                    - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${KiroFromSecret}-??????'
+                  - !Ref 'AWS::NoValue'
+            - Sid: DenySecretValues
+              Effect: Deny
+              Action:
+                - secretsmanager:GetSecretValue
+                - secretsmanager:GetResourcePolicy
+              Resource: '*'
           - Sid: DenyS3ObjectAccess
             Effect: Deny
             Action:
@@ -1254,13 +1489,30 @@ Resources:
                   - config:PutDeliveryChannel
                   - config:StartConfigurationRecorder
                   - config:DescribeConfigurationRecorders
+                  - config:DescribeConfigurationRecorderStatus
                   - config:DescribeDeliveryChannels
-                  - s3:CreateBucket
-                  - s3:PutBucketPolicy
-                  - s3:GetBucketPolicy
                   - iam:CreateServiceLinkedRole
                   - iam:GetRole
                 Resource: '*'
+              # Only the one bucket the Lambda makes for AWS Config.
+              - Sid: ConfigDeliveryBucket
+                Effect: Allow
+                Action:
+                  - s3:CreateBucket
+                  - s3:ListBucket
+                  - s3:GetBucketPolicy
+                  - s3:PutBucketPolicy
+                  - s3:PutBucketPublicAccessBlock
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::config-bucket-${AWS::AccountId}-us-east-1'
+              # PutConfigurationRecorder hands the Config service-linked role to
+              # AWS Config. Only that role, and only to that service.
+              - Sid: PassConfigServiceLinkedRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig'
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: config.amazonaws.com
 
   SecurityEnablementFunction:
     Type: AWS::Lambda::Function
@@ -1272,7 +1524,8 @@ Resources:
       Role: !GetAtt SecurityEnablementRole.Arn
       Code:
         ZipFile: |
-          import json, urllib.request, boto3, traceback
+          import json, time, urllib.request, boto3, traceback
+          from botocore.exceptions import ClientError
 
           def send_response(event, context, status, reason='', data={}):
               # CFN responses must be under 4096 bytes total
@@ -1291,6 +1544,118 @@ Resources:
                   headers={'Content-Type': 'application/json', 'Content-Length': len(body)},
                   method='PUT')
               urllib.request.urlopen(req)
+
+          def enable_config(region, account_id):
+              # Returns 'OK' only when a recorder is recording; raises otherwise.
+              # A recorder, delivery channel or bucket that is already there is
+              # never changed.
+              cfg = boto3.client('config', region_name=region)
+              recorders = cfg.describe_configuration_recorders()['ConfigurationRecorders']
+              if recorders:
+                  name = recorders[0]['name']
+                  st = cfg.describe_configuration_recorder_status(
+                      ConfigurationRecorderNames=[name])['ConfigurationRecordersStatus']
+                  if not (st and st[0].get('recording')):
+                      raise Exception(f"recorder '{name}' is already there but is not recording; left as it is")
+                  if st[0].get('lastStatus') == 'Failure':
+                      raise Exception(f"recorder '{name}' is already there and reports a failure "
+                                      f"({st[0].get('lastErrorCode')}); left as it is")
+                  print(f"[OK] Config recorder already exists and is recording: {name}")
+                  return 'OK'
+
+              channels = cfg.describe_delivery_channels()['DeliveryChannels']
+              bucket_name = f'config-bucket-{account_id}-{region}'
+              if channels:
+                  print(f"[OK] Config delivery channel already exists: {channels[0]['name']} (left as it is)")
+              else:
+                  ensure_config_bucket(region, account_id, bucket_name)
+
+              # AWS Config records with its own service-linked role.
+              iam = boto3.client('iam')
+              try:
+                  iam.get_role(RoleName='AWSServiceRoleForConfig')
+              except iam.exceptions.NoSuchEntityException:
+                  iam.create_service_linked_role(AWSServiceName='config.amazonaws.com')
+                  print("[OK] Created the AWS Config service-linked role")
+              recorder = {
+                  'name': 'default',
+                  'roleARN': f'arn:aws:iam::{account_id}:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig',
+                  'recordingGroup': {'allSupported': True, 'includeGlobalResourceTypes': True}
+              }
+              for attempt in range(6):
+                  try:
+                      cfg.put_configuration_recorder(ConfigurationRecorder=recorder)
+                      break
+                  except ClientError as ce:
+                      # A role made a moment ago is not usable at once.
+                      if ce.response['Error']['Code'] != 'InvalidRoleException' or attempt == 5:
+                          raise
+                      time.sleep(5)
+              # shortcut: if a step below fails, the recorder made above stays (this
+              # role may not delete one) and the next run reports it as not recording.
+              # Upgrade when the Lambda should clean up after itself.
+              if not channels:
+                  cfg.put_delivery_channel(DeliveryChannel={'name': 'default', 's3BucketName': bucket_name})
+              cfg.start_configuration_recorder(ConfigurationRecorderName='default')
+              st = cfg.describe_configuration_recorder_status(
+                  ConfigurationRecorderNames=['default'])['ConfigurationRecordersStatus'][0]
+              if not st.get('recording') or st.get('lastStatus') == 'Failure':
+                  raise Exception(f"recorder was made but is not recording: {st.get('lastStatus')} {st.get('lastErrorCode')}")
+              print("[OK] Config recorder started and recording")
+              return 'OK'
+
+          def ensure_config_bucket(region, account_id, bucket_name):
+              s3 = boto3.client('s3', region_name=region)
+              try:
+                  s3.head_bucket(Bucket=bucket_name, ExpectedBucketOwner=account_id)
+                  exists = True
+              except ClientError as he:
+                  if he.response['Error']['Code'] not in ('404', 'NoSuchBucket', 'NotFound'):
+                      raise
+                  exists = False
+              if exists:
+                  try:
+                      s3.get_bucket_policy(Bucket=bucket_name, ExpectedBucketOwner=account_id)
+                      print(f"[OK] Config bucket already exists: {bucket_name} (policy left as it is)")
+                      return
+                  except ClientError as pe:
+                      if pe.response['Error']['Code'] != 'NoSuchBucketPolicy':
+                          raise
+              else:
+                  s3.create_bucket(Bucket=bucket_name)
+                  s3.put_public_access_block(Bucket=bucket_name, PublicAccessBlockConfiguration={
+                      'BlockPublicAcls': True, 'IgnorePublicAcls': True,
+                      'BlockPublicPolicy': True, 'RestrictPublicBuckets': True})
+              bucket_arn = f'arn:aws:s3:::{bucket_name}'
+              from_this_account = {'StringEquals': {'AWS:SourceAccount': account_id}}
+              s3.put_bucket_policy(Bucket=bucket_name, Policy=json.dumps({
+                  'Version': '2012-10-17',
+                  'Statement': [{
+                      'Sid': 'AWSConfigBucketPermissionsCheck',
+                      'Effect': 'Allow',
+                      'Principal': {'Service': 'config.amazonaws.com'},
+                      'Action': ['s3:GetBucketAcl', 's3:ListBucket'],
+                      'Resource': bucket_arn,
+                      'Condition': from_this_account
+                  }, {
+                      'Sid': 'AWSConfigBucketDelivery',
+                      'Effect': 'Allow',
+                      'Principal': {'Service': 'config.amazonaws.com'},
+                      'Action': 's3:PutObject',
+                      'Resource': f'{bucket_arn}/AWSLogs/{account_id}/Config/*',
+                      'Condition': {'StringEquals': {
+                          's3:x-amz-acl': 'bucket-owner-full-control',
+                          'AWS:SourceAccount': account_id}}
+                  }, {
+                      'Sid': 'DenyInsecureTransport',
+                      'Effect': 'Deny',
+                      'Principal': '*',
+                      'Action': 's3:*',
+                      'Resource': [bucket_arn, f'{bucket_arn}/*'],
+                      'Condition': {'Bool': {'aws:SecureTransport': 'false'}}
+                  }]
+              }))
+              print(f"[OK] Config bucket ready: {bucket_name}")
 
           def handler(event, context):
               print(f"[INFO] Event: {json.dumps(event)}")
@@ -1382,53 +1747,7 @@ Resources:
               # 5. Config Recorder
               if enable_cfg:
                   try:
-                      cfg = boto3.client('config', region_name=region)
-                      recorders = cfg.describe_configuration_recorders()['ConfigurationRecorders']
-                      if recorders:
-                          print(f"[OK] Config recorder already exists: {recorders[0]['name']}")
-                      else:
-                          # Create S3 bucket for Config
-                          s3 = boto3.client('s3', region_name=region)
-                          bucket_name = f'config-bucket-{account_id}-{region}'
-                          try:
-                              s3.create_bucket(Bucket=bucket_name)
-                              s3.put_bucket_policy(Bucket=bucket_name, Policy=json.dumps({
-                                  'Version': '2012-10-17',
-                                  'Statement': [{
-                                      'Sid': 'AWSConfigBucketPermissionsCheck',
-                                      'Effect': 'Allow',
-                                      'Principal': {'Service': 'config.amazonaws.com'},
-                                      'Action': 's3:GetBucketAcl',
-                                      'Resource': f'arn:aws:s3:::{bucket_name}'
-                                  }, {
-                                      'Sid': 'AWSConfigBucketDelivery',
-                                      'Effect': 'Allow',
-                                      'Principal': {'Service': 'config.amazonaws.com'},
-                                      'Action': 's3:PutObject',
-                                      'Resource': f'arn:aws:s3:::{bucket_name}/*',
-                                      'Condition': {'StringEquals': {'s3:x-amz-acl': 'bucket-owner-full-control'}}
-                                  }]
-                              }))
-                          except s3.exceptions.BucketAlreadyOwnedByYou:
-                              pass
-                          except Exception as be:
-                              print(f"[WARN] Config bucket: {be}")
-
-                          try:
-                              cfg.put_configuration_recorder(ConfigurationRecorder={
-                                  'name': 'default',
-                                  'roleARN': f'arn:aws:iam::{account_id}:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig',
-                                  'recordingGroup': {'allSupported': True, 'includeGlobalResourceTypes': True}
-                              })
-                              cfg.put_delivery_channel(DeliveryChannel={
-                                  'name': 'default',
-                                  's3BucketName': bucket_name,
-                              })
-                              cfg.start_configuration_recorder(ConfigurationRecorderName='default')
-                              print("[OK] Config recorder started")
-                          except Exception as ce:
-                              print(f"[WARN] Config recorder: {ce}")
-                      results.append('Config:OK')
+                      results.append('Config:' + enable_config(region, account_id))
                   except Exception as e:
                       print(f"[WARN] Config: {e}")
                       results.append('Config:WARN')
@@ -1450,9 +1769,29 @@ Resources:
       EnableInspector: !Ref EnableInspector
       EnableAccessAnalyzer: !Ref EnableAccessAnalyzer
       EnableConfigRecorder: !Ref EnableConfigRecorder
+      # Raise this to make the Lambda run again on a stack update. 2: the Config
+      # result of earlier templates said OK when no recorder was made.
+      ResultVersion: '2'
 
   # --------------------------------------------------------------------------
   # KiroCrew: Post-deploy dashboard.url configuration via SSM RunCommand
+  #
+  # dashboard.url is this stack's own CloudFront host: the one extra host the
+  # dashboard accepts. The Lambda's command (kept short: inline code is capped
+  # at 4096 characters) does two things on the instance:
+  #   1. Sets it with `kirocrew config set`. Kiro Crew holds a config.json
+  #      edited by hand for review: not in effect, even after a restart, and
+  #      the dashboard then answers "Host header not allowed.".
+  #   2. Restarts the gateway and asks it, with the link's Host, whether it
+  #      accepts that host. A refusal fails the stack, so the installer never
+  #      prints a link that cannot work. The asking takes 75 seconds at most,
+  #      inside the 150 seconds the Lambda waits; a gateway that gives no
+  #      answer in that time does not fail the stack, as before.
+  # Without Kiro Crew on the instance nothing holds the file, so it is written
+  # directly, and only when it does not exist yet.
+  # A stack made before this fix keeps its held edit: on that instance run
+  # `kirocrew config pending list`, apply the config.json change it shows, and
+  # restart kirocrew-gateway.
   # --------------------------------------------------------------------------
   KiroCrewDashboardConfigRole:
     Type: AWS::IAM::Role
@@ -1525,28 +1864,30 @@ Resources:
                   return
 
               ssm = boto3.client('ssm', region_name=region)
-              # Patch config.json with dashboard.url and restart gateway
               command = f"""#!/bin/bash
           set -e
-          CONFIG_FILE="/home/ec2-user/.kiro/crew/config.json"
-          mkdir -p "$(dirname "$CONFIG_FILE")"
-          if [ -f "$CONFIG_FILE" ]; then
-            # Merge dashboard.url into existing config
-            python3 -c "
-          import json, sys
-          cfg = json.load(open('$CONFIG_FILE'))
-          cfg.setdefault('dashboard', {{}})['url'] = '{dashboard_url}'
-          json.dump(cfg, open('$CONFIG_FILE', 'w'), indent=2)
-          print('Updated dashboard.url in config.json')
-          "
+          U='{dashboard_url}'
+          C=/home/ec2-user/.kiro/crew/config.json
+          kc() {{ sudo -u ec2-user bash -lc "$1"; }}
+          if kc 'command -v kirocrew' >/dev/null 2>&1; then
+            kc "kirocrew config set dashboard.url '$U'"
           else
-            echo '{{"dashboard": {{"url": "{dashboard_url}"}}}}' > "$CONFIG_FILE"
-            chown ec2-user:ec2-user "$CONFIG_FILE"
+            [ ! -e "$C" ] || {{ echo 'config.json exists but kirocrew was not found' >&2; exit 1; }}
+            mkdir -p "$(dirname "$C")"
+            echo '{{"dashboard": {{"url": "{dashboard_url}"}}}}' > "$C"
+            chown ec2-user:ec2-user "$C"
           fi
-          # Restart gateway to pick up new config
-          if systemctl is-active --quiet kirocrew-gateway 2>/dev/null; then
+          if systemctl is-active --quiet kirocrew-gateway; then
             systemctl restart kirocrew-gateway
-            echo 'Restarted kirocrew-gateway'
+            for _ in $(seq 15); do
+              B="$(curl -s -m 3 -H "Host: ${{U#https://}}" 127.0.0.1:5476/ || true)"
+              [ -n "$B" ] && break
+              sleep 2
+            done
+            if [ "$B" = 'Host header not allowed.' ]; then
+              echo 'dashboard refuses its own host; see: kirocrew config pending list' >&2
+              exit 1
+            fi
           fi
           """
               try:
@@ -1947,7 +2288,10 @@ Resources:
       BlockDeviceMappings:
         - DeviceName: /dev/xvda
           Ebs:
-            VolumeSize: !Ref RootVolumeSize
+            VolumeSize: !If
+              - AutoRootVolumeSize
+              - !If [IsBuilder, 500, !If [IsAccountAssistant, 256, 80]]
+              - !Ref RootVolumeSize
             VolumeType: gp3
             DeleteOnTermination: true
             Encrypted: true
@@ -2091,6 +2435,9 @@ Resources:
             --telegram-user "$TELEGRAM_USER" \
             --kirocrew-tg-bot-token-secret "$KIROCREW_TG_BOT_TOKEN_SECRET" \
             --kirocrew-tg-user-id "$KIROCREW_TG_USER_ID" \
+            --kirocrew-harness "${KirocrewHarness}" \
+            --kirocrew-harness-access "${KirocrewHarnessAccess}" \
+            --kirocrew-harness-model "${KirocrewHarnessModel}" \
             --primary "${Primary}" \
             --daily-driver "${DailyDriver}" \
             --codex-model "${CodexModel}"
@@ -2154,6 +2501,11 @@ Outputs:
   ProfileName:
     Description: "Deployed permission profile"
     Value: !Ref ProfileName
+
+  SecurityServicesResult:
+    Condition: RunSecurityServices
+    Description: "What the security services step did, per service: OK (on), WARN (could not be turned on; see the Lambda log) or SKIPPED (not asked for)"
+    Value: !GetAtt SecurityEnablementCustomResource.Results
 
   KiroCrewDashboardUrl:
     Condition: IsKiroCrew

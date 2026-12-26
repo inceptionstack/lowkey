@@ -154,87 +154,10 @@ CODEX_HOME="${HOME}/.codex"
 CODEX_CONFIG="${CODEX_HOME}/config.toml"
 mkdir -p "${CODEX_HOME}"
 
-CODEX_MODEL="${CODEX_MODEL}" python3 - "${CODEX_CONFIG}" <<'PYEOF'
-import os, sys, re
-
-path   = sys.argv[1]
-cmodel = os.environ.get("CODEX_MODEL", "openai.gpt-5.5")
-
-# TOML-escape a basic-string value (newlines in values are illegal)
-if "\n" in cmodel or "\r" in cmodel:
-    sys.stderr.write(f"error: codex-model contains newline: {cmodel!r}\n")
-    sys.exit(2)
-
-def toml_escape(s):
-    out = []
-    for ch in s:
-        code = ord(ch)
-        if   ch == "\\":   out.append("\\\\")
-        elif ch == '"':    out.append('\\"')
-        elif ch == "\t":   out.append("\\t")
-        elif ch == "\b":   out.append("\\b")
-        elif ch == "\f":   out.append("\\f")
-        elif code < 0x20 or code == 0x7f:
-            out.append(f"\\u{code:04X}")
-        else:
-            out.append(ch)
-    return "".join(out)
-
-escaped = toml_escape(cmodel)
-
-# Sentinel strings
-TRI_START = "# >>> managed by lowkey troika pack (bedrock) >>>"
-TRI_END   = "# <<< managed by lowkey troika pack (bedrock) <<<"
-CC_START  = "# >>> managed by lowkey codex-cli pack >>>"
-CC_END    = "# <<< managed by lowkey codex-cli pack <<<"
-
-tri_block = (
-    TRI_START + "\n"
-    "# Bedrock provider — managed by packs/troika/install.sh.\n"
-    "# Edits inside this block will be overwritten on pack re-run.\n"
-    "model_provider = \"amazon-bedrock\"\n"
-    f"model = \"{escaped}\"\n"
-    + TRI_END + "\n"
-)
-
-existing = ""
-if os.path.exists(path):
-    with open(path) as f:
-        existing = f.read()
-
-# 1. Remove any previous troika block (idempotency)
-tri_re = re.compile(
-    re.escape(TRI_START) + r".*?" + re.escape(TRI_END) + r"\n?",
-    re.DOTALL,
-)
-text = tri_re.sub("", existing, count=1)
-
-# 2. Remove `model = "..."` from the codex-cli managed block to avoid TOML
-#    duplicate-key errors. approval_policy and sandbox_mode are preserved.
-def strip_model_from_cc_block(s):
-    cc_re = re.compile(
-        re.escape(CC_START) + r"(.*?)" + re.escape(CC_END),
-        re.DOTALL,
-    )
-    def _replace(m):
-        content = m.group(1)
-        # Remove model = "..." lines (handles escaped quotes in value)
-        content = re.sub(r'\nmodel\s*=\s*"(?:[^"\\]|\\.)*"[ \t]*', "", content)
-        return CC_START + content + CC_END
-    return cc_re.sub(_replace, s, count=1)
-
-text = strip_model_from_cc_block(text)
-
-# 3. Place troika block at the TOP (bare top-level keys before any [table])
-stripped = text.lstrip("\n")
-new = (tri_block + "\n" + stripped) if stripped else tri_block
-if not new.endswith("\n"):
-    new += "\n"
-
-with open(path, "w") as f:
-    f.write(new)
-print(f"[ok] Bedrock config merged: {path}")
-PYEOF
+# The merge itself lives in the codex-cli pack so every pack that runs Codex
+# on Bedrock shares one copy of it.
+python3 "${SCRIPT_DIR}/../codex-cli/resources/bedrock-config.py" \
+  "${CODEX_CONFIG}" "${CODEX_MODEL}" --owner troika
 
 chmod 600 "${CODEX_CONFIG}"
 ok "Codex Bedrock config merged: ${CODEX_CONFIG}"
