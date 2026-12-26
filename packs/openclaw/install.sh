@@ -148,6 +148,14 @@ chmod 700 "${HOME}/.openclaw"
 chmod 700 "${HOME}/.openclaw/workspace"
 ok "Workspace ready: ${HOME}/.openclaw/workspace"
 
+# The optional idle-shutdown add-on has its own copy of idle-check.py. A copy
+# from before OpenClaw 2026.12 sees no messages and would stop a machine in use.
+IDLE_CHECK="${HOME}/.openclaw/workspace/idle-check.py"
+if [[ -f "${IDLE_CHECK}" ]]; then
+  cp "${SCRIPT_DIR}/../../bootstraps/optional/idle-shutdown/idle-check.py" "${IDLE_CHECK}"
+  ok "idle-shutdown add-on updated: ${IDLE_CHECK}"
+fi
+
 # ── Pre-install loki-skills library ─────────────────────────────────
 # OpenClaw auto-discovers skills under ~/.openclaw/workspace/skills.
 # We clone the shared loki-skills repo into that path and write the same

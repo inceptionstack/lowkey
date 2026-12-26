@@ -62,7 +62,7 @@ openclaw status
 The status output shows system prompt token count. Skills are loaded on-demand (not in the system prompt) — moving content from workspace files to skills reduces per-message cost.
 
 OpenClaw config options for context management:
-- `agents.defaults.memorySearch.enabled: true` — offloads knowledge to searchable memory instead of the system prompt
+- `memory.search.enabled: true` — offloads knowledge to searchable memory instead of the system prompt
 - Skills in `~/.openclaw/workspace/skills/` — loaded only when relevant, not every turn
 
 ## Why This Doesn't Apply to Hermes

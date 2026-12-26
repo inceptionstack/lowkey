@@ -115,6 +115,35 @@ TEXT=$'Conversation info (untrusted metadata):\n```json\n{"sender":"Roy"}\n```\n
 mk_msg "2026-04-22T16:00:00Z" "$TEXT" > "$D8/sess.jsonl"
 assert_activity "$D8" "2026-04-22T16:00:00Z" "Message wrapped with Conversation info metadata still counts"
 
+# --- 9. OpenClaw 2026.12 keeps sessions in SQLite, with no sessions folder ---
+# mk_db <agent dir> <iso ts> <text, or COMPRESSED>...
+mk_db() {
+  mkdir -p "$1/agent"
+  python3 - "$@" <<'PY'
+import json, sqlite3, sys
+from datetime import datetime
+db = sqlite3.connect(sys.argv[1] + "/agent/openclaw-agent.sqlite")
+db.execute("CREATE TABLE transcript_events (event_json TEXT, created_at INTEGER, message_role TEXT)")
+for ts, text in zip(sys.argv[2::2], sys.argv[3::2]):
+    ms = int(datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() * 1000)
+    event = None if text == "COMPRESSED" else json.dumps({"message": {"role": "user", "content": text}})
+    db.execute("INSERT INTO transcript_events VALUES (?, ?, 'user')", (event, ms))
+db.commit()
+PY
+}
+mk_db "$TMP/a9" 2026-04-22T10:00:00Z 'hello' 2026-04-22T11:00:00Z '[cron:1 job] tick'
+assert_activity "$TMP/a9/sessions" "2026-04-22T10:00:00Z" "Database: real message counts, automation does not"
+
+mk_db "$TMP/a10" 2026-04-22T10:00:00Z 'hello' 2026-04-22T12:00:00Z COMPRESSED
+assert_activity "$TMP/a10/sessions" "2026-04-22T12:00:00Z" "Database: unreadable text counts as activity"
+
+mkdir -p "$TMP/a11/agent" "$TMP/a11/sessions"; echo broken > "$TMP/a11/agent/openclaw-agent.sqlite"
+out="$(python3 "$PY" --idle-hours "$TMP/a11/sessions")"
+if [[ "$out" == SCAN_ERROR* ]]; then pass "Broken database: SCAN_ERROR, the machine stays on"; else fail "Broken database — got: $out"; fi
+
+out="$(python3 "$PY" --idle-hours "$TMP/a12/sessions")"
+if [[ "$out" == SCAN_ERROR* ]]; then pass "No sessions and no database: SCAN_ERROR"; else fail "No sessions, no database — got: $out"; fi
+
 echo
 printf "${BOLD}Results:${NC} ${GREEN}${PASS} pass${NC} / ${RED}${FAIL} fail${NC}\n"
 [[ $FAIL -eq 0 ]] || exit 1
