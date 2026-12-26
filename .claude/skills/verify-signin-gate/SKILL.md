@@ -29,7 +29,7 @@ Run the check when a change touches any of:
 
 `git diff --name-only <sync commit>..HEAD -- packs/kirocrew/webui-auth-edge deploy/cloudformation` tells you whether the covered code moved since the last confirmed sync.
 
-**Sync commit: `d9317cd`** (2026-12-19). At that commit the check was confirmed to describe the code: `index.js` last changed in `266aafd`, lock file in `2b0a79f`, `cognito-at-edge` 1.5.4. Move the sync commit forward only after you have run both commands below at the new commit and read the diff of the covered files against "What the check does" and "Assumptions".
+**Sync commit: `d9317cd`** (2026-12-19). At that commit the check was confirmed to describe the code: `index.js` last changed in `266aafd`, lock file in `2b0a79f`, `cognito-at-edge` 1.5.4. Both commands passed again on 2026-12-26 for the lock file change to `axios` 1.22.0 and `follow-redirects` 1.16.3; `cognito-at-edge` did not change. Move the sync commit forward only after you have run both commands below at the new commit and read the diff of the covered files against "What the check does" and "Assumptions".
 
 ## Run it
 
