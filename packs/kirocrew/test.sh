@@ -122,11 +122,11 @@ if python3 -c "
 import yaml
 d = yaml.safe_load(open('${MANIFEST}'))
 cmds = d.get('provides', {}).get('commands', [])
-assert 'kiro-cli' in cmds and 'kirocrew' in cmds
+assert 'kirocrew' in cmds and 'kiro-cli' not in cmds
 " 2>/dev/null; then
-  pass "provides commands include kiro-cli and kirocrew"
+  pass "provides kirocrew, and no kiro-cli (the pack does not install it)"
 else
-  fail "provides.commands missing kiro-cli or kirocrew"
+  fail "provides.commands must have kirocrew and not kiro-cli"
 fi
 
 if python3 -c "
@@ -186,30 +186,61 @@ else
   fail "install.sh --help does not exit 0"
 fi
 
-# ── auto-update disabled before any gateway start ────────────────────────────
-# A gateway start with auto_update on re-runs cli.sh against the channel's
-# latest release; killing the preload gateway mid-update leaves the venv
-# half-built and ~/.local/bin/kirocrew dangling.
-header "auto-update disabled"
+# ── overnight update off, engine in place, before any gateway start ─────────
+header "before the first gateway start"
 
-AUTO_UPDATE_LINE="$(grep -n "auto_update = false" "${INSTALL}" | head -1 | cut -d: -f1)"
-FIRST_GATEWAY_LINE="$(grep -nE 'kirocrew gateway( --|[[:space:]]*&)' "${INSTALL}" | head -1 | cut -d: -f1)"
-if [[ -n "${AUTO_UPDATE_LINE}" && -n "${FIRST_GATEWAY_LINE}" && "${AUTO_UPDATE_LINE}" -lt "${FIRST_GATEWAY_LINE}" ]]; then
-  pass "auto_update=false is written before the first gateway start"
-else
-  fail "auto_update=false must be written before the first gateway start (auto_update line='${AUTO_UPDATE_LINE}', gateway line='${FIRST_GATEWAY_LINE}')"
-fi
+line_of() { grep -nE "$1" "${INSTALL}" | head -1 | cut -d: -f1; }
+FIRST_GATEWAY_LINE="$(line_of 'kirocrew gateway( --|[[:space:]]*&)')"
+for want in 'kirocrew config set --local overnight_update false' 'kirocrew kas install 2>&1'; do
+  got="$(line_of "${want}")"
+  if [[ -n "${got}" && -n "${FIRST_GATEWAY_LINE}" && "${got}" -lt "${FIRST_GATEWAY_LINE}" ]]; then
+    pass "'${want% 2>&1}' runs before the first gateway start"
+  else
+    fail "'${want}' must run before the first gateway start (line='${got}', gateway line='${FIRST_GATEWAY_LINE}')"
+  fi
+done
 
-if grep -q "printf '{\"agent\":{\"sandbox\":\"off\"}}" "${INSTALL}"; then
-  fail "sandbox config overwrites config.local.json without auto_update=false"
+# Step 10b, run with a stub: a box from an older pack has auto_update in
+# config.local.json. It goes, everything else stays, and only `kirocrew config
+# set` writes the file (Kiro Crew holds an edit made by another program).
+STEP10B="$(sed -n '/^# ── Step 10b:/,/^# ── Step 11:/p' "${INSTALL}" | sed '$d')"
+OT="$(mktemp -d)"
+overnight_unit() {
+  ( set -euo pipefail
+    HOME="${OT}"; KIROCREW_HOME="${OT}/crew"
+    step() { :; }; ok() { :; }; warn() { echo "WARN $*"; }
+    kirocrew() {
+      echo "$*" | sed 's|--file .*|--file FILE|' >> "${OT}/calls"
+      [[ -z "${REFUSE:-}" ]] || return 1
+      [[ "$*" != *--file* ]] || cat "${!#}" > "${OT}/loaded.json"
+    }
+    : > "${OT}/calls"; eval "${STEP10B}" ) && cat "${OT}/calls"
+}
+if [[ -n "${STEP10B}" && "$(overnight_unit)" == "config set --local overnight_update false" ]]; then
+  pass "fresh box: overnight_update=false is the only setting written"
 else
-  pass "sandbox config never overwrites config.local.json (auto_update=false stays)"
+  fail "fresh box, step 10b: $(overnight_unit)"
 fi
+echo '{"auto_update":false,"agent":{"sandbox":"off"}}' > "${OT}/crew/config.local.json"
+overnight_unit > "${OT}/out"
+if grep -qx 'config set --local --file FILE' "${OT}/out" \
+   && [[ "$(jq -c . "${OT}/loaded.json")" == '{"agent":{"sandbox":"off"}}' ]] \
+   && [[ "$(cat "${OT}/crew/config.local.json")" == '{"auto_update":false,"agent":{"sandbox":"off"}}' ]]; then
+  pass "older box: the retired auto_update goes, other settings stay, no direct edit"
+else
+  fail "older box, step 10b: $(cat "${OT}/out") / $(cat "${OT}/loaded.json" 2>/dev/null)"
+fi
+if REFUSE=1 overnight_unit > "${OT}/out" && [[ "$(grep -c '^WARN' "${OT}/out")" == 2 ]]; then
+  pass "Kiro Crew refuses the save (an edit is held): warned, install goes on"
+else
+  fail "refused save, step 10b: $(cat "${OT}/out")"
+fi
+rm -rf "${OT}"
 
 # ── version pin consistency ──────────────────────────────────────────────────
-# The pinned KiroCrew version is stated in three independent places. They drift
-# silently on a version bump, and a stale help/manifest value misleads operators
-# into passing a channel/version pair that was never published (403 install).
+# options.sh is where the version is set; manifest.yaml repeats it. A stale copy
+# misleads operators into passing a channel/version pair that was never
+# published (403 install).
 header "version pin consistency"
 
 PIN_MANIFEST="$(python3 -c "
@@ -233,6 +264,18 @@ if [[ "${PIN_MANIFEST}" == "${PIN_CODE}" && "${PIN_CODE}" == "${PIN_HELP}" ]]; t
   pass "pin agrees across manifest, code fallback, and help (${PIN_CODE})"
 else
   fail "pin disagrees: manifest='${PIN_MANIFEST}' code='${PIN_CODE}' help='${PIN_HELP}'"
+fi
+
+# No other copy: a version number beside the name Kiro Crew, anywhere in the
+# pack or the docs, is the pin or it is stale. "0.17" and "0.17+" say since when
+# something holds and are not copies.
+STALE="$(grep -rnoiE '(kiro ?crew|kirocrew-version|default: )[^0-9]{0,14}[0-9]+\.[0-9]+\.[0-9]+' \
+    "${PACK_DIR}" "${REPO_DIR}/docs" "${REPO_DIR}/README.md" --include='*.sh' --include='*.yaml' --include='*.md' --include='*.mdx' --exclude=test.sh \
+  | grep -iE 'kiro ?crew' | grep -vF "${PIN_CODE}" | grep -v '/webui-auth-edge/\|gh.sh' || true)"
+if [[ -z "${STALE}" ]]; then
+  pass "no other KiroCrew version is written down in the pack or the docs"
+else
+  fail "stale KiroCrew version: ${STALE}"
 fi
 
 # ── arg parser exit codes ────────────────────────────────────────────────────
@@ -301,16 +344,10 @@ else
   fail "install.sh missing --from-secret"
 fi
 
-if grep -q 'no-interactive' "${INSTALL}"; then
-  pass "install.sh docs mention --no-interactive"
+if ! grep -qE 'kiro_cli_install|kiro-cli login --|cli\.kiro\.dev' "${INSTALL}" "${PACK_DIR}/resources/shell-profile.sh"; then
+  pass "the pack neither installs Kiro CLI nor sends anyone to its sign-in"
 else
-  fail "install.sh docs miss --no-interactive"
-fi
-
-if grep -qE 'KIROCLI_MAJOR *> *2|> 2 ' "${INSTALL}" || grep -q 'KIROCLI_MAJOR > 2' "${INSTALL}"; then
-  pass "install.sh warns on kiro-cli v3+ (future compat)"
-else
-  fail "install.sh missing v3+ compat warning"
+  fail "the pack still installs Kiro CLI or names its sign-in (Kiro Crew 0.17 uses neither)"
 fi
 
 if grep -q 'umask 077' "${INSTALL}"; then
@@ -392,6 +429,17 @@ if grep -q 'Preload\|preload\|embedding.*model\|model.*download' "${INSTALL}"; t
   pass "install.sh has embedding model preload"
 else
   fail "install.sh missing embedding model preload"
+fi
+
+# The login link is for a person at the terminal, not for a log.
+NOTICE_STEP="$(sed -n '/^# Generate a dashboard login token/,/^# ── Remember what this run used/p' "${INSTALL}")"
+notice_out="$( ( set -euo pipefail
+  START_GATEWAY=true KIROCREW_HOST=h GATEWAY_PORT=5476 HARNESS=claude-code HARNESS_ACCESS=bedrock PACK_ARG_API_KEY=""
+  kirocrew() { echo made-up-token; }; gh() { :; }; eval "${NOTICE_STEP}" ) | cat)"
+if [[ "${notice_out}" == *"run on this machine: kirocrew token"* && "${notice_out}" != *"token="* && "${notice_out}" != *made-up-token* ]]; then
+  pass "output is not a terminal: no login link is made or printed"
+else
+  fail "login link printed without a terminal, or the notice is gone: ${notice_out}"
 fi
 
 # ── shell-profile.sh ─────────────────────────────────────────────────────────
@@ -664,6 +712,9 @@ trap 'rm -rf "${HT}"' EXIT
 
 if bash -n "${HARNESS_SH}" 2>/dev/null; then pass "harness.sh passes bash -n"; else fail "harness.sh has syntax errors"; fi
 
+KIROCREW_CLAUDE_ACP_VERSION="$(sed -n 's/^KIROCREW_CLAUDE_ACP_VERSION="\(.*\)"$/\1/p' "${HARNESS_SH}")"
+KIROCREW_CODEX_ACP_VERSION="$(sed -n 's/^KIROCREW_CODEX_ACP_VERSION="\(.*\)"$/\1/p' "${HARNESS_SH}")"
+
 # Manifest declares the three params, all defaulting to "" (= not chosen).
 if python3 -c "
 import yaml
@@ -765,7 +816,7 @@ harness_unit '
   KIROCREW_HOME="${HOME}/crew"; HARNESS=claude-code; HARNESS_ACCESS=bedrock; HARNESS_MODEL=us.anthropic.claude-sonnet-5-5; PACK_ARG_HARNESS=claude-code; REGION=us-west-2
   '"${STEP14B}"
 if calls_has "bash claude-code/install.sh --region us-west-2 --access bedrock --tool-approvals ask --model us.anthropic.claude-sonnet-5-5" \
-   && calls_has "npm-global @agentclientprotocol/claude-agent-acp@0.113.0" \
+   && calls_has "npm-global @agentclientprotocol/claude-agent-acp@${KIROCREW_CLAUDE_ACP_VERSION}" \
    && calls_has "link claude-agent-acp" \
    && calls_has "kirocrew config set agent.acp_backend claude" \
    && calls_has "kirocrew config set agent.model us.anthropic.claude-sonnet-5-5" \
@@ -817,7 +868,7 @@ harness_unit '
   '"${STEP14B}"
 if calls_has "bash codex-cli/install.sh --region us-east-2 --model openai.gpt-5.5" \
    && calls_has "python3 codex-cli/resources/bedrock-config.py ${HT}/home/.codex/config.toml openai.gpt-5.5 --owner kirocrew --region us-east-2" \
-   && calls_has "npm-global @agentclientprotocol/codex-acp@2.12.1" \
+   && calls_has "npm-global @agentclientprotocol/codex-acp@${KIROCREW_CODEX_ACP_VERSION}" \
    && calls_has "link codex" && calls_has "link codex-acp" \
    && calls_has "kirocrew config set agent.acp_backend codex" \
    && calls_has "kirocrew config set agent.model openai.gpt-5.5"; then
@@ -1468,7 +1519,7 @@ rm -rf "${ST}"
 
 # Builder profile (steps 15 and 15b), run for real with stubs around them.
 # Kiro Crew holds a settings file edited by another program: the sandbox and
-# the deny-list would stay on while the installer reports them off.
+# the deny rules would stay as they were while the installer reports them off.
 STEP15="$(sed -n '/^# ── Step 15:/,/^# Step 15c:/p' "${INSTALL}" | sed '$d')"
 if [[ -n "${STEP15}" ]]; then pass "install.sh has the builder steps (15, 15b)"; else fail "install.sh builder steps (15, 15b) not found"; fi
 
@@ -1484,13 +1535,16 @@ BUILDER_STUB='
       echo "  Discard: kirocrew config pending discard denied_commands.json abc123"
     fi
   }
+  # The Python behind the kirocrew command: prints the rule ids it is asked for.
+  kirocrew_python() { echo rule_python; }
+  rule_python() { echo "[\"rule-a\", \"rule-b\"]"; }
   KIROCREW_HOME="${HOME}/crew"'
 
 harness_unit "${BUILDER_STUB}"'; PACK_ARG_PROFILE=builder; HELD=1
-  mkdir -p "${HOME}/crew"; echo "{\"auto_update\":false}" > "${HOME}/crew/config.local.json"
+  mkdir -p "${HOME}/crew"; echo "{\"overnight_update\":false}" > "${HOME}/crew/config.local.json"
   '"${STEP15}"
 if calls_has "kirocrew config set --local agent.sandbox off" \
-   && [[ "$(cat "${HT}/home/crew/config.local.json")" == '{"auto_update":false}' ]]; then
+   && [[ "$(cat "${HT}/home/crew/config.local.json")" == '{"overnight_update":false}' ]]; then
   pass "builder: agent.sandbox=off goes through kirocrew config set (config.local.json not edited directly)"
 else
   fail "builder must set agent.sandbox with kirocrew config set --local: $(calls_dump)"
@@ -1510,12 +1564,48 @@ else
   fail "builder with nothing held went wrong: $(calls_dump)"
 fi
 
-harness_unit "${BUILDER_STUB}"'; PACK_ARG_PROFILE=personal_assistant; HELD=1
+# Every other profile: Kiro Crew 0.17 ships its deny rules turned off, the pack
+# turns them on, once.
+denied_is() { [[ "$(jq -cS . "${HT}/home/crew/denied_commands.json" 2>/dev/null)" == "$1" ]]; }
+RULES_ON='{"enabled_ids":["rule-a","rule-b"]}'
+harness_unit "${BUILDER_STUB}"'; PACK_ARG_PROFILE=personal_assistant; KIROCREW_PROFILE=personal_assistant; HELD=1
   '"${STEP15}"
-if [[ ! -s "${HT}/calls" && ! -e "${HT}/home/crew" ]]; then
-  pass "non-builder profile: sandbox and deny-list untouched"
+if denied_is "${RULES_ON}" && calls_has "kirocrew config pending apply denied_commands.json abc123" \
+   && ! grep -q "agent.sandbox" "${HT}/calls"; then
+  pass "non-builder profile: deny rules on (a held edit is applied), sandbox untouched"
 else
-  fail "non-builder profile changed sandbox or deny-list: $(calls_dump)"
+  fail "non-builder profile, deny rules: $(calls_dump) $(cat "${HT}/home/crew/denied_commands.json" 2>/dev/null)"
+fi
+# rules_rerun FILE_BEFORE WANT_AFTER WHAT [PROFILE] — a bare re-run: no profile
+# is handed over, only the remembered one (default account_assistant) is known.
+rules_rerun() {
+  harness_unit "${BUILDER_STUB}"'; PACK_ARG_PROFILE=""; KIROCREW_PROFILE="'"${4-account_assistant}"'"; HELD=""
+    mkdir -p "${HOME}/crew"; printf "%s" "${BEFORE}" > "${HOME}/crew/denied_commands.json"
+    '"${STEP15}"
+  if denied_is "$2"; then pass "$3"; else fail "$3: $(cat "${HT}/home/crew/denied_commands.json") $(calls_dump)"; fi
+}
+export BEFORE
+BEFORE='{"disabled_ids":["rule-b"],"user_added":[{"pattern":"x"}]}'
+rules_rerun "" '{"disabled_ids":["rule-b"],"enabled_ids":["rule-a","rule-b"],"user_added":[{"pattern":"x"}]}' \
+  "re-run on a box from before 0.17: rules on, the owner's own rules and switched-off rules kept"
+BEFORE='{"enabled_ids":[]}';      rules_rerun "" '{"enabled_ids":[]}' "re-run: rules the owner turned off since stay off"
+BEFORE='{"disable_all":true}';    rules_rerun "" '{"disable_all":true}' "re-run: disable_all stays, no rules turned on"
+BEFORE='{"user_added":[]}';       rules_rerun "" '{"user_added":[]}' "re-run on a builder box: deny rules stay off" builder
+BEFORE='{"user_added":[]}';       rules_rerun "" '{"enabled_ids":["rule-a","rule-b"],"user_added":[]}' "no profile known: rules on" ""
+BEFORE='';                        rules_rerun "" "${RULES_ON}" "empty file: rules on"
+BEFORE='{broken';                 rules_rerun "" "${RULES_ON}" "broken file: rules on"
+if [[ "$(cat "${HT}/home/crew/denied_commands.json.invalid" 2>/dev/null)" == '{broken' ]]; then
+  pass "broken file: the old text is kept beside it"
+else
+  fail "broken file: the old text is gone"
+fi
+unset BEFORE
+harness_unit "${BUILDER_STUB}"'; rule_python() { return 1; }; PACK_ARG_PROFILE=""; KIROCREW_PROFILE=personal_assistant
+  '"${STEP15}" || true
+if grep -q "^FAIL: could not read Kiro Crew" "${HT}/calls"; then
+  pass "rule list cannot be read: the install stops, it does not go on with the rules off"
+else
+  fail "unreadable rule list went on: $(calls_dump)"
 fi
 
 # Config is never edited behind Kiro Crew's back (it would hold the edit for review).
@@ -1949,7 +2039,7 @@ else
   fail "first install did not run the installer: $(cat "${RT}/out" 2>/dev/null | tr '\n' ';')"
 fi
 
-for f in "${INSTALL}" "${REPO_DIR}/packs/kiro-cli/install.sh"; do
+for f in "${REPO_DIR}/packs/kiro-cli/install.sh"; do
   if grep -q '^ *kiro_cli_install ' "${f}" && ! grep -q 'bash /tmp/install-kiro-cli.sh' "${f}"; then
     pass "$(basename "$(dirname "${f}")")/install.sh installs Kiro CLI through kiro_cli_install only"
   else
@@ -2140,7 +2230,7 @@ ln -s /bin/sh "${ET}/.local/bin/sh"
 early_out="$(HOME="${ET}" /bin/bash -c 'set -euo pipefail; warn() { echo "warn: $1"; }; eval "$1"' _ "${EARLY}" 2>&1)" || early_out="failed: ${early_out}"
 if [[ -n "${EARLY}" && ! -L "${ET}/.local/bin/node" && ! -L "${ET}/.local/bin/playwright-cli" && -L "${ET}/.local/bin/sh" ]] \
    && [[ "$(grep -c '^warn: Removed broken link' <<< "${early_out}")" == "2" ]] \
-   && [[ "$(grep -n '^for _broken_link in' "${INSTALL}" | cut -d: -f1)" -lt "$(grep -n '^  kiro_cli_install' "${INSTALL}" | head -1 | cut -d: -f1)" ]]; then
+   && [[ "$(grep -n '^for _broken_link in' "${INSTALL}" | cut -d: -f1)" -lt "$(grep -n '^  if npm install -g' "${INSTALL}" | head -1 | cut -d: -f1)" ]]; then
   pass "a broken node or playwright-cli link is removed before the first step that needs node"
 else
   fail "the early repair of ~/.local/bin/node is missing, wrong or too late: ${early_out}"
@@ -2215,7 +2305,7 @@ if [[ "$(ran user)" == "$(id -un)" ]] && ! sed -n '/^install_aws_toolkit_skills(
 else
   fail "npx ran as $(ran user), or the step uses sudo"
 fi
-if [[ "$(ran args)" == "--yes skills add aws/agent-toolkit-for-aws/skills --yes" ]] && [[ ! -e "${ST}/git.ran" ]]; then
+if [[ "$(ran args)" =~ ^--yes\ skills(@[0-9.]+)?\ add\ aws/agent-toolkit-for-aws/skills\ --yes$ ]] && [[ ! -e "${ST}/git.ran" ]]; then
   pass "same source as before (aws/agent-toolkit-for-aws/skills); no git clone when npx works"
 else
   fail "npx arguments changed, or git ran as well: $(skills_out)"

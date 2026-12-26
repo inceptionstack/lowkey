@@ -63,6 +63,21 @@ sudo systemctl restart kirocrew-gateway
 systemctl show kirocrew-gateway -p NoNewPrivileges   # prints NoNewPrivileges=no on builder
 ```
 
+## What Kiro Crew blocks or asks about
+
+With the `kirocrew` pack on builder, Kiro Crew's built-in rules against dangerous shell commands are **off**, so the agent is not stopped. On the `account_assistant` and `personal_assistant` profiles the pack turns them on (since Kiro Crew 0.17 they ship turned off). Change single rules in the dashboard under **Settings > Security > Denied Commands**.
+
+Kiro Crew 0.17 also has a guard of its own, on every profile: a cloud command that cannot be undone, such as `aws cloudformation delete-stack`, `aws s3 rb` or `aws ec2 terminate-instances`, waits in the chat for your yes. It refuses nothing.
+
+| Where | What happens |
+|---|---|
+| Chat in Normal or Reads mode | Asks each time |
+| Chat in Trust mode | Asks once for each AWS service, then not again in that chat |
+| YOLO mode | Never asks |
+| Scheduled jobs and other runs with nobody to ask | Never asks; the command is written to the security log |
+
+The install leaves this guard as Kiro Crew ships it. To turn it off, open **Settings > Security > Irreversible cloud commands** in the dashboard and press **Turn all off**. You can turn single commands back on there.
+
 ## Instance sizes
 
 Builder is the only profile that can go big. The installer shows this list, with the monthly cost of each size, before you choose (in simple and advanced mode). The default stays `t4g.xlarge`.
