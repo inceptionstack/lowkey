@@ -374,9 +374,7 @@ install_aws_toolkit_skills "${PACK_SKILLS_DIR}"
 # server launches via uvx, so uv just needs to be on PATH. Best-effort.
 step "Ensuring uv is available (for plugin-bundled AWS MCP proxy)"
 if ! command -v uv &>/dev/null && ! command -v uvx &>/dev/null; then
-  log "Installing uv (needed by aws-core plugin's MCP server)..."
-  curl -LsSf https://astral.sh/uv/install.sh | sh || warn "uv install failed (non-fatal)"
-  export PATH="${HOME}/.cargo/bin:${HOME}/.local/bin:${PATH}"
+  install_uv || warn "uv install failed (non-fatal)"
 fi
 if command -v uvx &>/dev/null; then
   ok "uvx available — aws-core plugin MCP server can launch"

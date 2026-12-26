@@ -375,6 +375,45 @@ run_optional_sidecar() {
   ) || true
 }
 
+# ── download_verified ─────────────────────────────────────────────────────────
+# Download a file and check its sha256. Usage: download_verified <url> <sha256> <dest>
+# Returns 1, and leaves no file at <dest>, when either step fails.
+download_verified() {
+  local url="$1" sha="$2" dest="$3"
+  if curl --retry 3 --retry-delay 2 -fsSL -o "${dest}" "${url}" \
+     && echo "${sha}  ${dest}" | sha256sum -c --status -; then
+    return 0
+  fi
+  rm -f "${dest}"
+  warn "download failed or checksum mismatch: ${url}"
+  return 1
+}
+
+# ── install_uv ────────────────────────────────────────────────────────────────
+# Put the pinned uv and uvx in ~/.local/bin, unless uv is already on PATH.
+# Returns 1 when that fails. The hashes are from the release's sha256.sum:
+# update them together with the version.
+UV_VERSION="0.14.0"
+install_uv() {
+  export PATH="${HOME}/.cargo/bin:${HOME}/.local/bin:${PATH}"
+  command -v uv &>/dev/null && return 0
+  local target sha tmp rc=0
+  case "$(uname -m)" in
+    aarch64|arm64) target="aarch64-unknown-linux-gnu"; sha="8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef" ;;
+    x86_64|amd64)  target="x86_64-unknown-linux-gnu";  sha="5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9" ;;
+    *) warn "No pinned uv for $(uname -m)"; return 1 ;;
+  esac
+  log "Installing uv ${UV_VERSION}"
+  tmp="$(mktemp -d)" || return 1
+  download_verified "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${target}.tar.gz" "${sha}" "${tmp}/uv.tar.gz" \
+    && tar -xzf "${tmp}/uv.tar.gz" -C "${tmp}" \
+    && mkdir -p "${HOME}/.local/bin" \
+    && install -m 0755 "${tmp}/uv-${target}/uv" "${tmp}/uv-${target}/uvx" "${HOME}/.local/bin/" \
+    || rc=1
+  rm -rf "${tmp}"
+  return "${rc}"
+}
+
 # ── install_aws_toolkit_skills ────────────────────────────────────────────────
 # Install AWS Agent Toolkit skills into an agent's skills directory.
 # Usage: install_aws_toolkit_skills <target_dir>
@@ -388,6 +427,7 @@ run_optional_sidecar() {
 # in "/", where the pack's user cannot write. So it runs in a private staging
 # directory beside the target, and each skill is then copied to
 # <target_dir>/<skill-name>/SKILL.md, the one layout every agent reads.
+SKILLS_CLI_VERSION="1.12.2"
 install_aws_toolkit_skills() {
   local target_dir="$1"
   local toolkit_repo="aws/agent-toolkit-for-aws"
@@ -408,7 +448,7 @@ install_aws_toolkit_skills() {
   if command -v npx &>/dev/null; then
     log "Installing AWS Agent Toolkit skills via npx → ${target_dir}"
     local rc=0
-    (cd "${stage}" && HOME="${home}" npx --yes skills add "${toolkit_repo}/${toolkit_skills_path}" --yes) \
+    (cd "${stage}" && HOME="${home}" npx --yes "skills@${SKILLS_CLI_VERSION}" add "${toolkit_repo}/${toolkit_skills_path}" --yes) \
       > "${stage}/npx.log" 2>&1 || rc=$?
     if [[ "${rc}" -eq 0 ]] && _toolkit_skills_copy "${stage}/.agents/skills" "${target_dir}"; then
       installed=1
@@ -517,7 +557,7 @@ pack_aws_default_profile() {
 # Writes ~/.kiro/agents/aws-mcp.json (kiro format) or ~/.config/mcp/aws.json.
 # Usage: install_aws_mcp_proxy <region> [<config_path>]
 # Requires: uv (installed by kiro-cli step 2 or present on system)
-MCP_PROXY_VERSION="1.6.3"
+MCP_PROXY_VERSION="2.0.3"
 install_aws_mcp_proxy() {
   local region="${1:-us-east-1}"
   local config_path="${2:-}"

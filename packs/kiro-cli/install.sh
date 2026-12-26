@@ -198,11 +198,7 @@ if command -v dnf &>/dev/null; then
 fi
 
 # Install uv (fast Python package manager) if not present
-if ! command -v uv &>/dev/null; then
-  log "Installing uv (Python package manager)..."
-  curl -LsSf https://astral.sh/uv/install.sh | sh
-  export PATH="${HOME}/.cargo/bin:${HOME}/.local/bin:${PATH}"
-fi
+install_uv || warn "uv install failed"
 
 if command -v uv &>/dev/null; then
   ok "uv available: $(uv --version 2>/dev/null || echo unknown)"
@@ -211,9 +207,10 @@ else
 fi
 
 # Install uvenv (MCP server installer used by AWS samples)
+UVENV_VERSION="3.14.2"
 if ! command -v uvenv &>/dev/null; then
   log "Installing uvenv..."
-  pip3 install uvenv 2>/dev/null || warn "pip3 install uvenv failed"
+  pip3 install "uvenv==${UVENV_VERSION}" 2>/dev/null || warn "pip3 install uvenv failed"
 fi
 
 if command -v uvenv &>/dev/null; then
