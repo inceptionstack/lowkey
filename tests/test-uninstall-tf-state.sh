@@ -40,6 +40,11 @@ check "a file that is not JSON is refused" "$(providers 'not json')" no
 check "an empty download is refused" "$(providers '')" no
 
 check "a key that Terraform reads in any letter case is refused" "$(providers "{\"version\":4,\"resources\":[{\"provider\":\"$P\",\"Provider\":\"provider[\\\"registry.terraform.io/evil/x\\\"]\"}]}")" no
+E='provider[\\\"registry.terraform.io/evil/x\\\"]'
+for c in ' #.' ' //.' '\n'; do
+  check "a good name after '$c' does not hide a bad one" "$(providers "{\"version\":4,\"resources\":[{\"provider\":\"$E$c$P\"}]}")" no
+  check "a bad name after '$c' is refused" "$(providers "{\"version\":4,\"resources\":[{\"provider\":\"$P$c$E\"}]}")" no
+done
 check "resources in another letter case are refused" "$(providers '{"version":4,"resources":[],"Resources":[{"provider":"x"}]}')" no
 
 # The check comes before terraform and before the clone.
