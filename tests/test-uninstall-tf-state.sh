@@ -44,7 +44,7 @@ check "resources in another letter case are refused" "$(providers '{"version":4,
 
 # The check comes before terraform and before the clone.
 # shellcheck disable=SC1090
-source <(sed -n '/^try_terraform_destroy() {/,/^}/p' "$REPO_ROOT/uninstall.sh")
+source <(sed -n '/^try_terraform_destroy() {/,/^# Strategy 3/p' "$REPO_ROOT/uninstall.sh")
 RAN="$(mktemp)"; trap 'rm -f "$RAN"' EXIT
 terraform() { echo terraform >> "$RAN"; }
 git() { echo git >> "$RAN"; return 1; }
