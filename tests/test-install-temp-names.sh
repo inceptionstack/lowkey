@@ -15,9 +15,9 @@ fixed=$(grep -nE '/tmp/[A-Za-z._]' "$REPO_ROOT/install.sh" \
 check "every /tmp name in install.sh comes from mktemp" "$fixed" ""
 # macOS mktemp fills in Xs only at the end: a name with a suffix stays as it is.
 check "no mktemp name has a suffix after the Xs" "$(grep -nE 'mktemp.*XXX\.' "$REPO_ROOT/install.sh" || true)" ""
-# The same for the scripts and the service file that these packs run or install as root.
-check "claude-code and kirocrew: no script or service file with a fixed name in /tmp" \
-  "$(grep -nE '/tmp/[A-Za-z._-]+\.(sh|service)' "$REPO_ROOT"/packs/{claude-code,kirocrew}/install.sh | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)" ""
+# The same for what these packs run, put in PATH or install as root.
+check "claude-code and kirocrew: every /tmp name comes from mktemp" \
+  "$(grep -nE '/tmp/[A-Za-z._]' "$REPO_ROOT"/packs/{claude-code,kirocrew}/install.sh | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#|mktemp' || true)" ""
 
 mkdir "$WORK/home" "$WORK/tmp"
 # Telemetry is on, so its queue file is made, but nothing listens there.

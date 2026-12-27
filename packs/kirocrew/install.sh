@@ -645,10 +645,11 @@ fi
 if [[ -n "${KIROCREW_PY}" && "${KIROCREW_PY}" != "python3" ]]; then
   KIROCREW_PY_PATH="$(command -v "${KIROCREW_PY}")"
   KIROCREW_PY_DIR="$(dirname "${KIROCREW_PY_PATH}")"
-  # Create a temporary symlink so the upstream installer's `python3` resolves correctly
-  mkdir -p /tmp/kirocrew-pybin
-  ln -sf "${KIROCREW_PY_PATH}" /tmp/kirocrew-pybin/python3
-  export PATH="/tmp/kirocrew-pybin:${PATH}"
+  # A symlink so the upstream installer's `python3` resolves correctly. Not in
+  # /tmp: the folder goes first in PATH, so nobody else may write to it.
+  mkdir -p "${HOME}/.lowkey/kirocrew-pybin"
+  ln -sf "${KIROCREW_PY_PATH}" "${HOME}/.lowkey/kirocrew-pybin/python3"
+  export PATH="${HOME}/.lowkey/kirocrew-pybin:${PATH}"
   log "Prepended ${KIROCREW_PY} as python3 in PATH for upstream installer"
 fi
 
@@ -678,6 +679,7 @@ else
   # Download to temp file first (avoid truncated-script execution on network failure)
   KIROCREW_INSTALLER="$(mktemp /tmp/install-kirocrew.XXXXXX)"
   curl -fsSL "${KIROCREW_INSTALLER_URL}" -o "${KIROCREW_INSTALLER}" || {
+    rm -f "${KIROCREW_INSTALLER}"
     fail "Failed to download KiroCrew installer. Possible causes:
   - Network: check DNS/proxy/firewall for download.crew.kiro.dev
   - CDN: the installer URL may be temporarily unavailable"
