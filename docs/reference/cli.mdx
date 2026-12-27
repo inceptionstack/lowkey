@@ -3,7 +3,7 @@ title: "install.sh CLI"
 description: "Top-level installer flags — non-interactive install reference."
 ---
 
-This page lists every flag accepted by `install.sh` (the script you get from `install.lowkey.run`). Pack-specific flags are covered on each pack's page.
+This page lists the flags accepted by `install.sh` (the script you get from `install.lowkey.run`), pack-specific ones included. Only Troika's own flags are on [its page](/agents/troika).
 
 ## Flag reference
 
@@ -23,6 +23,8 @@ This page lists every flag accepted by `install.sh` (the script you get from `in
 | `--kirocrew-harness <name>` | kirocrew pack: code harness new chats start on. Valid: `kiro-cli`, `claude-code`, `codex-cli`. Without the flag, the wizard preselects `claude-code` and a headless `-y` install keeps `kiro-cli`, Kiro Crew's own Kiro agent (Kiro CLI itself is not installed; sign in with `kirocrew kas login` on the instance). The pack installs the chosen harness and the adapter Kiro Crew needs. |
 | `--kirocrew-harness-access <type>` | kirocrew pack: model access for `claude-code` / `codex-cli`. Valid: `bedrock` (default; instance role, no key stored), `login` (nothing stored; sign in on the instance after deploy). |
 | `--kirocrew-harness-model <id>` | kirocrew pack: default model of the first agent. Default per harness: `us.anthropic.claude-sonnet-5-5` (Claude Code on Bedrock; the wizard offers Sonnet 5.5, Opus 5.5 and Fable 5.2), `openai.gpt-6.2-sol` (Codex on Bedrock; the wizard offers GPT-6.2 Sol, GPT-6.3 Astra (most expensive), GPT-6.2 Astra and GPT-6.1 Terra), `gpt-5.4` (Codex with login). Any other id still works through this flag. A `429 Too Many Requests` on a model means the account's Bedrock limit for that model is zero or too low; raise it in Service Quotas under Amazon Bedrock ("tokens per minute for" the model). |
+| `--webui-email <email>` | kirocrew pack only: email of the first dashboard user, for the Cognito sign-in. With `-y`, this flag turns the sign-in on; without it the dashboard has no Cognito sign-in and is guarded by the token link only. |
+| `--webui-no-auth` | kirocrew pack only: no Cognito sign-in for the dashboard, and no question about it. The dashboard is reachable at its CloudFront address, guarded by the token link only. Wins over `--webui-email`. |
 | `--codex-region <region>` | Where Codex on Bedrock calls its model (`troika`, and `kirocrew` with `codex-cli` on Bedrock). Bedrock serves the Codex models in few regions: GPT-5.5 in `us-east-1` and `us-east-2`, the others in `us-east-1` only (measured 2026-12-27). Without the flag it is the machine's region when it serves the model, else the nearest one in the same country or area. Outside the US no region serves them: the wizard asks before it uses `us-east-1`, and `-y` stops until you name it here. Prompts and answers go to that region. |
 | `--debug-in-repo` | Dev-only: run the installer from the current working directory instead of downloading. |
 | `--test`, `--dry-run` | Run installer end-to-end without provisioning AWS resources. Telemetry tagged `is_test`. |

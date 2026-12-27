@@ -11,9 +11,8 @@
 >   origin mismatch, empty corrupt repo) — see `packs/openclaw/install.sh`
 > - you want to re-clone or move to a fork via `LOKI_SKILLS_REPO_URL`
 >
-> On another pack, re-run that pack's `packs/<pack>/install.sh` with the
-> options you installed it with instead (on troika, the one of the agent that
-> lacks its skills): the steps below clone into OpenClaw's folder.
+> The other packs install their skills themselves. The steps below clone into
+> OpenClaw's folder, so they are for OpenClaw.
 >
 > **Run this only if `memory/.bootstrapped-skills` is absent.** If it
 > exists, skills are already set up — skip.

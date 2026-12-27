@@ -60,13 +60,13 @@ Pack params are written to `/tmp/loki-pack-config.json` by `bootstrap.sh`. Simpl
 | Param | Flag | Default | Description |
 |---|---|---|---|
 | `region` | `--region` | `us-east-1` | AWS region for Bedrock |
-| `model` | `--model` | `us.anthropic.claude-opus-4-6-v1` | Default Bedrock model ID |
+| `model` | `--model` | `us.anthropic.claude-sonnet-4-6` | Default Bedrock model ID |
 | `port` | `--gw-port` | `3001` | Gateway port |
 | `token` | *(auto)* | auto-generated | Gateway auth token |
 | `model-mode` | `--model-mode` | `bedrock` | `bedrock`, `litellm`, or `api-key` |
 | `litellm-url` | `--litellm-base-url` | — | LiteLLM base URL (model-mode=litellm) |
 | `litellm-key` | `--litellm-api-key` | — | LiteLLM API key (model-mode=litellm) |
-| `litellm-model` | `--litellm-model` | `claude-opus-4-6` | LiteLLM model ID |
+| `litellm-model` | `--litellm-model` | `claude-sonnet-4-6` | LiteLLM model ID |
 | `provider-key` | `--provider-api-key` | — | Anthropic key (model-mode=api-key) |
 
 ## Resource requirements
