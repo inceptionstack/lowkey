@@ -41,7 +41,8 @@ check "another registry is refused" "$(providers '{"version":4,"resources":[{"pr
 check "a resource with no provider is refused" "$(providers '{"version":4,"resources":[{"type":"x"}]}')" no
 check "an old state version is refused" "$(providers '{"version":3,"modules":[]}')" no
 check "a file that is not JSON is refused" "$(providers 'not json')" no
-check "an empty download is refused" "$(providers '')" no
+STATE=""; check "an empty download is refused" "$(fetch_tf_state "$WORK/state" && echo yes || echo no)" no
+STATE="x"; check "a download that is not empty is used" "$(fetch_tf_state "$WORK/state" && echo yes || echo no)" yes
 
 check "a key that Terraform reads in any letter case is refused" "$(providers "{\"version\":4,\"resources\":[{\"provider\":\"$P\",\"Provider\":\"provider[\\\"registry.terraform.io/evil/x\\\"]\"}]}")" no
 E='provider[\\\"registry.terraform.io/evil/x\\\"]'
