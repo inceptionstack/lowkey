@@ -12,7 +12,7 @@ This page lists every flag accepted by `install.sh` (the script you get from `in
 | `-y`, `--yes`, `--non-interactive` | Accept all defaults; skip every prompt. Required for unattended installs. |
 | `--simple` | Force simple install mode (pack + profile → auto-configure everything else). |
 | `--advanced` | Force advanced install mode (prompt for every parameter). |
-| `--pack <name>` | Pre-select agent pack. Valid: `openclaw`, `claude-code`, `codex-cli`, `kiro-cli`, `nemoclaw`, `hermes`, `pi`, `ironclaw`. |
+| `--pack <name>` | Pre-select agent pack. Valid: `openclaw`, `claude-code`, `codex-cli`, `kiro-cli`, `hermes`, `roundhouse`, `troika`, `kirocrew`. `roundhouse` and `troika` work with the `builder` profile only. |
 | `--profile <name>` | Pre-select profile. Valid: `builder`, `account_assistant`, `personal_assistant`. |
 | `--instance-type <type>` | Pre-select the EC2 size. Any profile: `t4g.medium`, `t4g.large`, `t4g.xlarge`. Builder only: `t4g.2xlarge`, `m7g.2xlarge`, `m7g.4xlarge`, `m7g.8xlarge`, `m7g.12xlarge`, `m7g.16xlarge` (64 vCPU, 256 GiB). Default: `t4g.xlarge` for builder, `t4g.medium` for the assistants. An unknown type, or a builder-only size with another profile, fails before anything is deployed. A pack minimum still wins if it is bigger. With `-y` the flag is the consent for the cost; the monthly cost is printed. See [instance sizes and costs](/profiles/builder#instance-sizes). |
 | `--method <cfn>` | Pre-select deploy method. Default: CFN via CLI. |
@@ -72,10 +72,10 @@ This page lists every flag accepted by `install.sh` (the script you get from `in
       --kirocrew-harness claude-code
     ```
   </Tab>
-  <Tab title="NemoClaw (must be personal)">
+  <Tab title="Claude Code personal">
     ```bash
     curl -sfL install.lowkey.run | bash -s -- -y \
-      --pack nemoclaw --profile personal_assistant
+      --pack claude-code --profile personal_assistant
     ```
   </Tab>
 </Tabs>

@@ -13,10 +13,10 @@ Lowkey ships **eight agent packs**. Each one installs a different AI coding agen
 | [claude-code](/agents/claude-code) | stable | Bedrock | IAM role | Anthropic's coding CLI |
 | [codex-cli](/agents/codex-cli) | experimental | **OpenAI** (not Bedrock) | `codex login` post-install | OpenAI's coding CLI |
 | [kiro-cli](/agents/kiro-cli) | experimental | **Kiro cloud** (not Bedrock) | SSO or API key | AWS agentic IDE client |
-| [nemoclaw](/agents/nemoclaw) | experimental | Bedrock (via bedrockify) | IAM role | OpenClaw in OpenShell sandbox |
 | [hermes](/agents/hermes) | experimental | Bedrock (via bedrockify) | IAM role | NousResearch CLI |
-| [pi](/agents/pi) | experimental | Bedrock (via bedrockify) | IAM role | Minimal terminal harness |
-| [ironclaw](/agents/ironclaw) | experimental | Bedrock (via bedrockify) | IAM role | Rust-based NEAR AI agent |
+| roundhouse | stable | Bedrock | IAM role | Coding agent with a Telegram channel (`builder` only) |
+| [troika](/agents/troika) | experimental | Bedrock | IAM role | OpenClaw/Hermes + Claude Code + Codex CLI on one machine (`builder` only) |
+| kirocrew | stable | Kiro cloud, or Bedrock with the Claude Code / Codex harness | Kiro login or API key; IAM role on Bedrock | Multi-agent gateway with a dashboard |
 
 <Info>
 **Stable** = the pack is production-quality and won't change auth / API shape without notice.
@@ -29,19 +29,18 @@ Lowkey ships **eight agent packs**. Each one installs a different AI coding agen
 - Want **Claude Code on Bedrock** as-is → [Claude Code](/agents/claude-code)
 - Want **Codex (OpenAI)** for one-shot execs → [codex-cli](/agents/codex-cli)
 - Want **Kiro CLI** with MCP servers → [kiro-cli](/agents/kiro-cli)
-- Want **maximum isolation** (sandboxed Bedrock agent) → [NemoClaw](/agents/nemoclaw)
 
 ## How agents differ
 
 <AccordionGroup>
   <Accordion title="Bedrock vs provider API">
-    Bedrock-native packs (openclaw, claude-code, nemoclaw, hermes, pi, ironclaw) authenticate via the instance's IAM role — no API keys to manage. Provider-API packs (codex-cli, kiro-cli) need post-install auth (browser login, stored token, or Secrets Manager).
+    Bedrock-native packs (openclaw, claude-code, hermes, roundhouse, troika) authenticate via the instance's IAM role — no API keys to manage. Provider-API packs (codex-cli, kiro-cli) need post-install auth (browser login, stored token, or Secrets Manager). kirocrew needs it too, unless its chats run on Claude Code or Codex via Bedrock.
   </Accordion>
   <Accordion title="With gateway vs pure CLI">
-    OpenClaw installs a systemd gateway on port 3001; other packs are pure CLI binaries invoked directly. This affects what "using the agent" means — OpenClaw has a long-running service; the others run per-invocation.
+    OpenClaw (also inside Troika by default) installs a systemd gateway on port 3001, KiroCrew one on port 5476, and Roundhouse a systemd service for its Telegram bot; other packs are pure CLI binaries invoked directly. This affects what "using the agent" means — those packs have a long-running service; the others run per-invocation.
   </Accordion>
   <Accordion title="bedrockify dependency">
-    hermes, pi, ironclaw, and nemoclaw depend on **bedrockify** — a local OpenAI-compatible proxy that translates OpenAI-style API calls into Bedrock `InvokeModel`. Those packs install bedrockify as a dep automatically.
+    openclaw, hermes, and troika list **bedrockify** as a dep — a local OpenAI-compatible proxy that translates OpenAI-style API calls into Bedrock `InvokeModel`. It is installed with those packs automatically.
   </Accordion>
   <Accordion title="Data volume size">
     No pack gets a separate data volume. The root volume (500 GB for `builder`, 256 GB for `account_assistant`, 80 GB for `personal_assistant`) holds everything, OpenClaw's `~/.openclaw` included.

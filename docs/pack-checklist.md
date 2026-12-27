@@ -279,7 +279,7 @@ Good things to test:
 - Download URLs are correctly constructed
 - Template rendering works
 
-See `packs/ironclaw/test.sh` or `packs/pi/test.sh` for examples.
+See `packs/hermes/test.sh` or `packs/codex-cli/test.sh` for examples.
 
 ---
 

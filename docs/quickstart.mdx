@@ -20,7 +20,7 @@ Lowkey needs credentials for an AWS account you own (a dedicated sandbox is reco
     Works in `bash`, `zsh`, and AWS CloudShell.
   </Step>
   <Step title="(Optional) Bedrock access in your region">
-    Required for OpenClaw, Claude Code, NemoClaw, Hermes, Pi, IronClaw. Not needed for Codex CLI (OpenAI) or Kiro CLI (Kiro cloud).
+    Required for OpenClaw, Claude Code, Hermes, Roundhouse, Troika, and KiroCrew when its chats run on Claude Code or Codex via Bedrock. Not needed for Codex CLI (OpenAI) or Kiro CLI (Kiro cloud).
   </Step>
 </Steps>
 
@@ -33,7 +33,7 @@ curl -sfL install.lowkey.run | bash
 You'll be prompted for:
 
 1. **Install mode** — Simple (recommended) or Advanced
-2. **Agent pack** — openclaw, claude-code, codex-cli, kiro-cli, nemoclaw, hermes, pi, ironclaw
+2. **Agent pack** — openclaw, claude-code, codex-cli, kiro-cli, hermes, troika, kirocrew (Advanced mode also lists roundhouse)
 3. **Profile** — builder, account_assistant, or personal_assistant
 4. **Deploy method** — CloudFormation (CLI or Console)
 

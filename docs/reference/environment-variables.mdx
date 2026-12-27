@@ -60,12 +60,8 @@ Once the agent is running, pack-specific env vars are set in shell profiles:
     ```
     `~/.kiro/env` is sourced from `~/.bash_profile`; permissions are 0600.
   </Tab>
-  <Tab title="bedrockify-backed packs (hermes, pi, ironclaw, nemoclaw)">
-    ```
-    OPENAI_API_BASE=http://localhost:8090/v1
-    OPENAI_BASE_URL=http://localhost:8090/v1
-    # pack-specific model env (LLM_MODEL for ironclaw, HERMES_MODEL for hermes, etc.)
-    ```
+  <Tab title="hermes">
+    Hermes reads `~/.hermes/config.yaml` and `~/.hermes/.env` (both written by the pack). No env vars set by the pack itself.
   </Tab>
 </Tabs>
 
