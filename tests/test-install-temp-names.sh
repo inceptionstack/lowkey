@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# tests/test-install-temp-names.sh — install.sh writes no file with a fixed or
+# guessable name in /tmp. No AWS: only `--help` runs.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PASS=0; FAIL=0
+check() { if [[ "$2" == "$3" ]]; then echo "  ok: $1"; PASS=$((PASS + 1)); else echo "  FAIL: $1: got '$2', want '$3'"; FAIL=$((FAIL + 1)); fi; }
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+
+# A /tmp name in code must come from mktemp. Left out: comments, the --help
+# usage text, `cd /tmp`, patterns that only compare, and commands for the box.
+fixed=$(grep -nE '/tmp/[A-Za-z._]' "$REPO_ROOT/install.sh" \
+  | grep -vE '^[0-9]+:[[:space:]]*#|mktemp|commands=\[' || true)
+check "every /tmp name in install.sh comes from mktemp" "$fixed" ""
+
+mkdir "$WORK/home"
+HOME="$WORK/home" LOWKEY_TELEMETRY=0 bash "$REPO_ROOT/install.sh" --help >/dev/null 2>&1
+check "the log is in the home folder" "$(head -c 2 "$WORK/home/.lowkey/install.log")" "20"
+check "only the user can read the log" "$(ls -l "$WORK/home/.lowkey/install.log" | cut -c1-10)" "-rw-------"
+
+# A home folder that cannot be used: the log goes to a random name instead.
+: > "$WORK/file"; mkdir "$WORK/tmp"
+HOME="$WORK/file" TMPDIR="$WORK/tmp" LOWKEY_TELEMETRY=0 bash "$REPO_ROOT/install.sh" --help >/dev/null 2>&1
+check "no usable home folder: a random name is used" "$(ls "$WORK/tmp" | grep -c '^tmp\.')" 1
+
+echo "passed: $PASS, failed: $FAIL"
+[[ "$FAIL" -eq 0 ]]

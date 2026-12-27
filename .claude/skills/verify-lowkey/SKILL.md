@@ -84,7 +84,7 @@ Everything is in `~/.lowkey/verify/<run>/` (override with `LKV_HOME`):
 | `transcript.txt` | the whole terminal session, colours removed (`transcript.raw` has them) |
 | `screens/NN-<name>.txt` | screens you saved with `$LKV snap <run> <name>` |
 | `launch.sh` | the exact command line the terminal ran |
-| `install.log` | the installer's own log: every AWS call with its exit code. Copied from `/tmp/lowkey-install.log` only when its `args:` line and start time are this run's, and closed (`install.log.final`) once the run has ended, so a later installer's log cannot replace it. A run whose flags hold a secret gets no copy: the installer masks the flags in its log |
+| `install.log` | the installer's own log: every AWS call with its exit code. Copied from `~/.lowkey/install.log` only when its `args:` line and start time are this run's, and closed (`install.log.final`) once the run has ended, so a later installer's log cannot replace it. A run whose flags hold a secret gets no copy: the installer masks the flags in its log |
 
 Proof standards:
 
@@ -108,7 +108,7 @@ $LKV runs            # what is still open
 
 ## Isolation
 
-- One installer at a time per machine. Every installer writes `/tmp/lowkey-install.log`, and `lkv start` refuses to start one while another is live: an lkv run, or an installer someone started as `bash install.sh`. It cannot see an installer that was piped in (`curl ... | bash`), so do not start a run while a person is installing that way on the same machine. Flag-only runs that end in seconds are fine in sequence.
+- One installer at a time per machine. Every installer writes `~/.lowkey/install.log`, and `lkv start` refuses to start one while another is live: an lkv run, or an installer someone started as `bash install.sh`. It cannot see an installer that was piped in (`curl ... | bash`), so do not start a run while a person is installing that way on the same machine. Flag-only runs that end in seconds are fine in sequence.
 - Every installer run, a cancelled or `--help` run included, also writes a copy of its log to `~/.lowkey/logs/` and keeps only the 20 newest files there. On a machine where a person installs too, verification runs push that person's older saved logs out.
 - Runs in different AWS accounts or regions do not share state. Runs in the same account are told apart by environment name (`<pack>-<n>-<4 hex>`), which the installer picks fresh each time.
 - The account is shared with live deployments. Read the review screen before any deploy.

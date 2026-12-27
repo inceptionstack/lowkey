@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lowkey Agent — One-Shot Installer
-# Usage: curl -sfL https://raw.githubusercontent.com/inceptionstack/lowkey/main/install.sh -o /tmp/lowkey-install.sh && bash /tmp/lowkey-install.sh
+# Usage: curl -sfL https://raw.githubusercontent.com/inceptionstack/lowkey/main/install.sh -o ~/lowkey-install.sh && bash ~/lowkey-install.sh
 # Flags: --non-interactive / -y  Accept all defaults, minimal prompts
 #        --pack <name>           Pre-select agent pack (e.g. --pack claude-code, --pack openclaw)
 #        --method <m>            Pre-select deploy method: cfn
@@ -23,10 +23,10 @@ export AWS_PAGER=""
 export PAGER=""
 
 # Persistent log file for debugging (survives script exit)
-INSTALL_LOG="/tmp/lowkey-install.log"
-: > "$INSTALL_LOG"
+# It is in the home folder, not in /tmp: other users can make files there first.
+INSTALL_LOG="${HOME}/.lowkey/install.log"
+{ mkdir -p "${INSTALL_LOG%/*}" && : > "$INSTALL_LOG"; } 2>/dev/null || INSTALL_LOG=$(mktemp)
 chmod 600 "$INSTALL_LOG" 2>/dev/null || true
-# /tmp does not survive a CloudShell session restart; $HOME does.
 INSTALL_LOG_KEEP_DIR="${HOME}/.lowkey/logs"
 INSTALL_LOG_KEEP=""
 
@@ -223,8 +223,8 @@ _telem_event()              { :; }
 # ── Config ──────────────────────────────────────────────────────────────
 _TELEM_ENDPOINT="${LOWKEY_TELEMETRY_URL:-https://telemetry.loki.run}"
 _TELEM_TIMEOUT=2          # seconds — curl connect + transfer
-_TELEM_LOG="${INSTALL_LOG:-/tmp/lowkey-install.log}"
-_TELEM_QUEUE="/tmp/.lowkey-telem-$$"   # per-process event queue (NDJSON)
+_TELEM_LOG="$INSTALL_LOG"
+_TELEM_QUEUE=""           # per-process event queue (NDJSON), made by _telem_init
 _TELEM_ENABLED=true
 _TELEM_INSTALL_ID=""
 _TELEM_MACHINE_ID=""
@@ -283,7 +283,7 @@ _telem_init() {
   fi
 
   # Init the event queue file
-  : > "$_TELEM_QUEUE" 2>/dev/null || _TELEM_ENABLED=false
+  _TELEM_QUEUE=$(mktemp 2>/dev/null) || _TELEM_ENABLED=false
 }
 
 # ── Identity ────────────────────────────────────────────────────────────
@@ -4083,7 +4083,7 @@ wait_for_bootstrap() {
           --instance-id "$INSTANCE_ID" --region "$DEPLOY_REGION" \
           --query 'StandardOutputContent' --output text 2>/dev/null || echo "")
         if [[ -n "$full_log" && "$full_log" != "LOG_NOT_FOUND" ]]; then
-          local log_file="/tmp/loki-bootstrap-${INSTANCE_ID}.log"
+          local log_file; log_file=$(mktemp "/tmp/loki-bootstrap-${INSTANCE_ID}.XXXXXX")
           echo "$full_log" > "$log_file"
           ok "Full bootstrap log saved to: ${log_file}"
           echo ""
