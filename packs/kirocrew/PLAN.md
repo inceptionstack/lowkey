@@ -588,7 +588,7 @@ Left in place on builder:
 
 | Limit | Where | Why left |
 |---|---|---|
-| Codex sandbox floor (`agent.harness_sandbox.codex=auto`) | `harness.sh:121-130`, called at `install.sh:905-911` | Kiro Crew refuses to start Codex without a sandbox; removing it breaks Codex chats |
+| Codex sandbox floor (`agent.harness_sandbox.codex=auto`) | `harness.sh:121-130`, called at `install.sh:905-911` | Kiro Crew refuses to start Codex without a sandbox; removing it breaks Codex chats. It is the only sandbox around Codex: `agent.codex_external_sandbox=true` stops Codex from starting a second one inside it |
 | Claude Code `--tool-approvals ask` | `harness.sh:163-165` | Keeps Kiro Crew's own approval, deny and audit steps in the path; with the deny list off it blocks no command |
 | `User=ec2-user` / `Group=ec2-user` in the unit | `resources/kirocrew-gateway.service:8-9` | Not a limit once `sudo` works; owner-token checks and file ownership need the gateway to be ec2-user |
 | Mode 600 on `.env`, `config.local.json`, `denied_commands.json`, `~/.codex/config.toml` | `install.sh:400`, `:433`, `:744`, `:974`, `:1015`, `:1029`, `harness.sh:187` | Owned by ec2-user, the user the agent runs as: they hide secrets from other users, they do not stop the agent |

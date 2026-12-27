@@ -28,10 +28,12 @@ KIROCREW_HARNESS_ACCESSES=(bedrock login)
 # tested against, not to the newest: Kiro Crew names a tested range. Read them
 # from its wheel: CLAUDE_ACP_TESTED_VERSION in acp/client_claude_session.py and
 # the codex-acp pin in agent_sdk/backends_launch.py.
+# codex-acp must be 2.17.0 or newer (Kiro Crew's range is 2.x): the first one
+# with the external-sandbox mode that kirocrew_harness_codex_one_sandbox needs.
 KIROCREW_CLAUDE_ACP_PKG="@agentclientprotocol/claude-agent-acp"
 KIROCREW_CLAUDE_ACP_VERSION="0.115.0"
 KIROCREW_CODEX_ACP_PKG="@agentclientprotocol/codex-acp"
-KIROCREW_CODEX_ACP_VERSION="2.15.0"
+KIROCREW_CODEX_ACP_VERSION="2.17.0"
 # Oldest Claude Code the default models (Sonnet 5.5, Opus 5.5, Fable 5.2)
 # accept. An older one installs fine and then fails every chat with
 # "400 ... version 2.1.280 or newer is required". The version itself is
@@ -133,6 +135,30 @@ kirocrew_harness_sandbox_floor() {
   kirocrew config set --local agent.harness_sandbox "${floors}" >/dev/null \
     || fail "kirocrew config set --local agent.harness_sandbox failed"
   ok "agent.harness_sandbox.codex=auto (Codex sessions always run in Kiro Crew's sandbox)"
+}
+
+# kirocrew_harness_codex_one_sandbox CFG_DIR — let Kiro Crew's sandbox be the
+# only one around Codex. In its read-only mode Codex starts a second sandbox
+# (bwrap) inside Kiro Crew's, whose seccomp filter refuses the mount, so the
+# first try of every command fails ("bwrap: Failed to make / slave").
+# In external-sandbox mode Codex starts none and asks Kiro Crew before each
+# command it does not count as a plain read. Kiro Crew refuses to start Codex
+# when its own sandbox is off, so Codex never runs without one.
+# An owner who set the option to false keeps that.
+kirocrew_harness_codex_one_sandbox() {
+  local file
+  for file in "$1/config.local.json" "$1/config.json"; do
+    if jq -e '.agent.codex_external_sandbox == false' "${file}" &>/dev/null; then
+      warn "agent.codex_external_sandbox is false in ${file}; kept. The first try of each Codex command will fail."
+      return 0
+    fi
+  done
+  # Not fatal: a Kiro Crew before 0.17 (--kirocrew-version) has no such option.
+  if kirocrew config set --local agent.codex_external_sandbox true >/dev/null 2>&1; then
+    ok "agent.codex_external_sandbox=true (Codex starts no second sandbox of its own)"
+  else
+    warn "agent.codex_external_sandbox not set: the first try of each Codex command will fail"
+  fi
 }
 
 # kirocrew_harness_npm_global PKG@VERSION — npm install -g, the way the

@@ -56,6 +56,8 @@ Kiro Crew's scheduled shell jobs (cron `--command`) still run with no-new-privil
 
 Codex chats (`--kirocrew-harness codex-cli`) always run in Kiro Crew's sandbox, which sets no-new-privileges itself, so `sudo` fails there too.
 
+That sandbox is the only one around Codex, on every profile (`agent.codex_external_sandbox=true`; until December 2026 Codex started a second one inside it, and the first try of each command failed). A normal chat asks you before a command that can change something. Commands that Codex counts as plain reads, such as `ls` or `cat`, run without asking, so a Codex chat can read every file its sandbox leaves visible, Codex's own sign-in file `~/.codex/auth.json` included. To have Kiro Crew keep Codex in its read-only mode instead, run `kirocrew config set --local agent.codex_external_sandbox false`; a re-run of the pack keeps that.
+
 A machine installed before this change (17 December 2026) still has the flag: run the pack again, then restart the gateway. A gateway that is already running keeps the unit it was started with. Run the restart from an SSM shell, not from a chat: it restarts every chat.
 
 ```bash

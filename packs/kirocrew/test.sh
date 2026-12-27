@@ -945,6 +945,16 @@ if calls_has 'kirocrew config set --local agent.harness_sandbox {"codex":"auto"}
 else
   fail "codex-cli must set agent.harness_sandbox with kirocrew config set --local: $(calls_dump)"
 fi
+if grep -A1 -F 'agent.harness_sandbox {"codex":"auto"}' "${HT}/calls" | grep -qF 'kirocrew config set --local agent.codex_external_sandbox true'; then
+  pass "codex-cli: Codex's own second sandbox is off, set after Kiro Crew's floor"
+else
+  fail "codex-cli must set agent.codex_external_sandbox right after the floor: $(calls_dump)"
+fi
+if [[ "$(printf '2.17.0\n%s\n' "${KIROCREW_CODEX_ACP_VERSION}" | sort -V | head -1)" == "2.17.0" ]]; then
+  pass "codex-acp ${KIROCREW_CODEX_ACP_VERSION} has the external-sandbox mode (2.17.0 or newer)"
+else
+  fail "codex-acp ${KIROCREW_CODEX_ACP_VERSION} is older than 2.17.0: Codex commands fail on the first try"
+fi
 mode="$(stat -c '%a' "${HT}/home/.codex/config.toml" 2>/dev/null || stat -f '%Lp' "${HT}/home/.codex/config.toml" 2>/dev/null)"
 [[ "${mode}" == "600" ]] && pass "codex-cli: ~/.codex/config.toml is 600" || fail "codex config.toml mode is ${mode} (want 600)"
 
@@ -1014,6 +1024,26 @@ if calls_has 'kirocrew config set --local agent.harness_sandbox {"claude":"stric
   pass "Codex sandbox floor keeps floors set for other harnesses"
 else
   fail "Codex sandbox floor dropped other floors: $(calls_dump)"
+fi
+# An owner's "false" is kept, in either file.
+for f in config.json config.local.json; do
+  harness_unit '
+    mkdir -p "${HOME}/crew"; echo "{\"agent\":{\"codex_external_sandbox\":false}}" > "${HOME}/crew/'"${f}"'"
+    kirocrew_harness_codex_one_sandbox "${HOME}/crew"'
+  if calls_has 'agent.codex_external_sandbox'; then
+    fail "codex_external_sandbox=false in ${f} was overwritten: $(calls_dump)"
+  else
+    pass "codex_external_sandbox=false in ${f} is kept"
+  fi
+done
+# A Kiro Crew that does not know the option must not stop the install.
+harness_unit '
+  kirocrew() { return 1; }
+  kirocrew_harness_codex_one_sandbox "${HOME}/crew"; echo went-on >> "${HT}/calls"'
+if calls_has "went-on"; then
+  pass "an older Kiro Crew without codex_external_sandbox: the install goes on"
+else
+  fail "an older Kiro Crew without codex_external_sandbox stops the install"
 fi
 
 # ── A re-run keeps what the box was installed with (options.sh) ──────────────

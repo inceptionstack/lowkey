@@ -911,6 +911,7 @@ if [[ "${HARNESS}" != "kiro-cli" ]]; then
     # sandbox for Codex sessions only; every other harness keeps the
     # profile's setting.
     kirocrew_harness_sandbox_floor "${KIROCREW_CFG_DIR}"
+    kirocrew_harness_codex_one_sandbox "${KIROCREW_CFG_DIR}"
   fi
 elif [[ -n "${PACK_ARG_HARNESS}${HARNESS_MODEL}" ]]; then
   step "Configuring code harness: kiro-cli"
