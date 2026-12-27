@@ -497,13 +497,13 @@ copies() {
     rc="$3"; openclaw() { return "$rc"; }
     eval "$1"; CONFIG_COPIES_BEFORE="$(config_copies)"
     cd "$HOME/.openclaw"; mv openclaw.json.bak openclaw.json.bak.2
-    echo "{\"channels\": {\"botToken\": \"OLD\", \"allow\": [\"me\"]}, \"auth\": {\"token\": \"OLD\"}, \"maxTokens\": 5}" > openclaw.json.bak
+    echo "{\"channels\": {\"botToken\": \"OLD\", \"allow\": [\"me\"]}, \"env\": {\"GH\": \"OLD\"}, \"url\": \"http://me:OLD@host/x\", \"maxTokens\": 5}" > openclaw.json.bak
     echo "// OLD" > openclaw.json.bak.1
     eval "$2"; cat openclaw.json.bak* | tr -d " \n"; echo " FINISHED"' _ "${COPIES}" "${CLEAN}" "$1" 2>&1
   rm -rf "$h"
 }
 out="$(copies 0)"
-[[ "$out" == warn*'{"channels":{"botToken":"REMOVED","allow":["me"]},"auth":{"token":"REMOVED"},"maxTokens":5}//OLD{"apiKey":"person"} FINISHED' ]] \
+[[ "$out" == warn*'{"channels":{"botToken":"REMOVED","allow":["me"]},"env":{"GH":"REMOVED"},"url":"http://REMOVED@host/x","maxTokens":5}//OLD{"apiKey":"person"} FINISHED' ]] \
   && pass "gateway answers: keys go, settings stay, older copies are not touched, an unreadable copy gives a warning" || fail "copies: $out"
 out="$(copies 1)"
 [[ "$out" == warn*'"botToken":"OLD"'*FINISHED ]] \

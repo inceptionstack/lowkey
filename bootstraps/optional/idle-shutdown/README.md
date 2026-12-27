@@ -75,6 +75,8 @@ Anything that writes a `role=user` message to the session JSONL counts as activi
 - Discord plugin
 - Nostr, MS Teams, Nextcloud Talk, Signal (BlueBubbles), Zalo, Feishu/Lark
 
+OpenClaw 2026.12 notes on each message whether a person or the system wrote it, and that note decides. The prefixes below are for messages without one.
+
 **Automated prefixes that do NOT count as activity:**
 
 - `Read HEARTBEAT.md` — heartbeat polls

@@ -118,22 +118,37 @@ assert_activity "$D8" "2026-04-22T16:00:00Z" "Message wrapped with Conversation 
 # --- 9. OpenClaw 2026.12 keeps sessions in SQLite, with no sessions folder ---
 # The layout is <box>/agents/<name>/agent/openclaw-agent.sqlite for each agent,
 # and <box>/state/openclaw.sqlite for the gateway.
-# mk_db <agent dir> <iso ts> <text, COMPRESSED, PHOTO, or ANSWER>...
+# mk_db <agent dir> <iso ts> <text, COMPRESSED, PHOTO, or ANSWER, CRON, EXEC, or PERSON>...
 mk_db() {
   mkdir -p "$1/agent" "$1/../../state"
   python3 - "$@" <<'PY'
 import json, sqlite3, sys
 from datetime import datetime
 db = sqlite3.connect(sys.argv[1] + "/agent/openclaw-agent.sqlite")
-db.execute("CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT, created_at INTEGER, message_role TEXT)")
+db.execute("CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT, created_at INTEGER,"
+           " message_role TEXT, event_zstd BLOB, event_utf8_bytes INTEGER)")
 for seq, (ts, text) in enumerate(zip(sys.argv[2::2], sys.argv[3::2])):
     ms = int(datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() * 1000)
     message = {"role": "user", "content": text}
     if text == "PHOTO":  # what 2026.12.18 stores for a photo with no words
         message = {"role": "user", "content": "", "__openclaw": {"media": [{"kind": "image"}]}}
-    event = None if text == "COMPRESSED" else json.dumps({"message": message})
-    db.execute("INSERT INTO transcript_events VALUES ('s', ?, ?, ?, ?)",
-               (seq, event, ms, "assistant" if text == "ANSWER" else "user"))
+    # OpenClaw's own note of who wrote the message
+    if text == "CRON":
+        message["provenance"] = {"kind": "internal_system", "sourceTool": "cron_execution"}
+    if text == "EXEC":
+        message["provenance"] = {"kind": "internal_system", "sourceTool": "exec"}
+    if text == "PERSON":
+        message = {"role": "user", "content": "System: a person can write this too", "provenance": {"kind": "external_user"}}
+    event, packed, size = json.dumps({"message": message}), None, None
+    if text == "CRON":  # long texts are stored compressed; this frame holds the text as it is
+        size = len(event)
+        packed = bytes.fromhex("28b52ffd60") + (size - 256).to_bytes(2, "little") if size > 255 else bytes.fromhex("28b52ffd20") + bytes([size])
+        packed += ((size << 3) | 1).to_bytes(3, "little") + event.encode()
+        event = None
+    if text == "COMPRESSED":  # and one that cannot be unpacked
+        event, packed, size = None, b"broken", 99
+    db.execute("INSERT INTO transcript_events VALUES ('s', ?, ?, ?, ?, ?, ?)",
+               (seq, event, ms, "assistant" if text == "ANSWER" else "user", packed, size))
 db.commit()
 state = sqlite3.connect(sys.argv[1] + "/../../state/openclaw.sqlite")
 state.executescript("""
@@ -177,6 +192,12 @@ assert_activity "$TMP/a13/agents/main/sessions" "2026-04-22T12:00:00Z" "Database
 mk_db "$TMP/a15/agents/main" "$OLD" 'hello' 2026-04-22T12:00:00Z ANSWER 2026-04-22T13:00:00Z '[cron:1 job] tick' 2026-04-22T13:01:00Z ANSWER
 assert_activity "$TMP/a15/agents/main/sessions" "2026-04-22T12:00:00Z" "Database: a long answer counts as activity, an answer to automation does not"
 
+mk_db "$TMP/a16/agents/main" "$OLD" 'hello' 2026-04-22T12:00:00Z CRON 2026-04-22T12:01:00Z ANSWER 2026-04-22T12:02:00Z EXEC 2026-04-22T12:03:00Z ANSWER
+assert_activity "$TMP/a16/agents/main/sessions" "$OLD" "Database: a compressed scheduled message does not count, nor does what follows from it"
+
+mk_db "$TMP/a17/agents/main" "$OLD" PERSON 2026-04-22T12:00:00Z EXEC 2026-04-22T12:03:00Z ANSWER
+assert_activity "$TMP/a17/agents/main/sessions" "2026-04-22T12:03:00Z" "Database: a background command that a person's work started counts"
+
 mk_db "$TMP/a14/agents/main" "$OLD" 'hello'
 mk_db "$TMP/a14/agents/work" 2026-04-22T12:00:00Z 'hello'
 assert_activity "$TMP/a14/agents/main/sessions" "2026-04-22T12:00:00Z" "Database: a chat with another agent counts as activity"
@@ -211,6 +232,8 @@ gateway "$B" "$(live no 100)"
 assert_idle_minutes "$B" 100 "Incognito: idle time starts at the last use, and an automation run does not count"
 gateway "$B" "$(live yes 100)"
 assert_idle_minutes "$B" 0 "Incognito: an answer that is still running keeps the machine on"
+gateway "$B" "{\"session\": {\"hasActiveRun\": false, \"updatedAt\": 1}}"
+assert_idle_minutes "$B" 190 "Incognito: a chat without a message yet does not count as in use"
 gateway "$B" DOWN
 assert_idle_minutes "$B" 0 "Incognito: no answer from the gateway counts as in use"
 gateway "$B" 'not json'

@@ -419,28 +419,34 @@ gateway_answers() {
 }
 remove_keys() {
   python3 - "$1" <<'PY'
-import json, re, sys
+import json, os, re, sys
+
+SECRET = re.compile("token|key|secret|pass|auth|credential|webhook|(^|_)pat$|^(env|headers|args)$", re.I)
 
 def clean(value, secret=False):
     if isinstance(value, dict):
-        return {k: clean(v, secret or bool(re.search("token|key|secret|passw|authoriz|credential", k, re.I)))
-                for k, v in value.items()}
+        return {k: clean(v, secret or bool(SECRET.search(k))) for k, v in value.items()}
     if isinstance(value, list):
         return [clean(v, secret) for v in value]
-    return "REMOVED" if secret and isinstance(value, str) else value
+    if isinstance(value, str):
+        return "REMOVED" if secret else re.sub("://[^/@]*@", "://REMOVED@", value)
+    return value
 
-with open(sys.argv[1], "r+") as f:
+path = sys.argv[1]
+with open(path) as f:
     config = clean(json.load(f))
-    f.seek(0)
-    f.truncate()
+# A new file with mode 600, then a swap, so a full disk loses nothing.
+fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
     json.dump(config, f, indent=2)
+os.replace(path + ".new", path)
 PY
 }
 if gateway_answers; then
   while read -r sum copy; do
     [[ -n "${sum}" && "${CONFIG_COPIES_BEFORE}" != *"${sum}"* ]] || continue
     if remove_keys "${copy}" 2>/dev/null; then
-      ok "Old keys removed from ${copy}"
+      ok "Known keys removed from ${copy}"
     else
       warn "Could not remove old keys from ${copy}. Delete it when you no longer need it"
     fi

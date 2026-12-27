@@ -12,7 +12,7 @@ Customize via env:
   IDLE_EXTRA_AUTOMATED_PREFIXES  comma-separated list of additional prefixes
                                  to treat as automated (not human activity)
 """
-import sys, json, os, re, shlex, sqlite3, subprocess, time
+import ctypes, sys, json, os, re, shlex, sqlite3, subprocess, time
 from datetime import datetime, timezone
 
 
@@ -122,6 +122,22 @@ def _extract_text(obj):
     return ''
 
 
+def _unpack(data, size):
+    """Return a zstd-compressed event as text, or None if it cannot be unpacked.
+
+    Python has no zstd before 3.14. Amazon Linux and Ubuntu have the library,
+    because their package managers need it.
+    """
+    try:
+        zstd = ctypes.CDLL('libzstd.so.1')
+        zstd.ZSTD_decompress.restype = ctypes.c_size_t
+        out = ctypes.create_string_buffer(size)
+        done = zstd.ZSTD_decompress(out, ctypes.c_size_t(size), data, ctypes.c_size_t(len(data)))
+        return out.raw.decode() if done == size else None
+    except (OSError, TypeError, ValueError, AttributeError):
+        return None
+
+
 def _database_activity(db_path):
     """Yield the time (ms) of each sign of use in an agent's session database.
 
@@ -132,8 +148,9 @@ def _database_activity(db_path):
         db = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True, timeout=10)
         try:
             session, answering = None, False
-            for session_id, from_user, event_json, created_at in db.execute(
-                    "SELECT session_id, from_user, CASE WHEN from_user THEN event_json END, created_at"
+            for session_id, from_user, event_json, packed, size, created_at in db.execute(
+                    "SELECT session_id, from_user, CASE WHEN from_user THEN event_json END,"
+                    " CASE WHEN from_user THEN event_zstd END, event_utf8_bytes, created_at"
                     " FROM (SELECT *, message_role = 'user' OR (message_role IS NULL"
                     " AND event_json LIKE '%\"role\":\"user\"%') AS from_user FROM transcript_events)"
                     " WHERE from_user OR message_role IN ('assistant', 'toolResult')"
@@ -141,14 +158,22 @@ def _database_activity(db_path):
                 if session_id != session:
                     session, answering = session_id, False
                 if from_user:
-                    # No event_json: the text is stored compressed and cannot be read
-                    # here. It counts as activity: a wrong guess keeps the machine on,
-                    # it never stops one in use.
-                    event = json.loads(event_json) if event_json else None
-                    if event and (not isinstance(event.get('message'), dict)
-                                  or event['message'].get('role') != 'user'):
+                    # Text that cannot be read counts as activity: a wrong guess
+                    # keeps the machine on, it never stops one in use.
+                    event_json = event_json or _unpack(packed, size)
+                    message = json.loads(event_json).get('message') if event_json else None
+                    if event_json and (not isinstance(message, dict) or message.get('role') != 'user'):
                         continue
-                    answering = event is None or _is_real_user_message(_extract_text(event))
+                    # OpenClaw notes who wrote a message. Older rows have no note.
+                    source = (message or {}).get('provenance') or {}
+                    if source.get('kind') == 'internal_system':
+                        # A schedule starts new work. Anything else, like the end of
+                        # a background command, belongs to the work before it.
+                        if source.get('sourceTool') == 'cron_execution':
+                            answering = False
+                        continue
+                    answering = (message is None or source.get('kind') == 'external_user'
+                                 or _is_real_user_message(_extract_text({'message': message})))
                 if answering:
                     yield created_at
         finally:
@@ -210,7 +235,8 @@ def _private_chat_ms(openclaw_dir):
                 continue
             if chat['hasActiveRun']:
                 return now
-            latest = max(latest, chat['lastInteractionAt'], chat['updatedAt'])
+            # lastInteractionAt is missing until the first message.
+            latest = max(latest, chat.get('lastInteractionAt') or 0, chat['updatedAt'])
         except Exception as e:
             # Its use cannot be seen, so it counts as in use.
             print(f"WARNING: no answer about a private chat ({type(e).__name__}), counting it as in use",
