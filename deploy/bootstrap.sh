@@ -506,7 +506,7 @@ systemctl is-active amazon-ssm-agent >/dev/null 2>&1 && ok "SSM agent running" |
 (
   while [ ! -f /tmp/loki-bootstrap-done ]; do
     aws ssm put-parameter --name "/loki/setup-log" \
-      --value "$(tail -c 4000 "${LOGFILE}" | sed -E 's/token=[A-Za-z0-9_.-]+/token=***/g')" \
+      --value "$(sed -E 's/token=[A-Za-z0-9_.-]+/token=***/g' "${LOGFILE}" | tail -c 4000)" \
       --type String --overwrite --region "${REGION}" >/dev/null 2>&1 || true
     aws ssm put-parameter --name "/loki/setup-status" \
       --value "IN_PROGRESS" \
@@ -514,7 +514,7 @@ systemctl is-active amazon-ssm-agent >/dev/null 2>&1 && ok "SSM agent running" |
     sleep 30
   done
   aws ssm put-parameter --name "/loki/setup-log" \
-    --value "$(tail -c 4000 "${LOGFILE}" | sed -E 's/token=[A-Za-z0-9_.-]+/token=***/g')" \
+    --value "$(sed -E 's/token=[A-Za-z0-9_.-]+/token=***/g' "${LOGFILE}" | tail -c 4000)" \
     --type String --overwrite --region "${REGION}" >/dev/null 2>&1 || true
   aws ssm put-parameter --name "/loki/setup-status" \
     --value "COMPLETE" \
