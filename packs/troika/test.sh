@@ -56,7 +56,7 @@ if data.get("deps") != expected_deps:
     sys.exit(f"deps wrong: {data.get('deps')} != {expected_deps}")
 # required params present
 param_names = [p["name"] for p in data.get("params", [])]
-for req in ["primary", "daily-driver", "model", "codex-model", "region"]:
+for req in ["primary", "daily-driver", "model", "codex-model", "codex-region", "region"]:
     if req not in param_names:
         sys.exit(f"missing param: {req}")
 # provides commands includes all four
@@ -143,7 +143,7 @@ HELP_OUT="$(bash "${INSTALL}" --help 2>&1)" && HELP_RC=0 || HELP_RC=$?
 [[ "${HELP_RC}" -eq 0 ]] && pass "install.sh: --help exits 0" || fail "install.sh: --help exits ${HELP_RC}"
 [[ -n "${HELP_OUT}" ]] && pass "install.sh: --help produces output" || fail "install.sh: --help produces no output"
 
-for flag in --daily-driver --model --codex-model --region --help; do
+for flag in --daily-driver --model --codex-model --codex-region --region --help; do
   printf '%s' "${HELP_OUT}" | grep -q -- "${flag}" \
     && pass "install.sh: --help mentions ${flag}" \
     || fail "install.sh: --help missing ${flag}"

@@ -7,7 +7,7 @@
 # Responsibilities:
 #   1. Validate and persist the daily-driver selection
 #   2. Rewire Codex CLI → Bedrock (merge model_provider + model; preserve other keys per §12.7)
-#   3. Ensure AWS_REGION is exported for Codex (reads AWS_REGION, not AWS_DEFAULT_REGION)
+#   3. Export AWS_REGION in ~/.bashrc
 #   4. Install the `agents` multi-harness helper to /usr/local/bin
 #   5. Append auto-launch block to ~/.bashrc (idempotent, sentinel-guarded per §12.8)
 #   6. Publish daily-driver to SSM for observability
@@ -21,6 +21,8 @@ PACKS_REL_DIR="${SCRIPT_DIR}/.."  # parent of all pack directories
 
 # shellcheck source=../common.sh
 source "${SCRIPT_DIR}/../common.sh"
+# shellcheck source=../codex-cli/resources/codex-region.sh
+source "${SCRIPT_DIR}/../codex-cli/resources/codex-region.sh"
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 # §12.8: sentinel string used for idempotency guard on ~/.bashrc block
@@ -33,6 +35,7 @@ PACK_ARG_PRIMARY="$(pack_config_get "primary"       "openclaw")"
 PACK_ARG_DAILY_DRIVER="$(pack_config_get "daily-driver" "")"   # empty → tracks primary
 PACK_ARG_MODEL="$(pack_config_get model "us.anthropic.claude-sonnet-4-6")"
 PACK_ARG_CODEX_MODEL="$(pack_config_get "codex-model" "openai.gpt-5.5")"
+PACK_ARG_CODEX_REGION="$(pack_config_get "codex-region" "")"
 PACK_ARG_REGION="$(pack_config_get region "us-east-1")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
@@ -49,6 +52,9 @@ Options:
                           Valid: <primary> | claude-code | codex-cli | none
   --model <id>            Bedrock model for Claude-family agents (default: us.anthropic.claude-sonnet-4-6)
   --codex-model <id>      Bedrock Mantle model for Codex CLI    (default: openai.gpt-5.5)
+  --codex-region <region> Region Codex calls its model in       (default: the machine's
+                          region when it serves the model, else the nearest in the
+                          same country or area that does)
   --region <region>       AWS region for Bedrock                (default: us-east-1)
   --help                  Show this help message
 
@@ -67,6 +73,7 @@ while [[ $# -gt 0 ]]; do
     --daily-driver)  PACK_ARG_DAILY_DRIVER="$2";  shift 2 ;;
     --model)         PACK_ARG_MODEL="$2";          shift 2 ;;
     --codex-model)   PACK_ARG_CODEX_MODEL="$2";   shift 2 ;;
+    --codex-region)  PACK_ARG_CODEX_REGION="$2";  shift 2 ;;
     --region)        PACK_ARG_REGION="$2";         shift 2 ;;
     *)
       # Unknown args: warn but don't fail (may be passed by bootstrap for other packs)
@@ -83,6 +90,12 @@ PRIMARY="${PACK_ARG_PRIMARY}"
 MODEL="${PACK_ARG_MODEL}"
 CODEX_MODEL="${PACK_ARG_CODEX_MODEL}"
 REGION="${PACK_ARG_REGION}"
+
+# Before anything is changed: where Codex reaches its model.
+CODEX_CONFIG="${HOME}/.codex/config.toml"
+codex_region_resolve "${CODEX_MODEL}" "${PACK_ARG_CODEX_REGION}" \
+  "$(pack_option_remembered troika codex-region)" "$(pack_option_remembered troika codex-region-written)" \
+  "${CODEX_CONFIG}" "${REGION}" || exit 2
 
 # §12b.1: Single source of truth — read PACK_TUI_COMMAND from each pack's shell-profile.
 # VALID_DRIVERS, autolaunch case, and agents helper ALL derive from _read_tui_cmd().
@@ -116,7 +129,7 @@ VALID_DRIVERS=("${PRIMARY}" claude-code codex-cli none)
 DAILY_DRIVER="${PACK_ARG_DAILY_DRIVER:-${PRIMARY}}" 
 
 pack_banner "troika"
-log "primary=${PRIMARY} daily-driver=${DAILY_DRIVER} model=${MODEL} codex-model=${CODEX_MODEL} region=${REGION}"
+log "primary=${PRIMARY} daily-driver=${DAILY_DRIVER} model=${MODEL} codex-model=${CODEX_MODEL} codex-region=${CODEX_REGION} region=${REGION}"
 
 # ── Validate daily-driver ─────────────────────────────────────────────────────
 step "Validating primary"
@@ -150,21 +163,21 @@ ok "daily-driver written to ${DAILY_DRIVER_FILE}"
 # written by the codex-cli dep. Never replace the whole file.
 step "Rewiring Codex CLI to Bedrock (merge model_provider + model)"
 
-CODEX_HOME="${HOME}/.codex"
-CODEX_CONFIG="${CODEX_HOME}/config.toml"
-mkdir -p "${CODEX_HOME}"
+mkdir -p "$(dirname "${CODEX_CONFIG}")"
 
 # The merge itself lives in the codex-cli pack so every pack that runs Codex
 # on Bedrock shares one copy of it.
 python3 "${SCRIPT_DIR}/../codex-cli/resources/bedrock-config.py" \
-  "${CODEX_CONFIG}" "${CODEX_MODEL}" --owner troika
+  "${CODEX_CONFIG}" "${CODEX_MODEL}" --owner troika --region "${CODEX_REGION}"
 
 chmod 600 "${CODEX_CONFIG}"
-ok "Codex Bedrock config merged: ${CODEX_CONFIG}"
+ok "Codex Bedrock config merged: ${CODEX_CONFIG} (region ${CODEX_REGION})"
+pack_options_save troika codex-region "${CODEX_REGION_CHOSEN}" codex-region-written "${CODEX_REGION}"
+codex_region_check "${CODEX_REGION}"
 
 # ── Export AWS_REGION for Codex ───────────────────────────────────────────────
-# Codex CLI reads AWS_REGION (not only AWS_DEFAULT_REGION). Bootstrap already
-# exports AWS_DEFAULT_REGION; we export both so Codex finds the right region.
+# For tools that read AWS_REGION and not AWS_DEFAULT_REGION. Codex does not need
+# it: the region in its config.toml wins over the environment.
 step "Ensuring AWS_REGION exported in .bashrc"
 
 BASHRC="${HOME}/.bashrc"
@@ -179,7 +192,7 @@ if grep -qF "${AWS_REGION_SENTINEL}" "${BASHRC}" 2>/dev/null; then
     sed -i "/${AWS_REGION_SENTINEL//\//\\/}/d" "${BASHRC}"
   fi
 fi
-printf '\n%s\n# Troika: Codex CLI reads AWS_REGION (not only AWS_DEFAULT_REGION)\nexport AWS_REGION="%s"\n%s\n' \
+printf '\n%s\n# Troika: for tools that read AWS_REGION, not AWS_DEFAULT_REGION\nexport AWS_REGION="%s"\n%s\n' \
   "${AWS_REGION_SENTINEL}" "${REGION}" "${AWS_REGION_SENTINEL}" >> "${BASHRC}"
 ok "AWS_REGION=\"${REGION}\" written to ${BASHRC}"
 

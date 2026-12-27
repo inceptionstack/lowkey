@@ -36,6 +36,7 @@ Metadata:
           - Primary
           - DailyDriver
           - CodexModel
+          - CodexRegion
           - RequestQuotaIncreases
       - Label:
           default: "🛡️ Security Services (account-wide, about $13 per month in total, more on a busy account: AWS Config bills per recorded change; set all five to false to leave them off)"
@@ -313,7 +314,7 @@ Parameters:
     Default: ''
     AllowedPattern: '^$|^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,127}$'
     ConstraintDescription: "A model id: letters, digits and . _ : / [ ] - only (max 128)."
-    Description: "KiroCrew pack only: default model of the first agent (Kiro Crew agent.model). Empty = the default for the harness and access (claude-code+bedrock: us.anthropic.claude-sonnet-5-5; codex-cli+bedrock: openai.gpt-6.2-sol; codex-cli+login: gpt-5.4; otherwise the harness's own default). For codex-cli on Bedrock the model must be offered in BedrockRegion."
+    Description: "KiroCrew pack only: default model of the first agent (Kiro Crew agent.model). Empty = the default for the harness and access (claude-code+bedrock: us.anthropic.claude-sonnet-5-5; codex-cli+bedrock: openai.gpt-6.2-sol; codex-cli+login: gpt-5.4; otherwise the harness's own default). For codex-cli on Bedrock see CodexRegion."
 
   Primary:
     Type: String
@@ -332,6 +333,12 @@ Parameters:
     Type: String
     Default: 'openai.gpt-5.5'
     Description: "Troika pack only: Bedrock Mantle model ID for Codex CLI. Ignored for other packs."
+
+  CodexRegion:
+    Type: String
+    Default: ''
+    AllowedPattern: '^([a-z]{2}(-[a-z]+)+-[0-9]+)?$'
+    Description: "Troika, and KiroCrew with the codex-cli harness on Bedrock: the region Codex calls its model in. Empty = this stack's region when it serves the model, else the nearest one in the same country or area. Outside the US no region serves Codex's models today: name one (us-east-1), or the install stops. Prompts then go to that region."
 
   EnableBedrockForm:
     Type: String
@@ -1118,8 +1125,9 @@ Resources:
             Resource: !Ref AWS::StackId
 
   # KiroCrew with the Codex harness on Bedrock (non-builder profiles only).
-  # Least privilege: inference only, in this account's Mantle projects in the
-  # Bedrock region. CallWithBearerToken is a permission-only action with no
+  # Least privilege: inference only, in this account's Mantle projects. Any
+  # region: Codex's models are served in few, often not the machine's, and a
+  # pack re-run can change the model and with it the region. CallWithBearerToken is a permission-only action with no
   # resource-level support, so it must use Resource '*'.
   KiroCrewCodexMantlePolicy:
     Type: AWS::IAM::Policy
@@ -1137,7 +1145,7 @@ Resources:
               - bedrock-mantle:CreateInference
               - bedrock-mantle:Get*
               - bedrock-mantle:List*
-            Resource: !Sub 'arn:aws:bedrock-mantle:${BedrockRegion}:${AWS::AccountId}:project/*'
+            Resource: !Sub 'arn:aws:bedrock-mantle:*:${AWS::AccountId}:project/*'
           - Sid: BedrockMantleCallWithBearerToken
             Effect: Allow
             Action: bedrock-mantle:CallWithBearerToken
@@ -1146,7 +1154,7 @@ Resources:
   # KiroCrew, non-builder profiles, any harness: lets a pack re-run switch
   # the box to Codex on Bedrock (--harness codex-cli). Least privilege: only
   # the action a Codex chat is denied without it, in this account's Mantle
-  # projects in the Bedrock region.
+  # projects (any region, as above).
   KiroCrewCodexSwitchPolicy:
     Type: AWS::IAM::Policy
     Condition: KiroCrewNotBuilder
@@ -1160,7 +1168,7 @@ Resources:
           - Sid: BedrockMantleInference
             Effect: Allow
             Action: bedrock-mantle:CreateInference
-            Resource: !Sub 'arn:aws:bedrock-mantle:${BedrockRegion}:${AWS::AccountId}:project/*'
+            Resource: !Sub 'arn:aws:bedrock-mantle:*:${AWS::AccountId}:project/*'
 
   # Bedrock inference for account_assistant (ReadOnlyAccess does not include invoke)
   AccountAssistantBedrockPolicy:
@@ -2466,7 +2474,8 @@ Resources:
             --kirocrew-harness-model "${KirocrewHarnessModel}" \
             --primary "${Primary}" \
             --daily-driver "${DailyDriver}" \
-            --codex-model "${CodexModel}"
+            --codex-model "${CodexModel}" \
+            --codex-region "${CodexRegion}"
           # Signal CFN success - defense-in-depth: bootstrap.sh also signals,
           # but this catches edge cases where bootstrap.sh signal fails silently.
           # CFN ignores duplicate signals, so double-fire is safe.

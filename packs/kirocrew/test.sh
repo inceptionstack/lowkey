@@ -843,6 +843,7 @@ harness_unit() {
     # Outside commands the installer runs: record instead of running.
     bash() { echo "bash ${1#"${PACKS_DIR_REAL}/"} ${*:2}" >> "${CALLS}"; }
     python3() { echo "python3 ${1#"${PACKS_DIR_REAL}/"} ${*:2}" >> "${CALLS}"; mkdir -p "${HOME}/.codex"; : > "${HOME}/.codex/config.toml"; }
+    codex_region_check() { echo "codex-check $*" >> "${CALLS}"; }
     kirocrew_harness_npm_global() { echo "npm-global $*" >> "${CALLS}"; }
     kirocrew_harness_link_bin() { echo "link $*" >> "${CALLS}"; }
     npm() { echo "${HOME}/npm"; }
@@ -927,9 +928,9 @@ fi
 
 # Codex on Bedrock.
 harness_unit '
-  KIROCREW_HOME="${HOME}/crew"; HARNESS=codex-cli; HARNESS_ACCESS=bedrock; HARNESS_MODEL=openai.gpt-5.5; PACK_ARG_HARNESS=codex-cli; REGION=us-east-2
+  KIROCREW_HOME="${HOME}/crew"; HARNESS=codex-cli; HARNESS_ACCESS=bedrock; HARNESS_MODEL=openai.gpt-5.5; PACK_ARG_HARNESS=codex-cli; REGION=us-west-2; CODEX_REGION=us-east-2
   '"${STEP14B}"
-if calls_has "bash codex-cli/install.sh --region us-east-2 --model openai.gpt-5.5" \
+if calls_has "bash codex-cli/install.sh --region us-west-2 --model openai.gpt-5.5" && calls_has "codex-check us-east-2" \
    && calls_has "python3 codex-cli/resources/bedrock-config.py ${HT}/home/.codex/config.toml openai.gpt-5.5 --owner kirocrew --region us-east-2" \
    && calls_has "npm-global @agentclientprotocol/codex-acp@${KIROCREW_CODEX_ACP_VERSION}" \
    && calls_has "link codex" && calls_has "link codex-acp" \
@@ -1078,7 +1079,8 @@ box_run() {
     PACK_ARG_REGION=""; PACK_ARG_FROM_SECRET=""; PACK_ARG_API_KEY=""; PACK_ARG_CHANNEL=""
     PACK_ARG_KIROCREW_VERSION=""; PACK_ARG_EXTRAS=""; PACK_ARG_GATEWAY_PORT=""; PACK_ARG_START_GATEWAY=""
     PACK_ARG_KIROCREW_HOME=""; PACK_ARG_PROFILE=""; PACK_ARG_TG_BOT_TOKEN=""; PACK_ARG_TG_USER_ID=""
-    PACK_ARG_HARNESS=""; PACK_ARG_HARNESS_ACCESS=""; PACK_ARG_HARNESS_MODEL=""
+    PACK_ARG_HARNESS=""; PACK_ARG_HARNESS_ACCESS=""; PACK_ARG_HARNESS_MODEL=""; PACK_ARG_CODEX_REGION=""
+    codex_machine_region() { echo "${BOX_REGION:-us-east-1}"; }
     eval "$1"
     kirocrew_options_resolve
     REGION="${PACK_ARG_REGION}"
@@ -1439,6 +1441,39 @@ if box_has "install codex-cli bedrock openai.gpt-5.5 eu-west-1" && box_has "kiro
   pass "box from before the fix, Codex: bare re-run keeps harness, access, model and region"
 else
   fail "old Codex box: $(box_dump)"
+fi
+# The fault this cures: Codex pointed at the machine's own region, which answers 404.
+codex_box() {  # codex_box REGION_IN_CODEX_CONFIG — a box in us-west-2 from before codex-region was remembered
+  old_box codex-cli openai.gpt-6.2-sol us-west-2
+  python3 "${BEDROCK_CFG}" "${RT}/home/.codex/config.toml" openai.gpt-6.2-sol --owner kirocrew --region "$1" >/dev/null
+}
+codex_opts() { jq -r '[.["codex-region"] // "-", .["codex-region-written"] // "-", .region] | join(" ")' "${OPTS_FILE}" 2>/dev/null; }
+codex_box us-west-2
+BOX_REGION=us-west-2 box_run ''
+if [[ "$(codex_opts)" == "- us-east-1 us-west-2" ]]; then
+  pass "old Codex box in us-west-2: a bare re-run moves only Codex's model region, to us-east-1"
+else
+  fail "old Codex box in us-west-2: $(codex_opts); $(box_dump)"
+fi
+codex_box us-east-2
+BOX_REGION=us-west-2 box_run ''
+if [[ "$(codex_opts)" == "us-east-2 us-east-2 us-west-2" ]]; then
+  pass "old Codex box: a model region set by hand stays, and is remembered"
+else
+  fail "old Codex box, region by hand: $(codex_opts); $(box_dump)"
+fi
+old_box codex-cli openai.gpt-6.2-sol eu-west-1
+printf 'model_provider = "amazon-bedrock"\n' > "${RT}/home/.codex/config.toml"
+if ! BOX_REGION=eu-west-1 box_run '' 2>/dev/null && [[ ! -s "${RT}/calls" ]]; then
+  pass "Codex box in Europe, no region chosen: stops before it changes anything"
+else
+  fail "Codex box in Europe went on: $(box_dump)"
+fi
+BOX_REGION=eu-west-1 box_run 'PACK_ARG_CODEX_REGION=us-east-1'
+if [[ "$(codex_opts)" == "us-east-1 us-east-1 eu-west-1" ]]; then
+  pass "Codex box in Europe, --codex-region us-east-1: goes on and remembers it"
+else
+  fail "Codex box in Europe with --codex-region: $(codex_opts); $(box_dump)"
 fi
 old_box codex-cli gpt-5.4 us-east-1
 : > "${RT}/home/.codex/config.toml"
@@ -1836,7 +1871,8 @@ got="$(cat "${WIZ_AWS_ARGS}")"; rm -f "${WIZ_AWS_ARGS}"
 [[ "$(wiz_throttle "" 0)" == "rc=0" ]] && pass "wizard: a Codex model that answers gets no quota warning" || fail "wizard: quota warning shown for a model that answered"
 
 # The preflight: which model and region the Codex check gets, and that it runs the quota check.
-WIZ_BR="$(sed -n '/^bedrock_region_for() {/,/^}/p' "${WIZARD}")"
+WIZ_BR="$(sed -n '/^bedrock_region_for() {/,/^}/p; /^# >>> codex-model-regions >>>/,/^# <<< codex-model-regions <<</p; /^codex_bedrock_model() {/,/^}/p; /^resolve_codex_region() {/,/^}/p' "${WIZARD}")
+CODEX_REGION_FLAG=''; CODEX_REGION_YES=''; confirm() { return 0; }; warn() { :; }; AUTO_YES=false; REGION=us-east-1"
 WIZ_PREFLIGHT="$(sed -n '/^check_bedrock_access() {/,/^}/p' "${WIZARD}")"
 WIZ_CODEX_CHECK="$(sed -n '/^_check_codex_model_access() {/,/^}/p' "${WIZARD}")"
 wiz_preflight() {  # wiz_preflight DEPLOY_REGION HARNESS MODEL_FLAG [PACK] [TROIKA_MODEL] → "<model> <region>" the Codex check got
@@ -1853,8 +1889,10 @@ pf_case() {  # pf_case NAME WANT ARGS...
   [[ "${got}" == "${want}" ]] && pass "preflight: ${name}" || fail "preflight: ${name}: got '${got}', want '${want}'"
 }
 pf_case "Codex harness, no model flag → checks GPT-6.2 Sol"        "openai.gpt-6.2-sol us-east-1"   us-east-1  codex-cli ""
-pf_case "Codex harness, model flag → checks that model"            "openai.gpt-6.3-astra eu-west-1" eu-west-1  codex-cli openai.gpt-6.3-astra
-pf_case "deploy region without Bedrock → checks us-east-1"         "openai.gpt-6.2-sol us-east-1"   ap-south-1 codex-cli ""
+pf_case "Codex harness, model flag → checks that model"            "openai.gpt-6.3-astra us-east-1" us-east-1  codex-cli openai.gpt-6.3-astra
+pf_case "Codex in us-west-2 → checks where its model is served"    "openai.gpt-6.2-sol us-east-1"   us-west-2  codex-cli ""
+pf_case "Troika in us-west-2 → checks where its model is served"   "openai.gpt-5.5 us-east-2"       us-west-2  "" "" troika
+pf_case "Codex in ap-south-1, yes in the wizard → us-east-1"         "openai.gpt-6.2-sol us-east-1"   ap-south-1 codex-cli ""
 pf_case "Claude Code harness → no Codex check"                     ""                               us-east-1  claude-code ""
 pf_case "Troika keeps its own default (openai.gpt-5.5)"            "openai.gpt-5.5 us-east-1"       us-east-1  "" "" troika
 got="$( (eval "${WIZ_CODEX_CHECK}"; ok() { :; }; info() { :; }; warn() { :; }
@@ -1911,8 +1949,8 @@ wiz_case "Codex on Bedrock, 4th entry → GPT-6.1 Terra"      "openai.gpt-6.1-te
 wiz_case "Codex on Bedrock, -y → GPT-6.2 Sol, nothing asked" "openai.gpt-6.2-sol|" codex-cli bedrock 0 "" true
 wiz_case "Codex on Bedrock, model flag kept, nothing asked" "openai.gpt-5.5|" codex-cli bedrock 0 "openai.gpt-5.5"
 WIZ_DEPLOY_REGION=ap-south-1 wiz_model codex-cli bedrock 2 >/dev/null
-[[ "$(tr '\n' ' ' < "${WIZ_PROBED}")" == "openai.gpt-6.2-sol@eu-west-1 openai.gpt-6.3-astra@eu-west-1 openai.gpt-6.2-astra@eu-west-1 openai.gpt-6.1-terra@eu-west-1 openai.gpt-6.3-astra@us-east-1 " ]] \
-  && pass "wizard model step: a picked Codex model gets the quota check in the machine's Bedrock region; Claude, -y and a model flag get none" \
+[[ "$(tr '\n' ' ' < "${WIZ_PROBED}")" == "openai.gpt-6.2-sol@us-east-1 openai.gpt-6.3-astra@us-east-1 openai.gpt-6.2-astra@us-east-1 openai.gpt-6.1-terra@us-east-1 openai.gpt-6.3-astra@us-east-1 " ]] \
+  && pass "wizard model step: a picked Codex model gets the quota check in the region Codex will call; Claude, -y and a model flag get none" \
   || fail "wizard model step: quota check ran for: $(tr '\n' ' ' < "${WIZ_PROBED}")"
 rm -f "${WIZ_PROBED}"
 wiz_case "Codex with login: free text, unchanged"           "gpt-5.4|text:gpt-5.4"   codex-cli login 0
@@ -1955,11 +1993,39 @@ wiz_h_case "-y, no harness flag → Kiro CLI, nothing asked (headless default un
 wiz_h_case "-y --kirocrew-harness kiro-cli → Kiro CLI, nothing asked"                  "kiro-cli|||" "" kiro-cli true
 wiz_h_case "harness flag in the wizard → harness menu not shown" "codex-cli|bedrock|openai.gpt-6.2-sol|" "" codex-cli
 
+# Where Codex calls its model. wiz_region MACHINE AUTO_YES FLAG ANSWER [HARNESS] [PACK]
+# prints "<rc> <sent to the stack> <region Codex calls> <times asked>".
+wiz_region() {
+  ( eval "${WIZ_BLOCK}"; eval "${WIZ_BR}"; asked=0
+    ok() { :; }; info() { :; }; warn() { :; }; fail() { echo "stop: $1"; exit 1; }
+    confirm() { asked=$((asked+1)); [[ "${answer}" == "yes" ]]; }
+    DEPLOY_REGION="$1"; REGION="$1"; AUTO_YES="$2"; CODEX_REGION_FLAG="$3"; answer="$4"
+    KIROCREW_HARNESS="${5-codex-cli}"; KIROCREW_HARNESS_ACCESS=bedrock; KIROCREW_HARNESS_MODEL=""
+    PACK_NAME="${6:-kirocrew}"; TROIKA_CODEX_MODEL=""
+    resolve_codex_region; resolve_codex_region
+    echo "0 ${CODEX_REGION:--} ${CODEX_MODEL_REGION:--} ${asked}" )
+}
+wr_case() {  # wr_case NAME WANT ARGS...
+  local name="$1" want="$2" got; shift 2
+  got="$(wiz_region "$@" || true)"
+  [[ "${got}" == ${want} ]] && pass "wizard Codex region: ${name}" || fail "wizard Codex region: ${name}: got '${got}', want '${want}'"
+}
+wr_case "us-west-2 → us-east-1, nothing asked"              "0 - us-east-1 0"         us-west-2 false "" no
+wr_case "us-west-2 with -y → us-east-1"                     "0 - us-east-1 0"         us-west-2 true  "" no
+wr_case "Europe → asked once, yes is sent to the stack"     "0 us-east-1 us-east-1 1" eu-west-1 false "" yes
+wr_case "Europe, no → ends before anything is built"        ""                        eu-west-1 false "" no
+wr_case "Europe with -y → stops and names the flag"         "stop: *--codex-region us-east-1" eu-west-1 true "" no
+wr_case "Europe with -y and the flag → goes on"             "0 us-east-1 us-east-1 0" eu-west-1 true us-east-1 no
+wr_case "Canada is not the US → asked"                      "0 us-east-1 us-east-1 1" ca-central-1 false "" yes
+wr_case "Troika in Europe with -y → stops"                  "stop: *openai.gpt-5.5*"  eu-west-1 true "" no "" troika
+wr_case "Claude Code → no Codex region, flag not sent"      "0 - - 0"                 eu-west-1 true us-east-1 no claude-code
+wr_case "another pack → no Codex region"                    "0 - - 0"                 eu-west-1 true "" no codex-cli openclaw
+
 # Plumbing: wizard flag → CloudFormation parameter → bootstrap flag → pack config key.
 TEMPLATE="${REPO_DIR}/deploy/cloudformation/template.yaml"
 BOOTSTRAP="${REPO_DIR}/deploy/bootstrap.sh"
 plumb=1
-for triple in "kirocrew-harness:KirocrewHarness:harness" "kirocrew-harness-access:KirocrewHarnessAccess:harness-access" "kirocrew-harness-model:KirocrewHarnessModel:harness-model"; do
+for triple in "kirocrew-harness:KirocrewHarness:harness" "kirocrew-harness-access:KirocrewHarnessAccess:harness-access" "kirocrew-harness-model:KirocrewHarnessModel:harness-model" "codex-region:CodexRegion:codex-region"; do
   IFS=: read -r flag param key <<< "${triple}"
   grep -qE -- "^[[:space:]]*--${flag}\)" "${WIZARD}"    || { plumb=0; fail "wizard does not parse --${flag}"; }
   grep -qE "^  ${param}:" "${TEMPLATE}"                 || { plumb=0; fail "template has no ${param} parameter"; }
@@ -1971,7 +2037,7 @@ done
 if python3 - "${TEMPLATE}" <<'PY' 2>/dev/null
 import re, sys
 t = open(sys.argv[1]).read()
-for name in ("KirocrewHarness", "KirocrewHarnessAccess", "KirocrewHarnessModel"):
+for name in ("KirocrewHarness", "KirocrewHarnessAccess", "KirocrewHarnessModel", "CodexRegion"):
     m = re.search(r"^  %s:\n((?:    .*\n)+)" % name, t, re.M)
     assert m, name
     assert re.search(r"Default: (''|\"\")", m.group(1)), name + " default must be empty"

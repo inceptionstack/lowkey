@@ -48,6 +48,9 @@ params:
   - name: harness-model
     description: "Default model of the first agent (Kiro Crew agent.model). Empty picks a default per harness and access: claude-code on bedrock us.anthropic.claude-sonnet-5-5, codex-cli on bedrock openai.gpt-6.2-sol, codex-cli on login gpt-5.4, otherwise the harness's own default."
     default: ""
+  - name: codex-region
+    description: "codex-cli on bedrock: region Codex calls its model in. Empty: the machine's region when it serves the model, else the nearest one in the same country or area; with none there, the pack stops."
+    default: ""
 
 health_check:
   command: "kirocrew --version"

@@ -884,7 +884,7 @@ elif t["Conditions"].get("KiroCrewNotBuilder") != {"And": [{"Condition": "IsKiro
 else:
     props = pol["Properties"]
     want = [{"Sid": "BedrockMantleInference", "Effect": "Allow", "Action": "bedrock-mantle:CreateInference",
-             "Resource": {"Sub": "arn:aws:bedrock-mantle:${BedrockRegion}:${AWS::AccountId}:project/*"}}]
+             "Resource": {"Sub": "arn:aws:bedrock-mantle:*:${AWS::AccountId}:project/*"}}]
     if props["PolicyDocument"]["Statement"] != want:
         errors.append("KiroCrewCodexSwitchPolicy must allow bedrock-mantle:CreateInference on this account's projects only")
     if props["Roles"] != [{"Ref": "InstanceRole"}]:

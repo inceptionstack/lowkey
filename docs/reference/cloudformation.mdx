@@ -48,6 +48,7 @@ You rarely set these by hand — `install.sh` computes them from your pack + pro
 | `KirocrewHarness` | `claude-code` | kirocrew pack: code harness new chats start on (`kiro-cli`, `claude-code`, `codex-cli`). Empty keeps `kiro-cli`, Kiro Crew's own Kiro agent |
 | `KirocrewHarnessAccess` | `bedrock` | kirocrew pack: model access for Claude Code / Codex. `bedrock` uses the instance role (no key); `login` stores nothing, you sign in on the instance |
 | `KirocrewHarnessModel` | `us.anthropic.claude-sonnet-5-5` | kirocrew pack: default model of the first agent. Empty picks a default per harness |
+| `CodexRegion` | `us-east-1` | troika, and kirocrew with `codex-cli` on Bedrock: region Codex calls its model in. Empty = the stack's region when it serves the model, else the nearest in the same country or area; with none there (outside the US today) the install stops and the stack rolls back |
 | `LiteLLMApiKey` | — | `NoEcho: true`; only used when ModelMode=litellm |
 | `ProviderApiKey` | — | `NoEcho: true`; only used when ModelMode=api-key |
 

@@ -3,6 +3,7 @@
 
 Usage: bedrock-config.py <config.toml> <model-id> [--owner NAME] [--region REGION]
        bedrock-config.py <config.toml> --remove [--owner NAME]
+       bedrock-config.py <config.toml> --show-region
 
 Shared by the packs that run Codex on Bedrock (troika, kirocrew). Codex's
 built-in `amazon-bedrock` provider signs requests with the AWS SDK credential
@@ -20,7 +21,11 @@ Merge rules (never replace the whole file):
 own provider). The model argument is not used then.
 
 --region writes the provider's region into the file. A process that does not
-read the login shell's environment (a systemd service) needs it there.
+read the login shell's environment (a systemd service) needs it there. When
+the file already sets that region outside the block, it is changed in place:
+TOML allows the key only once.
+
+--show-region prints the provider's region that is in the file, or nothing.
 """
 import argparse
 import os
@@ -64,14 +69,66 @@ def strip_model_from_cc_block(text):
     return cc_re.sub(_replace, text, count=1)
 
 
+PROVIDER = "model_providers.amazon-bedrock"
+
+
+def user_region(text, new=None):
+    """Find the Bedrock provider's region in text: (region or None, text).
+
+    With `new`, that region is replaced; when the file has a table for the
+    provider but no region in it, one is added there, because TOML forbids our
+    top-level dotted key next to such a table. None means: nothing there, the
+    managed block can hold the key.
+    """
+    lines = text.splitlines(keepends=True)
+    table, header = "", None
+    for i, line in enumerate(lines):
+        m = re.match(r"\s*\[([^\[\]]+)\]", line)
+        if m:
+            table = re.sub(r"[\s\"']", "", m.group(1)) + "."
+            if table in (PROVIDER + ".", PROVIDER + ".aws."):
+                header = (i, "region" if table.endswith(".aws.") else "aws.region")
+            continue
+        m = re.match(r"\s*([\w.\"' -]+?)\s*=", line)
+        if not m:
+            continue
+        key = table + re.sub(r"[\s\"']", "", m.group(1))
+        if key == PROVIDER + ".aws.region":
+            value = re.compile(r"(=\s*)([\"'])(.*?)\2")
+        elif key == PROVIDER + ".aws":  # aws = { region = "..." }
+            value = re.compile(r"(\bregion\s*=\s*)([\"'])(.*?)\2")
+        else:
+            continue
+        found = value.search(line)
+        if found:
+            if new is not None:
+                lines[i] = line[: found.start()] + found.group(1) + f'"{toml_escape(new)}"' + line[found.end():]
+            return found.group(3), "".join(lines)
+        if new is not None:
+            lines[i] = re.sub(r"\{\s*", lambda _: f'{{ region = "{toml_escape(new)}", ', line, count=1)
+        return "", "".join(lines)
+    if header:
+        if new is not None:
+            i, name = header
+            lines[i] = lines[i].rstrip("\n") + f'\n{name} = "{toml_escape(new)}"\n'
+        return "", "".join(lines)
+    return None, text
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("path")
     ap.add_argument("model", nargs="?", default="")
     ap.add_argument("--remove", action="store_true")
+    ap.add_argument("--show-region", action="store_true")
     ap.add_argument("--owner", default="troika")
     ap.add_argument("--region", default="")
     args = ap.parse_args()
+    if args.show_region:
+        if os.path.exists(args.path):
+            with open(args.path) as f:
+                print(user_region(f.read())[0] or "")
+        return 0
     if not args.remove and not args.model:
         ap.error("model is required unless --remove is given")
 
@@ -90,9 +147,6 @@ def main():
         'model_provider = "amazon-bedrock"\n'
         f'model = "{toml_escape(args.model)}"\n'
     )
-    if args.region:
-        block += f'model_providers.amazon-bedrock.aws.region = "{toml_escape(args.region)}"\n'
-    block += end + "\n"
 
     existing = ""
     if os.path.exists(args.path):
@@ -126,6 +180,11 @@ def main():
             print(f"[ok] Bedrock config removed: {args.path}")
         return 0
     text = strip_model_from_cc_block(drop_own(existing))
+    if args.region:
+        region, text = user_region(text, args.region)
+        if region is None:
+            block += f'{PROVIDER}.aws.region = "{toml_escape(args.region)}"\n'
+    block += end + "\n"
 
     stripped = text.lstrip("\n")
     new = (block + "\n" + stripped) if stripped else block
