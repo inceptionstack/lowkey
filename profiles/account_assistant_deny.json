@@ -37,7 +37,9 @@
         "ssm:GetParametersByPath",
         "ssm:GetParameterHistory",
         "ssm:GetCommandInvocation",
-        "ssm:ListCommandInvocations"
+        "ssm:ListCommandInvocations",
+        "ssm:GetAutomationExecution",
+        "ssm:DescribeAutomationStepExecutions"
       ],
       "Resource": "*"
     },

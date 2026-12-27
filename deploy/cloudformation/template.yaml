@@ -1262,6 +1262,8 @@ Resources:
               - ssm:GetParameterHistory
               - ssm:GetCommandInvocation
               - ssm:ListCommandInvocations
+              - ssm:GetAutomationExecution
+              - ssm:DescribeAutomationStepExecutions
             Resource: '*'
           # The start-up log and the screen of any instance in the account: both
           # show what an install printed, and that can include a login link.
