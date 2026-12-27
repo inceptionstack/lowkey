@@ -4074,7 +4074,7 @@ wait_for_bootstrap() {
       local log_cmd_id
       log_cmd_id=$(aws ssm send-command --instance-ids "$INSTANCE_ID" \
         --document-name AWS-RunShellScript \
-        --parameters 'commands=["cat /var/log/loki-bootstrap.log 2>/dev/null || echo LOG_NOT_FOUND"]' \
+        --parameters 'commands=["sed -E \"s/token=[A-Za-z0-9_.-]+/token=***/g\" /var/log/loki-bootstrap.log 2>/dev/null || echo LOG_NOT_FOUND"]' \
         --region "$DEPLOY_REGION" --output text --query 'Command.CommandId' 2>/dev/null || echo "")
       if [[ -n "$log_cmd_id" ]]; then
         sleep 8
@@ -4143,6 +4143,62 @@ wait_for_bootstrap() {
   warn "Bootstrap check timed out — Lowkey may still be starting up"
 }
 
+# Sets DASH_TOKEN to a fresh dashboard login token, or to "" when there is none.
+# Others in the account can read Run Command output, so the box encrypts the
+# token to a key made here for this one call. The private key never leaves this
+# computer. openssl smime, not cms: the older LibreSSL on macOS has no cms.
+DASH_TOKEN=""
+fetch_dashboard_token() {
+  DASH_TOKEN=""
+  local key cert params cmd_id out st="" _t
+  command -v openssl &>/dev/null || { _ilog WARN "no openssl here: no login link"; return 0; }
+  key=$(mktemp /tmp/lowkey-link-key.XXXXXX) || return 0
+  register_secret_tmpfile "$key"
+  cert=$(mktemp /tmp/lowkey-link-cert.XXXXXX) || return 0
+  register_secret_tmpfile "$cert"
+  if ! openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=lowkey-link \
+      -config <(printf '[req]\ndistinguished_name=dn\n[dn]\n') -keyout "$key" -out "$cert" >/dev/null 2>&1; then
+    _ilog WARN "openssl could not make a one-time key: no login link"
+    return 0
+  fi
+
+  # kirocrew is under ec2-user's home, not on the PATH of the SSM shell, so it
+  # runs in a login shell. Only encrypted text may reach stdout.
+  params=$(jq -cn --arg cert "$(base64 < "$cert" | tr -d '\n')" '{commands: [
+    "c=$(mktemp)",
+    "echo \($cert) | base64 -d > \"$c\"",
+    "t=$(sudo -u ec2-user bash -lc \"kirocrew token --ttl 24h\" 2>/dev/null)",
+    "[ -z \"$t\" ] || printf %s \"$t\" | openssl smime -encrypt -aes256 -outform PEM \"$c\"",
+    "rm -f \"$c\""
+  ]}') || return 0
+  cmd_id=$(aws ssm send-command --instance-ids "$INSTANCE_ID" \
+    --document-name AWS-RunShellScript --parameters "$params" \
+    --region "$DEPLOY_REGION" --output text --query 'Command.CommandId' 2>/dev/null) || cmd_id=""
+  if [[ -z "$cmd_id" ]]; then
+    _ilog WARN "could not send the kirocrew token SSM command"
+    return 0
+  fi
+  # Poll up to ~15s for the SSM command to finish.
+  for _t in 1 2 3 4 5 6 7 8; do
+    sleep 2
+    st=$(aws ssm get-command-invocation --command-id "$cmd_id" \
+      --instance-id "$INSTANCE_ID" --region "$DEPLOY_REGION" \
+      --query Status --output text 2>/dev/null) || st=""
+    [[ "$st" == "Success" || "$st" == "Failed" || "$st" == "TimedOut" ]] && break
+  done
+  out=$(aws ssm get-command-invocation --command-id "$cmd_id" \
+    --instance-id "$INSTANCE_ID" --region "$DEPLOY_REGION" \
+    --query 'StandardOutputContent' --output text 2>/dev/null) || out=""
+  # kirocrew token prints both a localhost URL and a public URL; pull the JWT
+  # out of either: `...?token=<jwt>`, three dot-separated base64url segments.
+  out=$(printf '%s\n' "$out" | openssl smime -decrypt -inform PEM -inkey "$key" -recip "$cert" 2>/dev/null) || out=""
+  [[ "$out" =~ token=([A-Za-z0-9_.-]+) ]] && DASH_TOKEN="${BASH_REMATCH[1]}"
+  rm -f "$key" "$cert"
+  log_register_secret "$DASH_TOKEN"
+  [[ -n "$DASH_TOKEN" ]] || _ilog WARN "no login link came back from the box (command ${cmd_id}, status ${st:-unknown})"
+  return 0
+}
+
 show_complete() {
   step "Done!"
   local ssm_cmd
@@ -4185,41 +4241,8 @@ show_complete() {
       dash_base="http://${PUBLIC_IP}:5476"
     fi
 
-    # Fetch a login token from the instance so the user gets a click-through URL.
-    # kirocrew is installed under the ec2-user home (not on the default PATH the
-    # SSM shell inherits), so invoke it via a login shell as ec2-user.
-    local dash_token="" token_cmd_id="" token_out=""
-    token_cmd_id=$(aws ssm send-command \
-      --instance-ids "$INSTANCE_ID" \
-      --document-name AWS-RunShellScript \
-      --parameters 'commands=["sudo -u ec2-user bash -lc \"kirocrew token --ttl 24h 2>/dev/null\" | tail -n +1"]' \
-      --region "$DEPLOY_REGION" --output text --query 'Command.CommandId' 2>/dev/null || echo "")
-    if [[ -n "$token_cmd_id" ]]; then
-      # Poll up to ~15s for the SSM command to finish.
-      local _t
-      for _t in 1 2 3 4 5 6 7 8; do
-        sleep 2
-        local st
-        st=$(aws ssm get-command-invocation --command-id "$token_cmd_id" \
-          --instance-id "$INSTANCE_ID" --region "$DEPLOY_REGION" \
-          --query 'Status' --output text 2>/dev/null || echo "")
-        [[ "$st" == "Success" || "$st" == "Failed" || "$st" == "TimedOut" ]] && break
-      done
-      token_out=$(aws ssm get-command-invocation --command-id "$token_cmd_id" \
-        --instance-id "$INSTANCE_ID" --region "$DEPLOY_REGION" \
-        --query 'StandardOutputContent' --output text 2>/dev/null || echo "")
-      # kirocrew token prints both a localhost URL and a public URL; pull the JWT
-      # out of either. Format is `...?token=<jwt>` where <jwt> has three
-      # dot-separated base64url segments. No match is not fatal: fall back to
-      # the plain dashboard URL below.
-      dash_token=$(printf '%s' "$token_out" | grep -oE 'token=[A-Za-z0-9_.-]+' | head -1 | sed 's/^token=//') || dash_token=""
-      log_register_secret "$dash_token"
-      if [[ -z "$dash_token" ]]; then
-        _ilog WARN "kirocrew token returned no login token; output: ${token_out:-<empty>}"
-      fi
-    else
-      _ilog WARN "could not send the kirocrew token SSM command"
-    fi
+    fetch_dashboard_token
+    local dash_token="$DASH_TOKEN"
 
     next_block+="Dashboard:\n"
     if [[ -n "$dash_base" && -n "$dash_token" ]]; then
@@ -4230,7 +4253,7 @@ show_complete() {
       next_block+="  ${DIM} For a new link, run on the instance: kirocrew token)${NC}\n\n"
     elif [[ -n "$dash_base" ]]; then
       next_block+="  ${dash_base}\n\n"
-      next_block+="Generate login token (run on instance):\n"
+      next_block+="No login link this time. To get one, run this on the box:\n"
       next_block+="  kirocrew token --ttl 24h\n\n"
     fi
   fi
