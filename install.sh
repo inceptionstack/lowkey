@@ -1892,12 +1892,13 @@ _update_aws_cli() {
       ;;
     Darwin)
       # macOS: download .pkg and install
-      local tmp_pkg
-      tmp_pkg=$(mktemp /tmp/AWSCLIV2-XXXXXX.pkg)
-      if curl -sfL "https://awscli.amazonaws.com/AWSCLIV2.pkg" -o "$tmp_pkg"; then
-        sudo installer -pkg "$tmp_pkg" -target / 2>/dev/null || true
+      # A folder: macOS mktemp fills in Xs only at the end of a name.
+      local tmp_dir
+      tmp_dir=$(mktemp -d /tmp/lowkey-awscli.XXXXXX)
+      if curl -sfL "https://awscli.amazonaws.com/AWSCLIV2.pkg" -o "$tmp_dir/AWSCLIV2.pkg"; then
+        sudo installer -pkg "$tmp_dir/AWSCLIV2.pkg" -target / 2>/dev/null || true
       fi
-      rm -f "$tmp_pkg"
+      rm -rf "$tmp_dir"
       ;;
     *)
       warn "Auto-update not supported on $os — update manually: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
@@ -3790,7 +3791,7 @@ deploy_console() {
   local bucket="${ENV_NAME}-cfn-templates-${ACCOUNT_ID}"
   create_s3_bucket "$bucket" "$DEPLOY_REGION"
 
-  local tmp; tmp=$(mktemp /tmp/lowkey-cfn-template.XXXXXX.yaml)
+  local tmp; tmp=$(mktemp /tmp/lowkey-cfn-template.XXXXXX)
   TEMPLATE_RAW_URL="$(get_template_url)"
   run_or_fail "Downloading template" curl -sfL "$TEMPLATE_RAW_URL" -o "$tmp"
   rm -f "$_RUN_LOG"
@@ -3938,8 +3939,8 @@ _cfn_print_new_events() {
 # timeout and the verdict: this returns its exit code unchanged.
 cfn_deploy_with_progress() {
   local stack="$1" region="$2"; shift 2
-  local state stop poller rc=0
-  state=$(mktemp); stop="${state}.stop"
+  local tmp_dir state stop poller rc=0
+  tmp_dir=$(mktemp -d); state="${tmp_dir}/seen"; stop="${tmp_dir}/stop"
   printf '?' > "$state"
   # Baseline, prints nothing. Retried so that a throttled call does not leave
   # it to the first poll, which would skip the events recorded before it.
@@ -3964,7 +3965,7 @@ cfn_deploy_with_progress() {
 
   : > "$stop"; wait "$poller" 2>/dev/null || true
   _cfn_print_new_events "$stack" "$region" "$state"   # events since the last poll
-  rm -f "$state" "$stop"
+  rm -rf "$tmp_dir"
   return "$rc"
 }
 

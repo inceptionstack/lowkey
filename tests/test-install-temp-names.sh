@@ -13,6 +13,8 @@ WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 fixed=$(grep -nE '/tmp/[A-Za-z._]' "$REPO_ROOT/install.sh" \
   | grep -vE '^[0-9]+:[[:space:]]*#|mktemp|commands=\[' || true)
 check "every /tmp name in install.sh comes from mktemp" "$fixed" ""
+# macOS mktemp fills in Xs only at the end: a name with a suffix stays as it is.
+check "no mktemp name has a suffix after the Xs" "$(grep -nE 'mktemp.*XXX\.' "$REPO_ROOT/install.sh" || true)" ""
 
 mkdir "$WORK/home" "$WORK/tmp"
 # Telemetry is on, so its queue file is made, but nothing listens there.
