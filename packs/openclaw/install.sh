@@ -340,20 +340,22 @@ else
 fi
 
 # ── Install AWS Agent Toolkit plugins ─────────────────────────────────────────
-# Before the gateway starts: it loads a new plugin only at its next start.
+# Before the gateway starts, and with an older one stopped: OpenClaw updates no
+# plugin while a gateway runs, and loads a new one only at the next start.
 # They come from AWS's own marketplace. OpenClaw refuses the whole
 # claude-plugins-official marketplace, and they are not on npm or ClawHub.
 # --accept-capabilities: both bring skills; aws-core also brings the AWS MCP
-# server (started with uvx) and a hook that keeps secret values out of the chat.
+# server (started with uvx, see below).
 step "Installing AWS Agent Toolkit plugins"
-install_uv || warn "uv install failed: the AWS MCP server will not start (non-fatal)"
+XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user stop openclaw-gateway.service 2>/dev/null || true
 for plugin in aws-core aws-agents; do
-  plugin_args=(install "${plugin}" --marketplace aws/agent-toolkit-for-aws --force)
-  [[ ! -d "${HOME}/.openclaw/extensions/${plugin}" ]] || plugin_args=(update "${plugin}")
-  if openclaw plugins "${plugin_args[@]}" --accept-capabilities; then
+  if [[ -d "${HOME}/.openclaw/extensions/${plugin}" ]] \
+     && openclaw plugins update "${plugin}" --accept-capabilities; then
     ok "Plugin ready: ${plugin}"
+  elif openclaw plugins install "${plugin}" --marketplace aws/agent-toolkit-for-aws --force --accept-capabilities; then
+    ok "Plugin installed: ${plugin}"
   else
-    warn "${plugin} plugin ${plugin_args[0]} failed (non-fatal)"
+    warn "${plugin} plugin install failed (non-fatal)"
   fi
 done
 
@@ -403,6 +405,9 @@ else
 fi
 
 
+
+# The aws-core plugin starts its AWS MCP server with uvx, at the first chat.
+install_uv || warn "uv install failed: the AWS MCP server will not start (non-fatal)"
 
 # ── Install AWS Agent Toolkit skills ───────────────────────────────────────
 step "Installing AWS Agent Toolkit skills"

@@ -513,22 +513,25 @@ out="$(copies 1)"
 header "Test: AWS Agent Toolkit plugins"
 
 PLUGINS="$(block '# ── Install AWS Agent Toolkit plugins' '# ── Install systemd user service')"
-# plugins <openclaw exit code> <installed plugin or ""> — what openclaw was asked, and the messages.
+# plugins <command that fails, or ""> <installed plugin or ""> — what was called, and the messages.
 plugins() {
   local h; h="$(mktemp -d)"; [[ -z "$2" ]] || mkdir -p "$h/.openclaw/extensions/$2"
   HOME="$h" bash -c 'set -euo pipefail
-    step() { :; }; ok() { echo "ok"; }; warn() { echo "warn"; }; install_uv() { echo "uv"; }
-    rc="$2"; openclaw() { echo "$*"; return "$rc"; }
+    step() { :; }; ok() { echo "ok"; }; warn() { echo "warn"; }; systemctl() { echo "$2 gateway"; }
+    bad="$2"; openclaw() { echo "$*"; [[ -z "$bad" || "$2" != $bad ]]; }
     eval "$1"; echo FINISHED' _ "${PLUGINS}" "$1" 2>&1 | tr '\n' ';'
   rm -rf "$h"
 }
 M="--marketplace aws/agent-toolkit-for-aws --force --accept-capabilities"
-[[ "$(plugins 0 "")" == "uv;plugins install aws-core $M;ok;plugins install aws-agents $M;ok;FINISHED;" ]] \
-  && pass "new box: both plugins come from AWS's marketplace, before the gateway starts" || fail "plugins, new box: $(plugins 0 "")"
-[[ "$(plugins 0 aws-core)" == "uv;plugins update aws-core --accept-capabilities;ok;plugins install aws-agents $M;ok;FINISHED;" ]] \
-  && pass "a plugin that is there is updated" || fail "plugins, re-run: $(plugins 0 aws-core)"
-[[ "$(plugins 1 "")" == *";warn;"*"FINISHED;" ]] \
-  && pass "a plugin that fails is a warning, and the install goes on" || fail "plugins, failing: $(plugins 1 "")"
+A="plugins install aws-agents $M;ok;FINISHED;"
+[[ "$(plugins "" "")" == "stop gateway;plugins install aws-core $M;ok;$A" ]] \
+  && pass "new box: both plugins come from AWS's marketplace, before the gateway starts" || fail "plugins, new box: $(plugins "" "")"
+[[ "$(plugins "" aws-core)" == "stop gateway;plugins update aws-core --accept-capabilities;ok;$A" ]] \
+  && pass "a plugin that is there is updated, with the gateway stopped" || fail "plugins, re-run: $(plugins "" aws-core)"
+[[ "$(plugins update aws-core)" == *"plugins update aws-core --accept-capabilities;plugins install aws-core $M;ok;$A" ]] \
+  && pass "a half-installed plugin is installed again" || fail "plugins, half-installed: $(plugins update aws-core)"
+[[ "$(plugins '*' "")" == *";warn;"*"FINISHED;" ]] \
+  && pass "a plugin that fails is a warning, and the install goes on" || fail "plugins, failing: $(plugins '*' "")"
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 header "Summary"
