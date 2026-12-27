@@ -2118,13 +2118,12 @@ else
   fail "first install did not run the installer: $(cat "${RT}/out" 2>/dev/null | tr '\n' ';')"
 fi
 
-for f in "${REPO_DIR}/packs/kiro-cli/install.sh"; do
-  if grep -q '^ *kiro_cli_install ' "${f}" && ! grep -q 'bash /tmp/install-kiro-cli.sh' "${f}"; then
-    pass "$(basename "$(dirname "${f}")")/install.sh installs Kiro CLI through kiro_cli_install only"
-  else
-    fail "$(basename "$(dirname "${f}")")/install.sh still runs the upstream Kiro CLI installer directly"
-  fi
-done
+f="${REPO_DIR}/packs/kiro-cli/install.sh"
+if grep -q '^ *kiro_cli_install ' "${f}" && ! grep -q 'bash /tmp/install-kiro-cli.sh' "${f}"; then
+  pass "kiro-cli/install.sh installs Kiro CLI through kiro_cli_install only"
+else
+  fail "kiro-cli/install.sh still runs the upstream Kiro CLI installer directly"
+fi
 
 header "second run: Kiro Crew step (pinned version already present)"
 STEP9="$(sed -n '/^# ── Step 9:/,/^# Refresh PATH$/p' "${INSTALL}" | sed '$d')"
