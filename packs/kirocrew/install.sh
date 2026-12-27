@@ -1163,6 +1163,9 @@ if [[ -f "${SHELL_PROFILE}" && -d /etc/profile.d ]]; then
     ok "Shell profile installed: /etc/profile.d/kirocrew.sh" || \
     warn "Could not install shell profile (permission denied?)"
 fi
+# deploy/bootstrap.sh copies the aliases into .bashrc once, at the first install.
+# On a box from before 0.17 the alias there opens a sign-in Kiro Crew ignores.
+sed -i 's|^alias kiro-login="kiro-cli login --use-device-flow"$|alias kiro-login="kirocrew kas login"|' "${HOME}/.bashrc" 2>/dev/null || true
 
 # ── Post-install notice ───────────────────────────────────────────────────────
 step "Post-install notice"

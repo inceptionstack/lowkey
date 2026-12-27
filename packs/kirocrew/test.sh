@@ -475,6 +475,16 @@ else
   fail "install.sh missing embedding model preload"
 fi
 
+# A box from before 0.17 has the old alias in .bashrc.
+BT="$(mktemp -d)"; printf 'alias kiro-login="kiro-cli login --use-device-flow"\nalias mine="x"\n' > "${BT}/.bashrc"
+( HOME="${BT}"; eval "$(grep '^sed -i .*kiro-login' "${INSTALL}")" )
+if [[ "$(cat "${BT}/.bashrc")" == $'alias kiro-login="kirocrew kas login"\nalias mine="x"' ]]; then
+  pass "re-run on an older box: kiro-login in .bashrc opens Kiro Crew's sign-in, other lines stay"
+else
+  fail "kiro-login in .bashrc: $(cat "${BT}/.bashrc")"
+fi
+rm -rf "${BT}"
+
 # The login link is for a person at the terminal, not for a log.
 NOTICE_STEP="$(sed -n '/^# Generate a dashboard login token/,/^# ── Remember what this run used/p' "${INSTALL}")"
 notice_out="$( ( set -euo pipefail
