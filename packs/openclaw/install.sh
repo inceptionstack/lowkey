@@ -139,6 +139,7 @@ if [[ -f "${HOME}/.openclaw/openclaw.json" ]] && ! openclaw config validate &>/d
   XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user stop openclaw-gateway.service 2>/dev/null || true
   timeout 600 openclaw doctor --fix --non-interactive </dev/null \
     || warn "openclaw doctor --fix did not finish cleanly"
+  log "OpenClaw keeps its own rollback copy of the old config, keys included, in ~/.openclaw.update-captures (only you can read it). Delete it when you no longer need it"
 fi
 openclaw plugins install --force --pin --accept-capabilities \
     "npm:@openclaw/amazon-bedrock-provider@${OPENCLAW_VERSION}" \
@@ -429,7 +430,7 @@ def clean(value, secret=False):
     if isinstance(value, list):
         return [clean(v, secret) for v in value]
     if isinstance(value, str):
-        return "REMOVED" if secret else re.sub("://[^/@]*@", "://REMOVED@", value)
+        return "REMOVED" if secret else re.sub("://[^/]*@", "://REMOVED@", value)
     return value
 
 path = sys.argv[1]

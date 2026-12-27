@@ -169,7 +169,7 @@ def _database_activity(db_path):
                     if source.get('kind') == 'internal_system':
                         # A schedule starts new work. Anything else, like the end of
                         # a background command, belongs to the work before it.
-                        if source.get('sourceTool') == 'cron_execution':
+                        if source.get('sourceTool') in ('cron_execution', 'cron'):
                             answering = False
                         continue
                     answering = (message is None or source.get('kind') == 'external_user'
