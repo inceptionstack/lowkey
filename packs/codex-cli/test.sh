@@ -252,6 +252,14 @@ else
   fail "codex-cli NOT in registry.json"
 fi
 
+# ── Version pin ──────────────────────────────────────────────────────────────
+header "version pin"
+if grep -qE '^CODEX_CLI_VERSION="\$\{CODEX_CLI_VERSION:-[0-9]+\.[0-9]+\.[0-9]+\}"$' "${PACK_DIR}/install.sh"; then
+  pass "Codex CLI default is an exact version"
+else
+  fail "Codex CLI default is not an exact version"
+fi
+
 # ── Summary ──────────────────────────────────────────────────────────────────
 printf "\n\033[1;36m────────────────────────────────────────\033[0m\n"
 printf "  Passed: \033[0;32m%d\033[0m\n" "${passed}"
