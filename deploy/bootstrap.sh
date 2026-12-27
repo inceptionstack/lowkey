@@ -21,17 +21,19 @@ LOGFILE="${LOGFILE:-/var/log/loki-bootstrap.log}"
 install -m 600 /dev/null "$LOGFILE" 2>/dev/null || true
 exec > >(tee "$LOGFILE") 2>&1
 
-# Copy the end of the log, tokens and signed links masked, to the parameter that
-# the installer reads. Everyone with read access to the account can read it.
+# Copy the end of the log, known secrets masked, to the parameter that the
+# installer reads. Everyone with read access to the account can read it.
 # The stack's region: there the installer reads, and only there the role may
 # write (--region is the Bedrock region). The first line can be cut in the
 # middle of a token or a character, so it is left out.
-# Never fails, and gives up after 15 seconds.
+# Without the rules, or when they fail, nothing is sent. Never fails, and gives
+# up after 15 seconds. The rules are read here: later the clone can be gone.
+MASK_RULES="$(cat "$(dirname "${BASH_SOURCE[0]}")/mask-log.sed" 2>/dev/null || true)"
 publish_setup_log() {
-  timeout 15 aws ssm put-parameter --name "/loki/setup-log" \
-    --value "$(sed -E \
-      -e 's/(token|password|X-Amz-Signature|X-Amz-Credential)("[[:space:]]*:[[:space:]]*"|=|%3D)[^[:space:]&"]+/\1\2***/Ig' \
-      -e 's/[0-9]{6,}:[A-Za-z0-9_-]{25,}/***/g' "${LOGFILE}" | tail -c 4000 | tail -n +2)" \
+  local text
+  [[ "${MASK_RULES}" == *"# end of rules" ]] || return 0
+  text="$(set -o pipefail; LC_ALL=C sed -E "${MASK_RULES}" "${LOGFILE}" 2>/dev/null | tail -c 4000 | tail -n +2)" || return 0
+  timeout 15 aws ssm put-parameter --name "/loki/setup-log" --value "${text}" \
     --type String --overwrite --region "${STACK_REGION:-${REGION:-us-east-1}}" >/dev/null 2>&1 || true
 }
 

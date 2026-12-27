@@ -1,0 +1,84 @@
+# Cases for deploy/mask-log.sed, read by tests/test-failed-install-reason.sh.
+# LEAK marks a made-up secret: "hide" must remove it (all lines of the case),
+# and "keep" must come through unchanged. "\n" starts a new line, "\e" is ESC.
+hide	Command '['tool', '--api-key', 'LEAKaaaabbbb', '--yes']' returned non-zero
+hide	spawnargs: [ 'login', '--token', 'LEAKaaaabbbb' ]
+hide	{"cmd":["tool","--token","LEAKaaaabbbb"]}
+hide	rawHeaders: [ 'x-api-key', 'LEAKaaaabbbb' ]
+hide	token: Some("LEAKaaaabbbb")
+hide	{'password': "LEAK'aaaaLEAK"}
+hide	{b'x-api-key': b'LEAKaaaabbbb'}
+hide	{'token': b'LEAKaaaabbbb'}
+hide	{"token"=>"LEAKaaaabbbb"}
+hide	> Cookie: theme=dark; sid=LEAKaaaabbbb
+hide	< Set-Cookie: a=LEAKaaaa; Path=/; b=LEAKbbbb
+hide	{"name":"TELEGRAM_TOKEN","value":"LEAKaaaabbbb"}
+hide	{"Parameter":{"Name":"/lowkey/token","Type":"String","Value":"LEAKaaaabbbb"}}
+hide	+ aws ssm put-parameter --name /lowkey/telegram-token --value LEAKaaaabbbb
+hide	+ docker login -u me -p LEAKaaaabbbb ghcr.io
+hide	curl -uadmin:LEAKaaaabbbb x
+hide	mysql -h db -pLEAKaaaabbbb
+hide	sshpass -p LEAKaaaabbbb ssh x
+hide	DB_PASS=LEAKaaaabbbb
+hide	SMTP_PASS: LEAKaaaabbbb
+hide	tool --pass LEAKaaaabbbb
+hide	tool --token -LEAKaaaabbbb
+hide	+ export 'TOKEN=first LEAKaaaabbbb'
+hide	curl -H 'X-Api-Key: one LEAKaaaabbbb' x
+hide	{"auths":{"ghcr.io":{"auth":"LEAKbWU6abcd="}}}
+hide	Authorization: Token token="LEAKaaaabbbb"
+hide	Authorization: Digest username="u", response="LEAKaaaabbbb"
+hide	{"authorization":["LEAKaaaabbbb"]}
+hide	<SessionToken>LEAKaaaa</SessionToken><Password>LEAKbbbb</Password>
+hide	{"m":"{\"token\":\"ab\/LEAKaaaabbbb\"}"}
+hide	{"m":"{\"token\":\"ab\\\"LEAKaaaabbbb\"}"}
+hide	{"m":"{\"n\":\"{\\\"token\\\":\\\"LEAKaaaabbbb\\\"}\"}"}
+hide	token\e(B\e[m: LEAKaaaabbbb
+hide	https://discord.com/api/webhooks/1/LEAKaaaabbbb
+hide	\e[KPASSWORD: LEAKaaaabbbb
+hide	API_KEY\e[K=LEAKaaaabbbb
+hide	{ name: 'TELEGRAM_TOKEN', value: 'LEAKaaaabbbb' }
+hide	{'Parameter': {'Name': '/x/token', 'Type': 'String', 'Value': 'LEAKaaaabbbb'}}
+hide	+ TOKEN='it'\''s LEAKaaaabbbb'
+hide	+ TOKEN=$'ab LEAKaaaabbbb'
+hide	tok\ren: x token=LEAKaaaabbbb
+hide	got gsk_LEAKaaaabbbbcccc1111dddd2222
+hide	password: |\n  LEAKone\n  LEAKtwo\n
+hide	  token: >-\n    LEAKone\n\n    LEAKtwo\n
+hide	"tokens": [\n  "LEAKone",\n  "LEAKtwo"\n]
+hide	"tokens":\n[\n  "LEAKone",\n  "LEAKtwo"\n]
+hide	tokens:\n  - LEAKone\n  - LEAKtwo
+hide	tool --token \\n    LEAKone
+hide	  'x-api-key',\n  'LEAKone',
+hide	  "Name": "BOT_TOKEN",\n  "Value": "LEAKone"
+hide	  "Name": "BOT_TOKEN",\n  "Type": "String",\n  "Value": "LEAKone"
+hide	- name: BOT_TOKEN\n  value: LEAKone
+hide	Token:\n\nLEAKone
+hide	Token:\nLEAKfailone
+keep	{"level":"error","error":{"__type":"ExpiredTokenException","message":"The security token included in the request is expired"}}
+keep	{"level":"error","component":"telegram-token","message":"getMe failed: 401 Unauthorized"}
+keep	{'Error': {'Code': 'ExpiredTokenException', 'Message': 'The security token is expired'}}
+keep	KIRO_API_KEY=\nKilled
+keep	+ TOKEN=\n+ exit 1
+keep	Token:\nNo space left on device
+keep	Token:\nHTTP 403 from the service
+keep	passwd: Authentication token manipulation error
+keep	useradd: cannot open /etc/passwd: Permission denied
+keep	sudo: passwd: command not found
+keep	[FAIL]  05:08:19 Could not set the password: AccessDeniedException: User is not authorized to perform secretsmanager:PutSecretValue
+keep	[FAIL]  05:08:19 Could not read secret: ThrottlingException: Rate exceeded
+keep	cat: /home/ec2-user/.aws/credentials: No such file or directory
+keep	Failed to fetch token: connect ETIMEDOUT 1.2.3.4:443
+keep	ssh-keygen: command not found
+keep	Could not read the token:\n  ResourceNotFoundException: Secrets Manager can't find the specified secret.
+keep	Checking credentials:\n  curl: (28) Connection timed out
+keep	npm error 404 http://npm.internal:4873/@openclaw%2ffoo
+keep	npm:string-width@latest
+keep	Secret lowkey-kiro-1-4546 was not found
+keep	SyntaxError: Unexpected token } in JSON at position 4
+keep	An error occurred (AccessDenied) when calling the AssumeRole operation: User is not authorized
+keep	dnf: Error: Unable to find a match: madeup-package
+keep	error: externally-managed-environment
+keep	fatal: could not read Username for 'https://github.com': No such device or address
+keep	Error: EACCES: permission denied, mkdir '/usr/lib/node_modules'
+keep	No space left on device

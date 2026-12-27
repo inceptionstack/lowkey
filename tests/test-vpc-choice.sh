@@ -64,7 +64,7 @@ aws() {
     "ec2 describe-vpcs")
       id=$(arg_after --vpc-ids "$@")
       if [[ -z "$id" ]]; then
-        for id in $TAGGED_VPCS; do printf '%s\t%s\tcfn-cli\t%s-vpc\n' "$id" "wm-$id" "$id"; done
+        for id in $TAGGED_VPCS; do printf '%s\t%s\tcfn-cli\t%s-vpc\n' "$id" "${WATERMARK:-wm-$id}" "$id"; done
       else
         [[ -n "${VPC_STATE[$id]:-}" ]] || return 254
         printf '%s\t%s\n' "${VPC_STATE[$id]}" "${VPC_STACK[$id]:-None}"
@@ -105,7 +105,7 @@ healthy_account() {
 }
 healthy_account
 STUBS
-for fn in vpc_unusable_reason subnet_has_igw_route find_vpc_public_subnets check_existing_deployments; do
+for fn in screen_line vpc_unusable_reason subnet_has_igw_route find_vpc_public_subnets check_existing_deployments; do
   sed -n "/^${fn}() {/,/^}/p" "$INSTALL_SH" >> "${TMPDIR}/functions.sh"
 done
 
@@ -130,6 +130,9 @@ assert_eq "one healthy tagged VPC: new VPC" "$NEW_VPC" "$RESULT"
 assert_contains "one healthy tagged VPC: says it creates a VPC" "Creating a new VPC for this deployment" "$OUT"
 assert_not_contains "one healthy tagged VPC: does not say it reuses" "Reusing" "$OUT"
 
+run 'TAGGED_VPCS="vpc-aaa"; WATERMARK=$'"'"'x\\033[2J\e[2Jy\nfake\\033[2J\tz'"'"
+assert_contains "a tag cannot send an escape" "vpc-aaa  watermark=x 033[2J [2Jy  method=n/a" "$OUT"
+assert_not_contains "a line break in a tag shows no second VPC" "fake" "$OUT"
 run 'TAGGED_VPCS="vpc-aaa vpc-bbb"; STACK_STATUS[$STACK_A]=DELETE_IN_PROGRESS'
 assert_eq "first tagged VPC's stack is DELETE_IN_PROGRESS: new VPC" "$NEW_VPC" "$RESULT"
 assert_not_contains "dying VPC: does not say it reuses" "Reusing" "$OUT"

@@ -265,6 +265,7 @@ broken sed '*"getMe failed"*';       quiet "masking registered secrets fails"
 # ── 3. bootstrap.sh ─────────────────────────────────────────────────────────
 printf '── the machine sends its log before the failure signal ──\n'
 # The stub writes down each call, and the log text that was sent.
+export RULES="${REPO_ROOT}/deploy/mask-log.sed"
 cat > "${WORK}/bin/aws" <<'STUB'
 #!/usr/bin/env bash
 case " $* " in
@@ -276,6 +277,8 @@ STUB
   printf 'set -euo pipefail\nLOGFILE="$WORK/box.log"; REGION=us-east-1; STACK_NAME=s; PACK_CONFIG="$WORK/config"\n'
   printf 'exec > >(tee "$LOGFILE") 2>&1\nget_instance_id() { echo i-1; }\ntouch() { :; }\n'
   printf 'fail() { echo "[FAIL] $1"; }; info() { echo "$1"; }\n'
+  # The real line, with this repo's file in place of the one beside box.sh.
+  grep '^MASK_RULES=' "$BOOTSTRAP_SH" | sed 's#\$(dirname "\${BASH_SOURCE\[0\]}")/mask-log.sed#$RULES#'
   sed -n '/^publish_setup_log() {/,/^}/p' "$BOOTSTRAP_SH"
   sed -n "/^trap '\$/,/^' ERR/p" "$BOOTSTRAP_SH" | sed 's#/opt/aws/bin/cfn-signal#/nonexistent/cfn-signal#g'
   grep "^trap '_exit_rc=" "$BOOTSTRAP_SH"
@@ -335,6 +338,188 @@ assert_not_contains "no secret is sent" "$M" "$SENT"
 assert_contains "the rest of the line is sent" "/getMe" "$SENT"
 assert_contains "sent to the stack's region, not the Bedrock region" "--region ap-south-1" "$SENT"
 assert_not_contains "the cut first line is not sent" "first line" "$SENT"
+
+# The same rules in both ways out of the machine: the parameter, and the Run
+# Command that the installer sends when setup failed.
+{
+  sed -n '/^box_log_command() {/,/^}/p' "$INSTALL_SH"
+  printf 'CLONE_DIR="$1"; box_log_command\n'
+} > "${WORK}/command.sh"
+"$TEST_BASH" "${WORK}/command.sh" "$REPO_ROOT" | jq -r '.commands[0]' \
+  | sed "s#/var/log/loki-bootstrap.log#${WORK}/log#" > "${WORK}/remote.sh"
+# out <lines>: what the Run Command returns for these lines.
+out() { printf 'cut\n%s\n' "$1" > "${WORK}/log"; sh "${WORK}/remote.sh"; }
+# The parameter gets the same text. (One run of box.sh takes a second.)
+grep -E '^(hide|keep)' "${REPO_ROOT}/tests/helpers/mask-log-cases.txt" | grep -v '\\[en]' > "${WORK}/lines"; run_box exit
+SENT="${SENT#*the real reason$'\n'}"
+assert_eq "both ways out send the same text" "$(out "$(cat "${WORK}/lines")" | tail -n 5)" "$(tail -n 5 <<<"${SENT%% --type String*}")"
+assert_not_contains "and it is masked" "LEAK" "$SENT"
+masked() { assert_eq "masked on the machine: $1" "$3" "$(out "$2")"; }
+kept() { assert_eq "stays readable: $1" "$2" "$(out "$2")"; }
+KEY_BEGIN="-----BEGIN PRIVATE"" KEY-----" KEY_END="-----END PRIVATE"" KEY-----"
+
+printf '── one set of rules masks both ways out: by name ──\n'
+masked "API key" "api_key=${M}1 next" "api_key=*** next"
+masked "API key with a space" "Kiro API key: ${M}1" "Kiro API key: ***"
+masked "API key provided" "invalid API key provided: ${M}-12" "invalid API key provided: ***"
+masked "provider key" "export PROVIDER_KEY=${M}" "export PROVIDER_KEY=***"
+masked "no sign, a digit" "Error: key ${M}${M}12 rejected" "Error: key *** rejected"
+masked "JSON" "{\"apiKey\": \"${M} \\\"1\", \"n\": 5}" '{"apiKey": "***", "n": 5}'
+masked "JSON list" "{\"tokens\": [\"${M}\", \"${M}\"], \"n\": 5}" '{"tokens": [***], "n": 5}'
+masked "JSON in JSON" "{\"m\":\"{\\\"token\\\":\\\"${M}\\\"}\"}" '{"m":"{\"token\":\"***\"}"}'
+masked "Python" "{'password': '${M} 1', 'n': 5}" "{'password': '***', 'n': 5}"
+masked "quoted, with spaces" "token = \"${M} two\" x" 'token = *** x'
+masked "password with spaces" "Password: open sesame ${M}" "Password: ***"
+masked "arrow" "token => ${M}" "token => ***"
+masked "secret access key" "AWS_SECRET_ACCESS_KEY=${MIX}/+aB" "AWS_SECRET_ACCESS_KEY=***"
+masked "color between name and value" "token${ESC}[0m: ${ESC}[33m${M}${ESC}[0m x" "token: *** x"
+masked "flag" "run --bot-token ${M} --yes" "run --bot-token *** --yes"
+masked "curl -u" "curl -u admin:${M} failed" "curl -u *** failed"
+masked "value on the next line" $'Token:\n'"${M}" $'Token:\n***'
+masked "JSON value on the next line" $'"password":\n  "'"${M}\"" $'"password":\n***'
+masked "two names, then a value" $'Token:\nPassword:\n'"${M}" $'Token:\nPassword:\n***'
+
+printf '── one set of rules masks both ways out: headers, links, shapes ──\n'
+masked "Authorization" "Authorization: Basic ${M}" "Authorization: ***"
+masked "Authorization in JSON in JSON" "{\\\"Authorization\\\":\\\"Basic ${M}\\\"}" '{\"Authorization\":\"***\"}'
+masked "Bearer" "sent Bearer ${M}.x to" "sent Bearer *** to"
+masked "user:password@host" "clone https://me:${M}@example.com/x" "clone https://***@example.com/x"
+masked "password with @ and /" "clone https://me:${M}@a/${M}@example.com/x" "clone https://***@example.com/x"
+masked "user:password@host, no scheme" "to me:${M}@example.com" "to ***@example.com"
+masked "database link" "postgres://u:${M}@10.0.0.1:5432/db" "postgres://***@10.0.0.1:5432/db"
+masked "signed link" "GET https://b.example.com/k?X-Amz-Signature=${M}&x=1 403" "GET https://b.example.com/k?*** 403"
+masked "signed link, no scheme" "k?X-Amz-Signature=${M}" "k?X-Amz-Signature=***"
+masked "short signature" "k?sig=${M}" "k?sig=***"
+masked "login link" "open http://localhost:1/#t=${M}" "open http://localhost:1/#***"
+masked "encoded =" "?token%3D${M}" "?token%3D***"
+masked "GitHub token" "got ghp_${MIX}" "got ***"
+masked "Kiro key" "got ksk_${M}${M}" "got ***"
+masked "AWS key id" "got AKIA${MIX:0:4}ABCDEFGH1234 x" "got *** x"
+masked "JWT" "got eyJ${MIX:0:12}.${MIX:0:12}.sig x" "got *** x"
+masked "bot token" "GET /bot123456789:${BOT}/getMe" "GET /bot***/getMe"
+masked "private key" "${KEY_BEGIN}"$'\n'"${M}"$'\n'"short=="$'\n'"${KEY_END}"$'\nafter' $'***\n***\n***\n***\nafter'
+masked "private key on one line" "x ${KEY_BEGIN}\\n${M}\\n${KEY_END}\\n"$'\nafter' $'x ***\\n\nafter'
+masked "private key without an end" "${KEY_BEGIN}"$'\n'"${M}"$'\n[FAIL]  stopped' $'***\n***\n[FAIL]  stopped'
+masked "private key after its name" $'private_key:\n'"${KEY_BEGIN}"$'\n'"${M}"$'\n'"${KEY_END}" $'private_key:\n***\n***\n***'
+
+printf '── the reason of a failure stays readable ──\n'
+kept "missing permission" "User: arn:aws:sts::123456789012:assumed-role/x-role/i-1 is not authorized to perform: secretsmanager:GetSecretValue on resource: arn:aws:secretsmanager:us-east-1:123456789012:secret:/lowkey/x"
+kept "max_tokens" "ValidationException: max_tokens: 9 is above the limit"
+kept "an AWS error with token in its name" "ExpiredTokenException: The security token included in the request is expired"
+kept "no credentials" "Unable to locate credentials. You can configure credentials by running aws login"
+kept "a required token" "Telegram bot token is required."
+kept "a missing secret" "Secret /lowkey/roundhouse-1-4546/telegram-bot-token was not found"
+kept "JSON number" '{"tokens": 5, "level": "error"}'
+kept "words that end in sk-" "task-runner-failed at disk-cleanup-step"
+kept "npm package link" "npm error 404 Not Found - GET https://registry.npmjs.org/@openclaw%2ffoo - Not found"
+kept "paths, versions and ports" "npm:string-width@^4 /opt/lowkey/packs/roundhouse/install.sh:12: git@github.com:o/r localhost:8080 docker -p 1:1"
+kept "a prompt before the failure" $'Kiro API key:\n[FAIL]  05:08:19 Pack x install failed'
+kept "a message after a name" $'Could not read token:\n  permission denied'
+
+# One case per line: hide or keep, a tab, the text. After it comes a failure
+# line of our own log, which must always stay.
+OUR_LINE='[FAIL]  05:08:19 Pack x install failed'
+while IFS=$'\t' read -r want text; do
+  [[ "$want" == hide || "$want" == keep ]] || continue
+  text="${text//\\e/$ESC}"; text="${text//\\n/$'\n'}"
+  if [[ "$want" == keep ]]; then kept "${text:0:60}" "$text"$'\n'"$OUR_LINE"; continue; fi
+  masked_text=$(out "$text"$'\n'"$OUR_LINE")
+  assert_not_contains "masked: ${text:0:60}" "LEAK" "$masked_text"
+  assert_eq "our own line stays after it" "$OUR_LINE" "${masked_text##*$'\n'}"
+done < "${REPO_ROOT}/tests/helpers/mask-log-cases.txt"
+
+masked "color codes take no text with them" "${ESC}[2K${ESC}[1GERROR 404 ${ESC}(B${ESC}[mDISK FULL" "ERROR 404 DISK FULL"
+masked "a list ends at ]" $'"tokens": [\n  "a"\n]\nafter' $'"tokens": [\n***\n***\nafter'
+masked "our own line ends an open list" $'"tokens": [\n  "a",\n[INFO] x\n  after' $'"tokens": [\n***\n[INFO] x\n  after'
+masked "an error ends an open list" $'    tokens = [\nTypeError: x' $'    tokens = ***\nTypeError: x'
+masked "a YAML block ends with its indent" $'token: |\n  a\nnext: x\n  after' $'token: ***\n***\nnext: x\n  after'
+masked "a YAML list ends" $'tokens:\n  - a\n  - b\nnext: x\n  - after' $'tokens:\n***\n***\nnext: x\n  - after'
+masked "one item after a name" $'  "x-api-key",\n  "a",\n  "after"' $'  "x-api-key",\n***\n  "after"'
+masked "one line after a name" $'Token:\na\nafter' $'Token:\n***\nafter'
+
+echo 's/broken' > "${WORK}/broken.sed"
+echo '# end of rules' >> "${WORK}/broken.sed"
+head -n 20 "$RULES" > "${WORK}/half.sed"
+for bad in /nonexistent "${WORK}/broken.sed" "${WORK}/half.sed"; do
+  RULES="$bad" run_box exit
+  assert_eq "rules ${bad##*/}, a failed pack: no log is sent" "3:signal " "$RC:$ORDER"
+  RULES="$bad" run_box err
+  assert_eq "rules ${bad##*/}, a failed command: no log, bootstrap signals" "1:signal signal " "$RC:$ORDER"
+done
+assert_eq "no rules: no Run Command" "1:" \
+  "$(rc=0; o=$("$TEST_BASH" "${WORK}/command.sh" /nonexistent) || rc=$?; echo "$rc:$o")"
+assert_eq "the rules hold no single quote" "0" "$(grep -c "'" "$RULES" || true)"
+
+# ── 4. Text that another machine can write, on the installer's screen ───────
+printf '── step, tag and account name on the screen ──\n'
+{
+  cat "${WORK}/clean.sh"; printf "GREEN=''; NC=''; DIM=''; BOLD=''\n"
+  sed -n '/^screen_line() {/,/^}/p; /^print_boot_step() {/,/^}/p' "$INSTALL_SH"
+  printf '"$@"\n'
+} > "${WORK}/step.sh"
+step_line() { "$TEST_BASH" "${WORK}/step.sh" print_boot_step "$1" 5s; }
+C1=$'\xc2\x9b' BIDI=$'\xe2\x80\xae'
+assert_eq "a step" "  ✓ 3/9 SSM Agent  [5s]" "$(step_line "3/9 SSM Agent")"
+assert_eq "an escape written as text" '  ✓ x 033]0;t 007  [5s]' "$(step_line 'x\033]0;t\007')"
+assert_eq "a real escape" "  ✓ xy  [5s]" "$(step_line "x${ESC}[2Jy")"
+assert_eq "a line break, a carriage return" "  ✓ a b c  [5s]" "$(step_line $'a\nb\rc')"
+assert_eq "C1 and right-to-left" "  ✓ a2Jbc  [5s]" "$(step_line "a${C1}2Jb${BIDI}c")"
+assert_eq "at most 200 characters" "  ✓ $(printf 'ab %.0s' $(seq 1 66))ab  [5s]" "$(step_line "$(printf 'ab %.0s' $(seq 1 900))")"
+assert_eq "a tag" "a  033[2J b [2Jc" "$("$TEST_BASH" "${WORK}/step.sh" screen_line 'a \033[2J '"b${ESC}[2Jc")"
+# Stack outputs: the real lines that read them, with an answer that holds escapes.
+{
+  cat "${WORK}/step.sh" | sed '$d'
+  printf 'STACK_NAME=s; DEPLOY_REGION=r\naws() { printf "%%s\\n" "x\\\\033[2J${ESC}[2J"; }\n'
+  sed -n '/^  INSTANCE_ID=\$(aws/,/^}/p' "$INSTALL_SH" | sed '$d'
+  sed -n '/^    cf_url=\$(aws/,/screen_line/p' "$INSTALL_SH"
+  printf 'printf "%%b|" "$INSTANCE_ID" "$PUBLIC_IP" "$cf_url"\n'
+} > "${WORK}/outputs.sh"
+assert_eq "stack outputs" "x 033[2J [2J|x 033[2J [2J|x 033[2J [2J|" "$(ESC="$ESC" "$TEST_BASH" "${WORK}/outputs.sh")"
+# The WebUI outputs, read by the real lines.
+{
+  printf 'stack_outputs=$(cat)\n'
+  sed -n '/^    stack_outputs=\$(printf/,/|| echo/p' "$INSTALL_SH"
+  printf 'printf "%%s" "$stack_outputs" | jq -r ".[0].OutputValue"\n'
+} > "${WORK}/webui.sh"
+assert_eq "WebUI outputs" "x 033[2J [2J" \
+  "$(jq -n '{Stacks: [{Outputs: [{OutputKey: "k", OutputValue: "x\\033[2J\u001b[2J"}]}]}' | "$TEST_BASH" "${WORK}/webui.sh")"
+# The whole wait, on a machine that fails in its third step.
+{
+  sed '$d' "${WORK}/step.sh"; printf "RED=''; BLUE=''; YELLOW=''\n"
+  sed -n '/^box_log_command() {/,/^}/p; /^wait_for_bootstrap() {/,/^}/p' "$INSTALL_SH"
+  cat <<'TAIL'
+step() { :; }; info() { echo -e "$1"; }; ok() { echo -e "$1"; }; warn() { echo -e "$1"; }
+sleep() { :; }; elapsed_fmt() { echo "$1s"; }; show_ssm_help() { :; }; show_box_failure() { :; }
+INSTANCE_ID=i-1; PUBLIC_IP=1.2.3.4; DEPLOY_REGION=r; ENV_NAME=e; DEPLOY_STARTED_AT=x; CLONE_DIR="$1"
+aws() {
+  local n; n=$(cat "$WORK/polls")
+  case "$*" in
+    *get-parameter*setup-status*) echo $((n + 1)) > "$WORK/polls"; [[ "$n" -lt 2 ]] && echo IN_PROGRESS || echo FAILED ;;
+    *get-parameter*setup-step*) printf '%s\n' "$n/3 a\\033[2J"$'\033[2Jb' ;;
+    *send-command*) printf '%s\n' "$*" >> "$WORK/sent-commands"; echo cmd-1 ;;
+    *get-command-invocation*) echo WAITING ;;
+  esac
+}
+wait_for_bootstrap
+TAIL
+} > "${WORK}/wait.sh"
+echo 0 > "${WORK}/polls"; : > "${WORK}/sent-commands"
+OUT=$(cd "$WORK" && "$TEST_BASH" "${WORK}/wait.sh" "$REPO_ROOT" 2>&1) || true
+assert_contains "the wait prints a finished step" "✓ 1/3 a 033[2Jb" "$OUT"
+assert_contains "the wait prints the failed step" "Step: 3/3 a 033[2Jb" "$OUT"
+assert_not_contains "no escape on the screen during the wait" "$ESC" "$OUT"
+assert_eq "one command reads the log, with the rules" "1" \
+  "$(grep 'loki-bootstrap.log' "${WORK}/sent-commands" | grep -c 'LC_ALL=C sed -E .*# end of rules')"
+: > "${WORK}/sent-commands"; echo 0 > "${WORK}/polls"
+(cd "$WORK" && "$TEST_BASH" "${WORK}/wait.sh" /nonexistent >/dev/null 2>&1) || true
+assert_not_contains "no rules: the log is not asked for" "loki-bootstrap.log" "$(cat "${WORK}/sent-commands")"
+rm -f /tmp/loki-bootstrap-i-1.*
+# All real step texts of the packs come through whole.
+steps=$(grep -hoE '^ *step "[^"$]*"' "$BOOTSTRAP_SH" "$REPO_ROOT"/packs/*/install.sh | sed 's/^ *step "//; s/"$//')
+assert_eq "real step texts do not change" "$steps" \
+  "$(while IFS= read -r s; do step_line "$s" | sed 's/^  ✓ //; s/  \[5s\]$//'; done <<<"$steps")"
+assert_eq "no such text goes through echo -e" "" \
+  "$(grep -nE '(echo -e|info|ok|warn|fail) .*\$\{?(last_step|current_step|fail_step|watermark|name|current_name)\b' "$INSTALL_SH" | grep -v screen_line || true)"
 
 printf '\nPassed: %d  Failed: %d\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
