@@ -108,13 +108,18 @@ codex_region_resolve() {
 
 # codex_region_check REGION — one real, small Codex call. Never fails the pack.
 codex_region_check() {
-  local region="$1" out arn role account
+  local region="$1" log_file out why arn role account rc=0
   command -v codex &>/dev/null || return 0
-  if out="$(cd "${HOME}" && timeout 90 codex exec --skip-git-repo-check -s read-only "Reply with exactly: ok" </dev/null 2>&1)"; then
+  # To a file: a child of codex that stays alive must not hold the pack.
+  log_file="$(mktemp)"
+  ( cd "${HOME}" && timeout -k 5 90 codex exec --skip-git-repo-check -s read-only "Reply with exactly: ok" ) </dev/null >"${log_file}" 2>&1 || rc=$?
+  out="$(cat "${log_file}")"; rm -f "${log_file}"
+  if [[ "${rc}" -eq 0 ]]; then
     ok "Codex answered through Amazon Bedrock in ${region}"
     return 0
   fi
-  warn "Codex did not answer through Amazon Bedrock in ${region}: $(grep -iE 'error|denied|status' <<<"${out}" | tail -1 | cut -c1-300 || true)"
+  why="$(grep -iE 'error|denied|status' <<<"${out}" | tail -1 | cut -c1-300 || true)"
+  warn "Codex did not answer through Amazon Bedrock in ${region}: ${why:-no answer in 90 seconds, or no reason given (exit code ${rc})}"
   grep -qiE '\b403\b|not authorized|AccessDenied|access_denied' <<<"${out}" || return 0
   arn="$(aws sts get-caller-identity --query Arn --output text 2>/dev/null || true)"
   [[ "${arn}" == *:assumed-role/* ]] || return 0

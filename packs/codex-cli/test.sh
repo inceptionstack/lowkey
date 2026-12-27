@@ -305,6 +305,7 @@ in_place "own table with no region" "" <<< $'[model_providers.amazon-bedrock.aws
 in_place "inline table" eu-west-1 <<< $'[model_providers.amazon-bedrock]\naws = { profile = "x", region = "eu-west-1" }'
 in_place "inline table with no region" "" <<< $'[model_providers.amazon-bedrock]\naws = { profile = "x" }'
 in_place "quoted dotted key" eu-west-1 <<< $'model_providers."amazon-bedrock".aws.region = "eu-west-1"'
+in_place "a header with a comment" "" <<< $'[model_providers.amazon-bedrock.aws] # see [x]\nprofile = "x"'
 in_place "empty inline table" "" <<< $'[model_providers.amazon-bedrock]\naws = {}'
 in_place "whole provider inline" eu-west-1 <<< $'[model_providers]\namazon-bedrock = { aws = { region = "eu-west-1" } }'
 in_place "bare parent table" "" <<< $'[model_providers]\n[model_providers.x]\nname = "x"'
@@ -321,7 +322,7 @@ in_place "another provider's region is left alone" "" <<< $'[mcp_servers.x.env]\
 # The one real call: a role that may not call the region gets the exact cure.
 check() {
   ( source "${REGION_SH}"; ok() { echo "OK $1"; }; warn() { echo "WARN $1"; }
-    timeout() { shift; "$@"; }; codex() { echo "$OUT"; return "$RC"; }
+    timeout() { shift 3; "$@"; }; codex() { echo "$OUT"; return "$RC"; }
     aws() { echo "arn:aws:sts::111122223333:assumed-role/box-role/i-0abc"; }
     OUT="$1" RC="$2"; codex_region_check us-east-1 )
 }

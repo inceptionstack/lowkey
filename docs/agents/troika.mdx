@@ -145,7 +145,7 @@ So Codex can call another region than the rest of the machine. The review screen
 - Else the nearest region in the same country or area is used. A machine in `us-west-2` calls `us-east-2` for GPT-5.5.
 - Outside the US there is none today. The wizard then asks before it sends prompts and answers to `us-east-1`. A headless install (`-y`) stops before it builds anything, unless you add `--codex-region us-east-1`.
 
-An older machine whose Codex answers `404 The model does not exist` is fixed by running the pack again on the machine: `bash packs/troika/install.sh`, with `--primary hermes` or `--codex-model` if you installed with those. A region you set by hand in `~/.codex/config.toml` stays.
+An older machine whose Codex answers `404 The model does not exist` is fixed by running the pack again on the machine: `bash packs/troika/install.sh`. Add `--codex-model` if you installed with one. A region you set by hand in `~/.codex/config.toml` stays.
 
 ## What the pack installs
 

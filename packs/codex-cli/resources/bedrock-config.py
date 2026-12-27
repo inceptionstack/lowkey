@@ -72,6 +72,9 @@ def strip_model_from_cc_block(text):
 
 
 PROVIDER = "model_providers.amazon-bedrock"
+# The region this pack wrote, on a line of its own: a later run can tell a
+# region that was changed by hand from its own.
+WRITTEN = "# Region written by this pack: "
 
 
 class UnsupportedShape(Exception):
@@ -92,7 +95,7 @@ def user_region(text, new=None):
     table, headers = "", {}
     for i, line in enumerate(lines):
         if re.match(r"\s*\[", line):
-            m = re.match(r"\s*\[([^\[].*)\]\s*(?:#.*)?$", line)
+            m = re.match(r"""\s*\[((?:[^\[\]"'#]|"[^"]*"|'[^']*')+)\]\s*(?:#.*)?$""", line)
             table = re.sub(r"[\s\"']", "", m.group(1)) if m else "[["  # [[array]]: never ours
             if table in names:
                 headers[table] = i
@@ -153,13 +156,11 @@ def main():
         start + "\n"
         f"# Bedrock provider — managed by packs/{args.owner}/install.sh.\n"
         "# Edits inside this block will be overwritten on pack re-run.\n"
+        + (f"{WRITTEN}{args.region}\n" if args.region else "") +
         'model_provider = "amazon-bedrock"\n'
         f'model = "{toml_escape(args.model)}"\n'
     )
 
-    # The region this pack wrote, on a line of its own: a later run can tell a
-    # region that was changed by hand from its own.
-    written = "# Region written by this pack: "
     existing = ""
     if os.path.exists(args.path):
         with open(args.path) as f:
@@ -190,7 +191,7 @@ def main():
         own = existing if start in existing else ""
         outside = user_region(rest)[0]
         region = outside or user_region(own)[0]
-        recorded = re.search("^" + written + r"(\S+)$", own, re.MULTILINE)
+        recorded = re.search("^" + WRITTEN + r"(\S+)$", own, re.MULTILINE)
         by_hand = region != recorded.group(1) if recorded else bool(outside)
         if region:
             print(region, "hand" if by_hand else "pack")
@@ -206,7 +207,6 @@ def main():
         region, text = user_region(text, args.region)
         if region is None:
             block += f'{PROVIDER}.aws.region = "{toml_escape(args.region)}"\n'
-        block += f"{written}{args.region}\n"
     block += end + "\n"
 
     stripped = text.lstrip("\n")
