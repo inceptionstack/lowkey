@@ -2054,6 +2054,7 @@ codex_region_valid() { [[ "$1" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; }
 # chosen it goes by the flags.
 codex_bedrock_model() {
   local pack="${PACK_NAME:-${PRESELECT_PACK:-}}"
+  [[ -n "${pack}" || "${AUTO_YES}" != true ]] || pack="openclaw"   # what -y picks
   if [[ "${pack}" == "troika" ]] || [[ -z "${pack}" && -n "${TROIKA_CODEX_MODEL:-}" ]]; then
     echo "${TROIKA_CODEX_MODEL:-openai.gpt-5.5}"
   elif [[ -z "${pack}" || "${pack}" == "kirocrew" ]] \
@@ -2063,7 +2064,8 @@ codex_bedrock_model() {
 }
 
 # resolve_codex_region — set CODEX_MODEL_REGION and CODEX_REGION. Another
-# country or area needs a yes: from the wizard, or from --codex-region.
+# country or area needs a yes: from the wizard, or from --codex-region. With
+# "preview" nothing is asked yet: advanced mode chooses the region later.
 resolve_codex_region() {
   local model machine="${DEPLOY_REGION:-$REGION}"
   CODEX_REGION=""; CODEX_MODEL_REGION=""
@@ -2080,6 +2082,7 @@ resolve_codex_region() {
     return 0
   fi
   CODEX_MODEL_REGION="$(codex_region_pick "${model}" "${machine}")"
+  [[ "${1:-}" != "preview" ]] || return 0
   codex_region_crosses "${machine}" "${CODEX_MODEL_REGION}" || return 0
   CODEX_REGION="${CODEX_MODEL_REGION}"
   [[ "${CODEX_REGION_YES}" != "${model} ${CODEX_REGION}" ]] || return 0
@@ -2096,7 +2099,11 @@ resolve_codex_region() {
 
 check_bedrock_access() {
   # First: with -y it can stop the install.
-  resolve_codex_region
+  if [[ "${AUTO_YES}" == true || "${INSTALL_MODE:-}" == "simple" ]]; then
+    resolve_codex_region
+  else
+    resolve_codex_region preview
+  fi
 
   # Probe the region Bedrock will actually use.
   local probe_region
@@ -3817,7 +3824,7 @@ show_summary() {
     summary+="Codex region  ${CODEX_MODEL_REGION}"
     if codex_region_crosses "${DEPLOY_REGION}" "${CODEX_MODEL_REGION}"; then
       summary+=" ⚠ outside the machine's area: prompts and answers go there"
-    elif [[ "${CODEX_MODEL_REGION}" != "${DEPLOY_REGION}" ]]; then
+    elif ! codex_region_serves "$(codex_bedrock_model)" "${DEPLOY_REGION}"; then
       summary+=" (where Codex calls its model; ${DEPLOY_REGION} does not serve it)"
     fi
     summary+="\n"

@@ -25,7 +25,9 @@ read the login shell's environment (a systemd service) needs it there. When
 the file already sets that region outside the block, it is changed in place:
 TOML allows the key only once.
 
---show-region prints the provider's region that is in the file, or nothing.
+--show-region prints the provider's region that is in the file, then "hand" or
+"pack" for who set it, or nothing. In the pack's own block of an older file,
+which does not record it, the region counts as the pack's.
 """
 import argparse
 import os
@@ -72,46 +74,58 @@ def strip_model_from_cc_block(text):
 PROVIDER = "model_providers.amazon-bedrock"
 
 
+class UnsupportedShape(Exception):
+    pass
+
+
 def user_region(text, new=None):
     """Find the Bedrock provider's region in text: (region or None, text).
 
-    With `new`, that region is replaced; when the file has a table for the
-    provider but no region in it, one is added there, because TOML forbids our
-    top-level dotted key next to such a table. None means: nothing there, the
-    managed block can hold the key.
+    With `new`, that region is replaced. When the file has a table that our
+    top-level dotted key may not stand next to (a TOML error), the region is
+    added in that table. None means: nothing there, the managed block can hold
+    the key. A shape that cannot be changed safely raises UnsupportedShape.
     """
     lines = text.splitlines(keepends=True)
-    table, header = "", None
+    # Tables the key can be added to, best first.
+    names = {PROVIDER + ".aws": "region", PROVIDER: "aws.region", "model_providers": "amazon-bedrock.aws.region"}
+    table, headers = "", {}
     for i, line in enumerate(lines):
-        m = re.match(r"\s*\[([^\[\]]+)\]", line)
-        if m:
-            table = re.sub(r"[\s\"']", "", m.group(1)) + "."
-            if table in (PROVIDER + ".", PROVIDER + ".aws."):
-                header = (i, "region" if table.endswith(".aws.") else "aws.region")
+        if re.match(r"\s*\[", line):
+            m = re.match(r"\s*\[([^\[].*)\]\s*(?:#.*)?$", line)
+            table = re.sub(r"[\s\"']", "", m.group(1)) if m else "[["  # [[array]]: never ours
+            if table in names:
+                headers[table] = i
             continue
-        m = re.match(r"\s*([\w.\"' -]+?)\s*=", line)
+        m = re.match(r"\s*([\w.\"' -]+?)\s*=\s*(.*)", line)
         if not m:
             continue
-        key = table + re.sub(r"[\s\"']", "", m.group(1))
+        key = (table + "." if table else "") + re.sub(r"[\s\"']", "", m.group(1))
         if key == PROVIDER + ".aws.region":
             value = re.compile(r"(=\s*)([\"'])(.*?)\2")
-        elif key == PROVIDER + ".aws":  # aws = { region = "..." }
+        elif key in (PROVIDER + ".aws", PROVIDER):  # aws = { region = "..." }
             value = re.compile(r"(\bregion\s*=\s*)([\"'])(.*?)\2")
+        elif key == "model_providers":
+            raise UnsupportedShape(line.strip())
         else:
             continue
         found = value.search(line)
-        if found:
+        if found and '"""' not in line and "\'\'\'" not in line:
             if new is not None:
                 lines[i] = line[: found.start()] + found.group(1) + f'"{toml_escape(new)}"' + line[found.end():]
             return found.group(3), "".join(lines)
+        if key != PROVIDER + ".aws" or not re.match(r"\{.*\}", m.group(2)):
+            raise UnsupportedShape(line.strip())
         if new is not None:
-            lines[i] = re.sub(r"\{\s*", lambda _: f'{{ region = "{toml_escape(new)}", ', line, count=1)
+            comma = "" if re.match(r"\{\s*\}", m.group(2)) else ","
+            lines[i] = re.sub(r"\{\s*", lambda _: f'{{ region = "{toml_escape(new)}"{comma} ', line, count=1)
         return "", "".join(lines)
-    if header:
-        if new is not None:
-            i, name = header
-            lines[i] = lines[i].rstrip("\n") + f'\n{name} = "{toml_escape(new)}"\n'
-        return "", "".join(lines)
+    for name, key in names.items():
+        if name in headers:
+            if new is not None:
+                i = headers[name]
+                lines[i] = lines[i].rstrip("\n") + f'\n{key} = "{toml_escape(new)}"\n'
+            return "", "".join(lines)
     return None, text
 
 
@@ -124,12 +138,7 @@ def main():
     ap.add_argument("--owner", default="troika")
     ap.add_argument("--region", default="")
     args = ap.parse_args()
-    if args.show_region:
-        if os.path.exists(args.path):
-            with open(args.path) as f:
-                print(user_region(f.read())[0] or "")
-        return 0
-    if not args.remove and not args.model:
+    if not (args.remove or args.show_region or args.model):
         ap.error("model is required unless --remove is given")
 
     for name, value in (("model", args.model), ("region", args.region), ("owner", args.owner)):
@@ -148,6 +157,9 @@ def main():
         f'model = "{toml_escape(args.model)}"\n'
     )
 
+    # The region this pack wrote, on a line of its own: a later run can tell a
+    # region that was changed by hand from its own.
+    written = "# Region written by this pack: "
     existing = ""
     if os.path.exists(args.path):
         with open(args.path) as f:
@@ -165,7 +177,7 @@ def main():
     # keys (a TOML error) after the next run.
     orphan_re = re.compile(
         re.escape(start) + r"\n"
-        r"(?:# Bedrock provider[^\n]*\n|# Edits inside this block[^\n]*\n"
+        r"(?:# Bedrock provider[^\n]*\n|# Edits inside this block[^\n]*\n|# Region written[^\n]*\n"
         r"|model_provider\s*=[^\n]*\n|model\s*=[^\n]*\n"
         r"|model_providers\.amazon-bedrock\.[^\n]*\n)*\n*"
     )
@@ -173,6 +185,16 @@ def main():
     def drop_own(text):
         return orphan_re.sub("", own_re.sub("", text))
 
+    if args.show_region:
+        rest = drop_own(existing)
+        own = existing if start in existing else ""
+        outside = user_region(rest)[0]
+        region = outside or user_region(own)[0]
+        recorded = re.search("^" + written + r"(\S+)$", own, re.MULTILINE)
+        by_hand = region != recorded.group(1) if recorded else bool(outside)
+        if region:
+            print(region, "hand" if by_hand else "pack")
+        return 0
     if args.remove:
         if start in existing:
             with open(args.path, "w") as f:
@@ -184,6 +206,7 @@ def main():
         region, text = user_region(text, args.region)
         if region is None:
             block += f'{PROVIDER}.aws.region = "{toml_escape(args.region)}"\n'
+        block += f"{written}{args.region}\n"
     block += end + "\n"
 
     stripped = text.lstrip("\n")
@@ -198,4 +221,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except UnsupportedShape as e:
+        sys.exit(f"error: cannot set the Bedrock region in {sys.argv[1]}: write this line as a [model_providers.amazon-bedrock.aws] table first: {e}")

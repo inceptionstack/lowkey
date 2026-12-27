@@ -45,37 +45,38 @@ codex_region_valid() { [[ "$1" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; }
 
 CODEX_BEDROCK_CONFIG_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/bedrock-config.py"
 
-# codex_machine_region FALLBACK — the region this machine runs in. The packs'
-# own region option is the Bedrock region, which can be another one.
+# codex_machine_region — the region this machine runs in, or nothing. The packs'
+# own region option is the Bedrock region, which can be in another area.
 codex_machine_region() {
-  local token region=""
-  token="$(curl -sf --connect-timeout 2 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 30' \
+  local token region="" get=(curl -sf --connect-timeout 2 --max-time 5 --retry 3 --retry-connrefused)
+  token="$("${get[@]}" -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 30' \
     http://169.254.169.254/latest/api/token 2>/dev/null || true)"
-  [[ -z "${token}" ]] || region="$(curl -sf --connect-timeout 2 -H "X-aws-ec2-metadata-token: ${token}" \
+  [[ -z "${token}" ]] || region="$("${get[@]}" -H "X-aws-ec2-metadata-token: ${token}" \
     http://169.254.169.254/latest/meta-data/placement/region 2>/dev/null || true)"
-  if codex_region_valid "${region}"; then echo "${region}"; else echo "$1"; fi
+  if codex_region_valid "${region}"; then echo "${region}"; fi
 }
 
-# codex_region_resolve MODEL GIVEN CHOSEN WRITTEN CONFIG FALLBACK — set
+# codex_region_resolve MODEL GIVEN CHOSEN CONFIG OWNER — set
 #   CODEX_REGION          the region to write into Codex's config
 #   CODEX_REGION_CHOSEN   the same when a person chose it, else empty
-# GIVEN is this run's --codex-region, CHOSEN the remembered choice, WRITTEN the
-# region this pack wrote last time, FALLBACK the pack's region option. A region
-# in CONFIG that the pack did not write was set by hand, and stays. Returns 2,
-# with one clear message, when the model is only served in another area and
+# GIVEN is this run's --codex-region, CHOSEN the remembered choice, OWNER the
+# pack whose block is in CONFIG. A region set by hand in CONFIG stays. Returns
+# 2, with one clear message, when the model is only served in another area and
 # nobody chose that.
 codex_region_resolve() {
-  local model="$1" given="$2" chosen="$3" written="$4" config="$5" fallback="$6" in_effect machine
+  local model="$1" given="$2" chosen="$3" config="$4" owner="$5" in_effect="" by="" machine
   CODEX_REGION=""; CODEX_REGION_CHOSEN=""
   if [[ -n "${given}" ]] && ! codex_region_valid "${given}"; then
     echo "error: --codex-region is not an AWS region (got: ${given})" >&2
     return 2
   fi
-  in_effect=""
-  [[ ! -s "${config}" ]] || in_effect="$(python3 "${CODEX_BEDROCK_CONFIG_PY}" "${config}" --show-region)"
+  if [[ -s "${config}" ]]; then
+    in_effect="$(python3 "${CODEX_BEDROCK_CONFIG_PY}" "${config}" --show-region --owner "${owner}")" || return 2
+    by="${in_effect##* }"; in_effect="${in_effect%% *}"
+  fi
   if [[ -n "${given}" ]]; then
     CODEX_REGION_CHOSEN="${given}"
-  elif [[ -n "${in_effect}" && "${in_effect}" != "${written}" ]]; then
+  elif [[ "${by}" == "hand" ]]; then
     log "keeping the Codex model region set by hand in ${config}: ${in_effect}"
     CODEX_REGION_CHOSEN="${in_effect}"
   elif [[ -n "${chosen}" ]]; then
@@ -90,7 +91,11 @@ codex_region_resolve() {
       || warn "${CODEX_REGION} is not known to serve ${model} to Codex (known: $(codex_model_regions "${model}")). Change it with --codex-region."
     return 0
   fi
-  machine="$(codex_machine_region "${fallback}")"
+  machine="$(codex_machine_region)"
+  if [[ -z "${machine}" ]]; then
+    echo "error: cannot read which region this machine is in, so the region for Codex's model ${model} cannot be chosen. This pack changed nothing. Name it: --codex-region <region> (served in: $(codex_model_regions "${model}"))" >&2
+    return 2
+  fi
   CODEX_REGION="$(codex_region_pick "${model}" "${machine}")"
   if codex_region_crosses "${machine}" "${CODEX_REGION}"; then
     echo "error: Codex's model ${model} is not served near this machine (${machine}). The nearest region is ${CODEX_REGION}; prompts and answers would go there. This pack changed nothing. To accept that, run it again with: --codex-region ${CODEX_REGION}" >&2

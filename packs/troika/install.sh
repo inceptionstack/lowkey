@@ -31,12 +31,15 @@ AWS_REGION_SENTINEL="# --- troika-aws-region ---"
 DAILY_DRIVER_FILE="${HOME}/.config/lowkey/daily-driver"
 
 # ── Defaults (from pack config, then CLI overrides) ───────────────────────────
-PACK_ARG_PRIMARY="$(pack_config_get "primary"       "openclaw")"
-PACK_ARG_DAILY_DRIVER="$(pack_config_get "daily-driver" "")"   # empty → tracks primary
-PACK_ARG_MODEL="$(pack_config_get model "us.anthropic.claude-sonnet-4-6")"
-PACK_ARG_CODEX_MODEL="$(pack_config_get "codex-model" "openai.gpt-5.5")"
+# pack_option_get: not given on this run → as on the last run (common.sh). The
+# daily driver is in its own file, which `agents driver` changes too. On a box
+# from before options were remembered, the region is the login shell's.
+PACK_ARG_PRIMARY="$(pack_option_get troika primary "openclaw")"
+PACK_ARG_DAILY_DRIVER="$(pack_config_get "daily-driver" "$(cat "${DAILY_DRIVER_FILE}" 2>/dev/null || true)")"   # empty → tracks primary
+PACK_ARG_MODEL="$(pack_option_get troika model "us.anthropic.claude-sonnet-4-6")"
+PACK_ARG_CODEX_MODEL="$(pack_option_get troika codex-model "openai.gpt-5.5")"
 PACK_ARG_CODEX_REGION="$(pack_config_get "codex-region" "")"
-PACK_ARG_REGION="$(pack_config_get region "us-east-1")"
+PACK_ARG_REGION="$(pack_option_get troika region "${AWS_DEFAULT_REGION:-us-east-1}")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -94,8 +97,7 @@ REGION="${PACK_ARG_REGION}"
 # Before anything is changed: where Codex reaches its model.
 CODEX_CONFIG="${HOME}/.codex/config.toml"
 codex_region_resolve "${CODEX_MODEL}" "${PACK_ARG_CODEX_REGION}" \
-  "$(pack_option_remembered troika codex-region)" "$(pack_option_remembered troika codex-region-written)" \
-  "${CODEX_CONFIG}" "${REGION}" || exit 2
+  "$(pack_option_remembered troika codex-region)" "${CODEX_CONFIG}" troika || exit 2
 
 # §12b.1: Single source of truth — read PACK_TUI_COMMAND from each pack's shell-profile.
 # VALID_DRIVERS, autolaunch case, and agents helper ALL derive from _read_tui_cmd().
@@ -172,7 +174,8 @@ python3 "${SCRIPT_DIR}/../codex-cli/resources/bedrock-config.py" \
 
 chmod 600 "${CODEX_CONFIG}"
 ok "Codex Bedrock config merged: ${CODEX_CONFIG} (region ${CODEX_REGION})"
-pack_options_save troika codex-region "${CODEX_REGION_CHOSEN}" codex-region-written "${CODEX_REGION}"
+pack_options_save troika primary "${PRIMARY}" model "${MODEL}" codex-model "${CODEX_MODEL}" \
+  codex-region "${CODEX_REGION_CHOSEN}" region "${REGION}"
 codex_region_check "${CODEX_REGION}"
 
 # ── Export AWS_REGION for Codex ───────────────────────────────────────────────

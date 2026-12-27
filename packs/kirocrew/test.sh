@@ -1104,6 +1104,7 @@ box_run() {
     # A run that dies after the service step: nothing is remembered.
     [[ -z "${DIE_BEFORE_REMEMBER:-}" ]] || exit 0
     eval "${STEP14C}"
+    [[ -z "${CODEX_REGION:-}" ]] || echo "codex-region-used ${CODEX_REGION}" >> "${CALLS}"
     echo "result harness=${HARNESS} access=${HARNESS_ACCESS} model=${HARNESS_MODEL} region=${REGION} kept=[${KIROCREW_OPTIONS_KEPT}]" >> "${CALLS}"
   )
 }
@@ -1446,18 +1447,21 @@ fi
 codex_box() {  # codex_box REGION_IN_CODEX_CONFIG — a box in us-west-2 from before codex-region was remembered
   old_box codex-cli openai.gpt-6.2-sol us-west-2
   python3 "${BEDROCK_CFG}" "${RT}/home/.codex/config.toml" openai.gpt-6.2-sol --owner kirocrew --region "$1" >/dev/null
+  sed -i.bak "/^# Region written/d" "${RT}/home/.codex/config.toml"
 }
-codex_opts() { jq -r '[.["codex-region"] // "-", .["codex-region-written"] // "-", .region] | join(" ")' "${OPTS_FILE}" 2>/dev/null; }
+codex_opts() { jq -r '[.["codex-region"] // "-", .region] | join(" ")' "${OPTS_FILE}" 2>/dev/null; }
+codex_calls() { grep -o "codex-region-used .*" "${RT}/calls"; }
 codex_box us-west-2
 BOX_REGION=us-west-2 box_run ''
-if [[ "$(codex_opts)" == "- us-east-1 us-west-2" ]]; then
+if [[ "$(codex_opts) $(codex_calls)" == "- us-west-2 codex-region-used us-east-1" ]]; then
   pass "old Codex box in us-west-2: a bare re-run moves only Codex's model region, to us-east-1"
 else
   fail "old Codex box in us-west-2: $(codex_opts); $(box_dump)"
 fi
-codex_box us-east-2
+old_box codex-cli openai.gpt-6.2-sol us-west-2
+printf 'model_provider = "amazon-bedrock"\n[model_providers.amazon-bedrock.aws]\nregion = "us-east-2"\n' > "${RT}/home/.codex/config.toml"
 BOX_REGION=us-west-2 box_run ''
-if [[ "$(codex_opts)" == "us-east-2 us-east-2 us-west-2" ]]; then
+if [[ "$(codex_opts) $(codex_calls)" == "us-east-2 us-west-2 codex-region-used us-east-2" ]]; then
   pass "old Codex box: a model region set by hand stays, and is remembered"
 else
   fail "old Codex box, region by hand: $(codex_opts); $(box_dump)"
@@ -1470,10 +1474,17 @@ else
   fail "Codex box in Europe went on: $(box_dump)"
 fi
 BOX_REGION=eu-west-1 box_run 'PACK_ARG_CODEX_REGION=us-east-1'
-if [[ "$(codex_opts)" == "us-east-1 us-east-1 eu-west-1" ]]; then
+if [[ "$(codex_opts) $(codex_calls)" == "us-east-1 eu-west-1 codex-region-used us-east-1" ]]; then
   pass "Codex box in Europe, --codex-region us-east-1: goes on and remembers it"
 else
   fail "Codex box in Europe with --codex-region: $(codex_opts); $(box_dump)"
+fi
+BOX_REGION=eu-west-1 box_run 'PACK_ARG_HARNESS=claude-code'
+BOX_REGION=eu-west-1 box_run 'PACK_ARG_HARNESS=codex-cli'
+if [[ "$(codex_opts) $(codex_calls)" == "us-east-1 eu-west-1 codex-region-used us-east-1" ]]; then
+  pass "Codex box in Europe: the choice survives a stay on Claude Code"
+else
+  fail "Codex box in Europe, to Claude Code and back: $(codex_opts); $(box_dump)"
 fi
 old_box codex-cli gpt-5.4 us-east-1
 : > "${RT}/home/.codex/config.toml"
@@ -2019,6 +2030,8 @@ wr_case "Europe with -y and the flag → goes on"             "0 us-east-1 us-ea
 wr_case "Canada is not the US → asked"                      "0 us-east-1 us-east-1 1" ca-central-1 false "" yes
 wr_case "Troika in Europe with -y → stops"                  "stop: *openai.gpt-5.5*"  eu-west-1 true "" no "" troika
 wr_case "Claude Code → no Codex region, flag not sent"      "0 - - 0"                 eu-west-1 true us-east-1 no claude-code
+[[ "$( (eval "${WIZ_BR}"; AUTO_YES=true; PACK_NAME=""; PRESELECT_PACK=""; TROIKA_CODEX_MODEL=openai.gpt-5.5; codex_bedrock_model) )" == "" ]] \
+  && pass "wizard Codex region: -y with no pack installs openclaw, so a Codex flag stops nothing" || fail "wizard Codex region: -y with no pack is taken for troika"
 wr_case "another pack → no Codex region"                    "0 - - 0"                 eu-west-1 true "" no codex-cli openclaw
 
 # Plumbing: wizard flag → CloudFormation parameter → bootstrap flag → pack config key.

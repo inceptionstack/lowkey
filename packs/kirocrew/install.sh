@@ -241,14 +241,12 @@ if [[ "${HARNESS}" != "kiro-cli" ]]; then
   # A box kept on "auto" (Kiro Crew's own setting) gets no default model.
   [[ "${KIROCREW_MODEL_AUTO}" == "true" ]] \
     || HARNESS_MODEL="${HARNESS_MODEL:-$(kirocrew_harness_default_model "${HARNESS}" "${HARNESS_ACCESS}")}"
-  if [[ "${HARNESS}:${HARNESS_ACCESS}" == "codex-cli:bedrock" ]]; then
-    # A box from before this was remembered has the pack's region in the file.
-    CODEX_REGION_WRITTEN="$(pack_option_remembered kirocrew codex-region-written)"
-    CODEX_REGION_WRITTEN="${CODEX_REGION_WRITTEN:-$(pack_option_remembered kirocrew region)}"
-    codex_region_resolve "${HARNESS_MODEL}" "${PACK_ARG_CODEX_REGION}" \
-      "$(pack_option_remembered kirocrew codex-region)" "${CODEX_REGION_WRITTEN:-$(kirocrew_region_in_effect)}" \
-      "${HOME}/.codex/config.toml" "${REGION}" || exit 2
-  fi
+fi
+# Remembered on every harness: a box can leave Codex and come back.
+CODEX_REGION_CHOSEN="$(pack_option_remembered kirocrew codex-region)"
+if [[ "${HARNESS}:${HARNESS_ACCESS}" == "codex-cli:bedrock" ]]; then
+  codex_region_resolve "${HARNESS_MODEL}" "${PACK_ARG_CODEX_REGION}" "${CODEX_REGION_CHOSEN}" \
+    "${HOME}/.codex/config.toml" kirocrew || exit 2
 fi
 
 # Warn about argv-leak for --kiro-api-key
