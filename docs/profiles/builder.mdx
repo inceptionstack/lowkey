@@ -56,6 +56,14 @@ Kiro Crew's scheduled shell jobs (cron `--command`) still run with no-new-privil
 
 Codex chats (`--kirocrew-harness codex-cli`) always run in Kiro Crew's sandbox, which sets no-new-privileges itself, so `sudo` fails there too.
 
+<Warning>
+**Known problem in Codex chats, on every profile.** The first try of a shell command often fails with `bwrap: Failed to make / slave: Operation not permitted`. Codex starts its own sandbox inside Kiro Crew's, and that cannot work. Codex then asks you to let it run the command outside its own sandbox. Say yes: it tries again and the command runs, still inside Kiro Crew's sandbox. In a chat on Trust it tries again without asking.
+
+If you tell Codex to run a command only once, it may stop at the error. A scheduled Codex job can stop there too and still show as a success, so read what it did, or use the `claude-code` harness for jobs.
+
+Leave `agent.codex_external_sandbox` off. That mode does not keep every approval on Kiro Crew 0.17.0.
+</Warning>
+
 A machine installed before this change (17 December 2026) still has the flag: run the pack again, then restart the gateway. A gateway that is already running keeps the unit it was started with. Run the restart from an SSM shell, not from a chat: it restarts every chat.
 
 ```bash
