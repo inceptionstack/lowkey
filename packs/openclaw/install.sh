@@ -125,10 +125,9 @@ ok "OpenClaw installed: ${OC_VERSION}"
 # external plugin. Without it every LLM request fails with:
 #   "No API provider registered for api: bedrock-converse-stream"
 step "Installing Bedrock provider plugin"
-# OpenClaw copies the old config, with its keys, to openclaw.json.bak* each time
-# it writes a new one. Remember the copies that were here before this run: they
-# are not ours to delete.
-config_copies() { sha256sum "${HOME}"/.openclaw/openclaw.json.bak{,.[1-4]} 2>/dev/null || true; }
+# OpenClaw copies the old config, with its keys, each time it writes a new one.
+# Remember the copies that were here before this run: they are not ours to change.
+config_copies() { sha256sum "${HOME}"/.openclaw/openclaw.json.{bak,bak.[1-4],pre-update*,clobbered.*} 2>/dev/null || true; }
 CONFIG_COPIES_BEFORE="$(config_copies)"
 # Same version as OpenClaw: a newer plugin refuses an older OpenClaw.
 # --force also replaces the copy an earlier run installed.
@@ -407,8 +406,9 @@ fi
 SKILLS_DIR="${HOME}/.openclaw/workspace/skills"
 install_aws_toolkit_skills "${SKILLS_DIR}"
 
-# ── Remove the old config copies this run made ────────────────────────────────
-# Only once the new config works: the gateway answers a call made with it.
+# ── Take the old keys out of the config copies this run made ──────────────────
+# Only once the new config works: the gateway answers a call made with it. The
+# settings stay: a copy can be the only record of what the owner had changed.
 gateway_answers() {
   local i
   for i in {1..12}; do
@@ -417,13 +417,36 @@ gateway_answers() {
   done
   return 1
 }
+remove_keys() {
+  python3 - "$1" <<'PY'
+import json, re, sys
+
+def clean(value, secret=False):
+    if isinstance(value, dict):
+        return {k: clean(v, secret or bool(re.search("token|key|secret|passw|authoriz|credential", k, re.I)))
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [clean(v, secret) for v in value]
+    return "REMOVED" if secret and isinstance(value, str) else value
+
+with open(sys.argv[1], "r+") as f:
+    config = clean(json.load(f))
+    f.seek(0)
+    f.truncate()
+    json.dump(config, f, indent=2)
+PY
+}
 if gateway_answers; then
   while read -r sum copy; do
-    [[ -z "${sum}" || "${CONFIG_COPIES_BEFORE}" == *"${sum}"* ]] || rm -f -- "${copy}"
+    [[ -n "${sum}" && "${CONFIG_COPIES_BEFORE}" != *"${sum}"* ]] || continue
+    if remove_keys "${copy}" 2>/dev/null; then
+      ok "Old keys removed from ${copy}"
+    else
+      warn "Could not remove old keys from ${copy}. Delete it when you no longer need it"
+    fi
   done <<< "$(config_copies)"
-  ok "Old config copies from this run removed"
 else
-  warn "Gateway does not answer yet, so old config copies stay: ${HOME}/.openclaw/openclaw.json.bak*"
+  warn "Gateway does not answer yet, so old config copies keep their keys: ${HOME}/.openclaw/openclaw.json.bak*"
 fi
 
 # ── Done ──────────────────────────────────────────────────────────────────────

@@ -481,30 +481,33 @@ out="$(refresh "$H")" || true
   && pass "a copy that cannot be replaced: a warning, and the install goes on" || fail "no warning: $out"
 rm -rf "$H"
 
-# ── Test: old config copies ───────────────────────────────────────────────────
-header "Test: old config copies"
+# ── Test: old keys in config copies ───────────────────────────────────────────
+header "Test: old keys in config copies"
 
 COPIES="$(grep '^config_copies()' "${INSTALL}")"
-CLEAN="$(block '# ── Remove the old config copies' '# ── Done')"
+CLEAN="$(block '# ── Take the old keys out' '# ── Done')"
 
 # copies <gateway exit code>: a box with one older copy; the run makes two more
-# and moves the older one to .bak.2, as OpenClaw does. Prints what is left.
+# and moves the older one to .bak.2, as OpenClaw does. Prints what is in them.
 copies() {
   local h; h="$(mktemp -d)"; mkdir "$h/.openclaw"
-  echo person > "$h/.openclaw/openclaw.json.bak"
+  echo '{"apiKey": "person"}' > "$h/.openclaw/openclaw.json.bak"
   HOME="$h" bash -c 'set -euo pipefail
     ok() { :; }; warn() { echo "warn"; }; sleep() { :; }
     rc="$3"; openclaw() { return "$rc"; }
     eval "$1"; CONFIG_COPIES_BEFORE="$(config_copies)"
     cd "$HOME/.openclaw"; mv openclaw.json.bak openclaw.json.bak.2
-    echo old-key > openclaw.json.bak.1; echo old-key-2 > openclaw.json.bak; echo note > openclaw.json.bak-note
-    eval "$2"; cat openclaw.json.bak* | sort | tr "\n" " "; echo FINISHED' _ "${COPIES}" "${CLEAN}" "$1" 2>&1
+    echo "{\"channels\": {\"botToken\": \"OLD\", \"allow\": [\"me\"]}, \"auth\": {\"token\": \"OLD\"}, \"maxTokens\": 5}" > openclaw.json.bak
+    echo "// OLD" > openclaw.json.bak.1
+    eval "$2"; cat openclaw.json.bak* | tr -d " \n"; echo " FINISHED"' _ "${COPIES}" "${CLEAN}" "$1" 2>&1
   rm -rf "$h"
 }
-[[ "$(copies 0)" == "note person FINISHED" ]] \
-  && pass "gateway answers: this run's copies go, the person's own stay" || fail "copies: $(copies 0)"
-[[ "$(copies 1)" == *warn*"note old-key old-key-2 person FINISHED" ]] \
-  && pass "gateway does not answer: every copy stays" || fail "copies, no gateway: $(copies 1)"
+out="$(copies 0)"
+[[ "$out" == warn*'{"channels":{"botToken":"REMOVED","allow":["me"]},"auth":{"token":"REMOVED"},"maxTokens":5}//OLD{"apiKey":"person"} FINISHED' ]] \
+  && pass "gateway answers: keys go, settings stay, older copies are not touched, an unreadable copy gives a warning" || fail "copies: $out"
+out="$(copies 1)"
+[[ "$out" == warn*'"botToken":"OLD"'*FINISHED ]] \
+  && pass "gateway does not answer: every copy stays as it was" || fail "copies, no gateway: $out"
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 header "Summary"
