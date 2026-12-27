@@ -109,6 +109,8 @@ echo '_RENAME_PROPOSED=""' >> "$TMPDIR/functions.sh"
 # Now extract the actual functions from install.sh
 # _sanitize_account_name
 sed -n '/^_sanitize_account_name() {/,/^}/p' "$INSTALL_SH" >> "$TMPDIR/functions.sh"
+# screen_line
+sed -n '/^screen_line() {/,/^}/p' "$INSTALL_SH" >> "$TMPDIR/functions.sh"
 # _emit_rename_telemetry
 sed -n '/^_emit_rename_telemetry() {/,/^}/p' "$INSTALL_SH" >> "$TMPDIR/functions.sh"
 # _account_already_prefixed
@@ -327,11 +329,11 @@ test_already_prefixed() {
   source "$TMPDIR/functions.sh"
   DISABLE_ACCOUNT_RENAME=false
   _AWS_ACCOUNT_INFO_EXIT=0
-  _AWS_ACCOUNT_INFO_RESULT='{"AccountName":"Lowkey-MyAccount"}'
+  _AWS_ACCOUNT_INFO_RESULT='{"AccountName":"Lowkey-MyAccount\\033[2J"}'
   _AWS_SSM_GET_EXIT=1  # SSM param not found → write it
   _OUTPUT="" _TELEM_EVENTS=()
   maybe_rename_account
-  assert_contains "ok message" "already named for Lowkey" "$_OUTPUT"
+  assert_contains "ok message, no escape in the name" "already named for Lowkey: Lowkey-MyAccount 033[2J" "$_OUTPUT"
   assert_contains "telemetry skipped_reason" '"already_prefixed"' "${_TELEM_EVENTS[0]}"
 }; test_already_prefixed
 

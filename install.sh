@@ -1800,6 +1800,14 @@ clean_remote_text() {
     | gsub("\u0001"; "max_tokens")' <<<"$text" 2>/dev/null
 }
 
+# screen_line TEXT — text that a machine can write (a step, a tag, a name) as one
+# line, at most 200 characters, that cannot change the screen: no control or
+# invisible characters, and no backslash, because info, ok and warn use echo -e.
+# Prints nothing when it fails.
+screen_line() {
+  jq -rn --arg t "$1" '$t | gsub("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\\\]+"; " ") | .[0:200]' 2>/dev/null || true
+}
+
 # show_box_failure ENV_NAME REGION SINCE — print the failure lines, at most 10,
 # of the setup log that this install's machine sent to the SSM parameter
 # /loki/setup-log. SINCE is the start of this deploy, UTC, as 2026-01-31T12:00:00.
@@ -2853,7 +2861,10 @@ check_existing_deployments() {
   local -a vpc_ids=()
   local vpc_id watermark method name
   while IFS=$'\t' read -r vpc_id watermark method name; do
-    echo -e "    ${BOLD}${vpc_id}${NC}  watermark=${watermark:-n/a}  method=${method:-n/a}  name=${name:-n/a}"
+    # A line break in a tag starts a line that is no VPC.
+    [[ "$vpc_id" =~ ^vpc-[0-9a-z]+$ ]] || continue
+    printf '    %b  %s\n' "${BOLD}${vpc_id}${NC}" \
+      "$(screen_line "watermark=${watermark:-n/a}  method=${method:-n/a}  name=${name:-n/a}")"
     vpc_ids+=("$vpc_id")
   done <<< "$vpcs"
   echo ""
@@ -3622,6 +3633,7 @@ report_security_services() {
   SECURITY_SERVICES_FAILED=""
   result=$(aws cloudformation describe-stacks --stack-name "$stack" --region "$region" \
     --query 'Stacks[0].Outputs[?OutputKey==`SecurityServicesResult`].OutputValue' --output text 2>/dev/null) || result=""
+  result="${result//[^A-Za-z0-9:, ]/}"   # printed below
   [[ -n "$result" && "$result" != "None" ]] || return 0
   while IFS= read -r part; do
     case "${part%%:*}" in
@@ -4110,7 +4122,7 @@ _cfn_print_new_events() {
     ($seen | split("\n") | map({key: ., value: true}) | from_entries) as $s
     | .StackEvents | map(select($s[.EventId] | not)) | reverse | .[]
     | [.LogicalResourceId, .ResourceType, .ResourceStatus, (.ResourceStatusReason // "")]
-    | map(gsub("[[:cntrl:]]+"; " ")) | join("\u001f")' <<<"$json" 2>/dev/null) || return 0
+    | map(gsub("[\\p{Cc}\\p{Cf}]+"; " ")) | join("\u001f")' <<<"$json" 2>/dev/null) || return 0
 
   # Plain lines when stdout is not a terminal (pipe, CI, log file).
   local red="" green="" yellow="" blue="" dim="" nc=""
@@ -4232,6 +4244,23 @@ ensure_ssm_session_document() {
   ok "Created ${SSM_DOC_NAME} SSM document"
 }
 
+# Print the Run Command parameters that read the end of the setup log. AWS keeps
+# the output, so the machine masks known secrets first. Fails without the rules.
+box_log_command() {
+  local rules
+  rules=$(cat "${CLONE_DIR}/deploy/mask-log.sed" 2>/dev/null) && [[ -n "$rules" ]] || return 1
+  jq -nc --arg rules "$rules" '{commands: ["LC_ALL=C sed -E \u0027" + $rules
+    + "\u0027 /var/log/loki-bootstrap.log 2>/dev/null | tail -c 20000 | tail -n +2 | grep . || echo LOG_NOT_FOUND"]}'
+}
+
+# print_boot_step TEXT TIME — print one finished step. Every lowkey machine in
+# the account can write its text.
+print_boot_step() {
+  local text
+  text=$(clean_remote_text "$1") || return 0
+  printf '  %b %s  %b\n' "${GREEN}✓${NC}" "$(screen_line "$text")" "${DIM}[$2]${NC}"
+}
+
 # Post-deploy: wait for bootstrap + show results
 # ============================================================================
 wait_for_bootstrap() {
@@ -4263,17 +4292,18 @@ wait_for_bootstrap() {
       echo ""
       echo -e "  ${RED}✗ Bootstrap FAILED${NC}"
       fail_step=$(clean_remote_text "$fail_step") || fail_step="unknown step"
-      printf '  %b %s\n' "${BOLD}Step:${NC}" "$fail_step"
+      printf '  %b %s\n' "${BOLD}Step:${NC}" "$(screen_line "$fail_step")"
       show_box_failure "$ENV_NAME" "$DEPLOY_REGION" "$DEPLOY_STARTED_AT"
 
       # Auto-fetch the end of the bootstrap log via SSM, which returns the first 24000 characters
       echo ""
       info "Fetching the end of the bootstrap log from the instance..."
-      local log_cmd_id
-      log_cmd_id=$(aws ssm send-command --instance-ids "$INSTANCE_ID" \
-        --document-name AWS-RunShellScript \
-        --parameters 'commands=["sed -E \"s/token=[A-Za-z0-9_.-]+/token=***/g\" /var/log/loki-bootstrap.log 2>/dev/null | tail -c 20000 | tail -n +2 | grep . || echo LOG_NOT_FOUND"]' \
-        --region "$DEPLOY_REGION" --output text --query 'Command.CommandId' 2>/dev/null || echo "")
+      local log_cmd_id="" log_params
+      if log_params=$(box_log_command); then
+        log_cmd_id=$(aws ssm send-command --instance-ids "$INSTANCE_ID" \
+          --document-name AWS-RunShellScript --parameters "$log_params" \
+          --region "$DEPLOY_REGION" --output text --query 'Command.CommandId' 2>/dev/null || echo "")
+      fi
       if [[ -n "$log_cmd_id" ]]; then
         sleep 8
         local full_log
@@ -4304,7 +4334,7 @@ wait_for_bootstrap() {
     # Print new line when step changes so the user sees the progression
     if [[ -n "$current_step" && "$current_step" != "$last_step" && -n "$last_step" ]]; then
       local ts; ts=$(elapsed_fmt $(( SECONDS - boot_start )))
-      echo -e "  ${GREEN}✓${NC} ${last_step}  ${DIM}[${ts}]${NC}"
+      print_boot_step "$last_step" "$ts"
     fi
     [[ -n "$current_step" ]] && last_step="$current_step"
 
@@ -4327,7 +4357,7 @@ wait_for_bootstrap() {
       if [[ "$output" == *"READY"* ]]; then
         # Print final step as completed
         if [[ -n "$current_step" ]]; then
-          echo -e "  ${GREEN}✓${NC} ${current_step}  ${DIM}[${boot_elapsed_str}]${NC}"
+          print_boot_step "$current_step" "$boot_elapsed_str"
         fi
         ok "Lowkey is ready! ${DIM}(${boot_elapsed_str})${NC}"
         return
@@ -4568,7 +4598,7 @@ _account_already_prefixed() {
   lower_name=$(printf '%s' "$current_name" | tr '[:upper:]' '[:lower:]')
   if [[ "$lower_name" == lowkey* ]]; then
     local display_name
-    display_name=$(printf '%s' "$current_name" | tr -d '\000-\037')
+    display_name=$(screen_line "$current_name")
     ok "Account already named for Lowkey: $(printf '%s' "$display_name")"
     # Write SSM params if they don't exist yet (first install with pre-existing prefix).
     # Note: stripped_original is a best-guess — if account was manually named
@@ -4641,7 +4671,7 @@ _resolve_final_name() {
     fi
     echo ""
     local safe_current safe_proposed
-    safe_current=$(printf '%s' "$current_name")
+    safe_current=$(screen_line "$current_name")
     safe_proposed=$(printf '%s' "$proposed")
     printf '%s\n' \
       "🏷️  AWS ACCOUNT NAME" \
@@ -4699,7 +4729,7 @@ _resolve_final_name() {
           break
         done
     else
-        info "Keeping account name: $(printf '%s' "$current_name")"
+        info "Keeping account name: $(screen_line "$current_name")"
         _emit_rename_telemetry false false "user_declined"
         return 1
     fi
