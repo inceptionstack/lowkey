@@ -108,7 +108,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Sub '${EnvironmentName}-webui-edge-auth'
-      Runtime: nodejs22.x
+      Runtime: nodejs24.x
       Handler: index.handler
       MemorySize: 128
       Timeout: 5
