@@ -16,7 +16,7 @@
 set -euo pipefail
 
 # --- Config ---
-REGION="us-east-1"
+REGION="${IDLE_REGION:-us-east-1}"   # set by systemd unit from install-idle.sh --region
 IDLE_THRESHOLD_HOURS=1.0       # 60 minutes (was 0.5 — too aggressive for mid-response)
 MIN_UPTIME_HOURS=0.25          # skip shutdown if booted < 15 min ago
 MAX_NO_ACTIVITY_HOURS=1.0      # shutdown if no user messages ever after this

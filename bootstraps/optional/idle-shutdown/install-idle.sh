@@ -352,6 +352,7 @@ run "install -o \"$INSTALL_USER\" -g \"$INSTALL_USER\" -m 755 \"$SCRIPT_DIR/idle
 TMP_UNIT="$(mktemp)"
 sed -e "s|\${INSTALL_USER}|${INSTALL_USER}|g" \
     -e "s|\${INSTALL_HOME}|${INSTALL_HOME}|g" \
+    -e "s|\${REGION}|${REGION}|g" \
     "$SCRIPT_DIR/systemd/idle-check.service" > "$TMP_UNIT"
 run "install -o root -g root -m 644 \"$TMP_UNIT\" /etc/systemd/system/idle-check.service"
 rm -f "$TMP_UNIT"
