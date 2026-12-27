@@ -58,8 +58,8 @@ Both write to the same SSM key `/openclaw/wake-token`. Path B only rotates the t
 ## How it works
 
 1. **Systemd timer** fires every 5 minutes
-2. **idle-check.sh** calls **idle-check.py** to scan the OpenClaw sessions (its SQLite database, and the JSONL files of versions before 2026.12) for the last real user message
-3. Activity detection is a **blocklist**: every `role=user` message counts, unless it starts with a known automated prefix (heartbeat poll, `System:`, memory flush). Messages from every chat surface — Telegram, TUI, web, Slack, Discord — are treated uniformly. See **Supported surfaces** below.
+2. **idle-check.sh** calls **idle-check.py** to scan the OpenClaw sessions (its SQLite database, and the JSONL files of versions before 2026.12) for the last real user message. It looks at every agent on the box.
+3. Activity detection is a **blocklist**: every `role=user` message counts, unless it starts with a known automated prefix (heartbeat poll, `System:`, memory flush). A photo or voice note with no words counts too. Messages from every chat surface — Telegram, TUI, web, Slack, Discord — are treated uniformly. See **Supported surfaces** below.
 4. If idle > threshold and the scan is clean (no file errors, no parse failures): generates a one-time UUID token → stores in SSM → sends Telegram alert → waits one more cycle → stops instance
 5. **Wake Lambda** validates the token, starts the instance, *then* deletes the token. If start fails, the token is preserved.
 6. **EventBridge** fires on `running`/`stopped` → notify Lambda sends Telegram with IP (on start) or a fresh wake link (on stop)
@@ -81,6 +81,13 @@ Anything that writes a `role=user` message to the session JSONL counts as activi
 - `System:` — system notifications
 - `Pre-compaction memory flush` — memory compactor
 - `[Heartbeat]`, `[System]` — future/legacy variants
+
+**Incognito chats** (OpenClaw 2026.12) are only in the gateway's memory, so there is no message to read. The check uses OpenClaw's own activity ledger (`~/.openclaw/state/openclaw.sqlite`), which has the start and end time of each run and no content. Only those times are read, and only the last one is logged.
+
+- The idle time starts at the end of the last answer. While an answer is still running, the machine stays on.
+- If you turn the ledger off (`logging.audit.enabled: false`), use of an Incognito chat cannot be seen. A chat started then keeps the machine on until it expires, 24 hours after it began.
+- An open browser tab alone does not count as activity.
+- A stop ends every Incognito chat, as any restart of the gateway does.
 
 Add more via environment variable `IDLE_EXTRA_AUTOMATED_PREFIXES="Prefix A,Prefix B"` in the systemd unit drop-in or `idle-check.sh` environment.
 
@@ -153,7 +160,7 @@ curl -s "$(aws ssm get-parameter --name /openclaw/wake-config/wake-url --query P
 
 | Protection | How |
 |-----------|-----|
-| **Fail-closed scans** | Unreadable files or unparseable timestamps → shutdown blocked |
+| **Fail-closed scans** | Unreadable files, databases or timestamps → shutdown blocked |
 | **Start before consume** | Wake Lambda starts instance first, deletes token only after success |
 | **Telegram is optional** | Broken Telegram config never blocks wake or shutdown |
 | **Stale event guard** | Notify Lambda checks actual EC2 state before rotating token |

@@ -116,9 +116,11 @@ mk_msg "2026-04-22T16:00:00Z" "$TEXT" > "$D8/sess.jsonl"
 assert_activity "$D8" "2026-04-22T16:00:00Z" "Message wrapped with Conversation info metadata still counts"
 
 # --- 9. OpenClaw 2026.12 keeps sessions in SQLite, with no sessions folder ---
-# mk_db <agent dir> <iso ts> <text, or COMPRESSED>...
+# The layout is <box>/agents/<name>/agent/openclaw-agent.sqlite for each agent,
+# and <box>/state/openclaw.sqlite for the gateway.
+# mk_db <agent dir> <iso ts> <text, COMPRESSED, or PHOTO>...
 mk_db() {
-  mkdir -p "$1/agent"
+  mkdir -p "$1/agent" "$1/../../state"
   python3 - "$@" <<'PY'
 import json, sqlite3, sys
 from datetime import datetime
@@ -126,23 +128,90 @@ db = sqlite3.connect(sys.argv[1] + "/agent/openclaw-agent.sqlite")
 db.execute("CREATE TABLE transcript_events (event_json TEXT, created_at INTEGER, message_role TEXT)")
 for ts, text in zip(sys.argv[2::2], sys.argv[3::2]):
     ms = int(datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() * 1000)
-    event = None if text == "COMPRESSED" else json.dumps({"message": {"role": "user", "content": text}})
+    message = {"role": "user", "content": text}
+    if text == "PHOTO":  # what 2026.12.18 stores for a photo with no words
+        message = {"role": "user", "content": "", "__openclaw": {"media": [{"kind": "image"}]}}
+    event = None if text == "COMPRESSED" else json.dumps({"message": message})
     db.execute("INSERT INTO transcript_events VALUES (?, ?, 'user')", (event, ms))
 db.commit()
+state = sqlite3.connect(sys.argv[1] + "/../../state/openclaw.sqlite")
+state.executescript("""
+CREATE TABLE IF NOT EXISTS audit_events (sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+  occurred_at INTEGER, kind TEXT, action TEXT, session_key TEXT, run_id TEXT);
+CREATE TABLE IF NOT EXISTS session_state_events (kind TEXT, session_key TEXT, occurred_at INTEGER);
+CREATE TABLE IF NOT EXISTS gateway_boot_lifecycle (started_at_ms INTEGER);
+""")
 PY
 }
-mk_db "$TMP/a9" 2026-04-22T10:00:00Z 'hello' 2026-04-22T11:00:00Z '[cron:1 job] tick'
-assert_activity "$TMP/a9/sessions" "2026-04-22T10:00:00Z" "Database: real message counts, automation does not"
+# state <box> <SQL>: change the gateway's database. ms(<minutes ago>) is a time.
+state() {
+  python3 - "$1" "$2" <<'PY'
+import sqlite3, sys, time
+db = sqlite3.connect(sys.argv[1] + "/state/openclaw.sqlite")
+db.create_function("ms", 1, lambda ago: int((time.time() - ago * 60) * 1000))
+db.executescript(sys.argv[2])
+PY
+}
+# assert_idle_minutes <box> <minutes> <label>
+assert_idle_minutes() {
+  local out; out="$(python3 "$PY" --idle-hours "$1/agents/main/sessions")"
+  if awk -v want="$2" '{ m = $1 * 60; exit !($1 ~ /^[0-9.]+$/ && m > want - 1 && m < want + 1) }' <<<"$out"; then
+    pass "$3"
+  else
+    fail "$3 -- expected $2 minutes, got: $out"
+  fi
+}
+OLD=2026-04-22T10:00:00Z
+CHAT=agent:main:dashboard:incognito-1
 
-mk_db "$TMP/a10" 2026-04-22T10:00:00Z 'hello' 2026-04-22T12:00:00Z COMPRESSED
-assert_activity "$TMP/a10/sessions" "2026-04-22T12:00:00Z" "Database: unreadable text counts as activity"
+mk_db "$TMP/a9/agents/main" "$OLD" 'hello' 2026-04-22T11:00:00Z '[cron:1 job] tick'
+assert_activity "$TMP/a9/agents/main/sessions" "$OLD" "Database: real message counts, automation does not"
 
-mkdir -p "$TMP/a11/agent" "$TMP/a11/sessions"; echo broken > "$TMP/a11/agent/openclaw-agent.sqlite"
-out="$(python3 "$PY" --idle-hours "$TMP/a11/sessions")"
+mk_db "$TMP/a10/agents/main" "$OLD" 'hello' 2026-04-22T12:00:00Z COMPRESSED
+assert_activity "$TMP/a10/agents/main/sessions" "2026-04-22T12:00:00Z" "Database: unreadable text counts as activity"
+
+mk_db "$TMP/a13/agents/main" "$OLD" 'hello' 2026-04-22T12:00:00Z PHOTO
+assert_activity "$TMP/a13/agents/main/sessions" "2026-04-22T12:00:00Z" "Database: a photo with no words counts as activity"
+
+mk_db "$TMP/a14/agents/main" "$OLD" 'hello'
+mk_db "$TMP/a14/agents/work" 2026-04-22T12:00:00Z 'hello'
+assert_activity "$TMP/a14/agents/main/sessions" "2026-04-22T12:00:00Z" "Database: a chat with another agent counts as activity"
+
+mkdir -p "$TMP/a11/agents/main/agent" "$TMP/a11/agents/main/sessions"
+echo broken > "$TMP/a11/agents/main/agent/openclaw-agent.sqlite"
+out="$(python3 "$PY" --idle-hours "$TMP/a11/agents/main/sessions")"
 if [[ "$out" == SCAN_ERROR* ]]; then pass "Broken database: SCAN_ERROR, the machine stays on"; else fail "Broken database — got: $out"; fi
 
-out="$(python3 "$PY" --idle-hours "$TMP/a12/sessions")"
+out="$(python3 "$PY" --idle-hours "$TMP/a12/agents/main/sessions")"
 if [[ "$out" == SCAN_ERROR* ]]; then pass "No sessions and no database: SCAN_ERROR"; else fail "No sessions, no database — got: $out"; fi
+
+# --- 10. Incognito chats are only in memory; the gateway's ledger has run times ---
+RUN="INSERT INTO audit_events (occurred_at, kind, action, session_key, run_id) VALUES"
+mk_db "$TMP/b1/agents/main" "$OLD" 'hello'
+state "$TMP/b1" "INSERT INTO session_state_events VALUES ('created', '$CHAT', ms(90));
+  $RUN (ms(90), 'agent_run', 'agent.run.started', '$CHAT', 'r1'), (ms(89), 'agent_run', 'agent.run.finished', '$CHAT', 'r1'),
+       (ms(20), 'agent_run', 'agent.run.started', '$CHAT', 'r2'), (ms(19), 'agent_run', 'agent.run.finished', '$CHAT', 'r2'),
+       (ms(2), 'agent_run', 'agent.run.started', 'agent:main:cron:1', 'r3'), (ms(1), 'agent_run', 'agent.run.finished', 'agent:main:cron:1', 'r3')"
+assert_idle_minutes "$TMP/b1" 19 "Incognito: idle time starts at the last run, and an automation run does not count"
+
+mk_db "$TMP/b2/agents/main" "$OLD" 'hello'
+state "$TMP/b2" "INSERT INTO gateway_boot_lifecycle VALUES (ms(300));
+  INSERT INTO session_state_events VALUES ('created', '$CHAT', ms(200));
+  $RUN (ms(200), 'agent_run', 'agent.run.started', '$CHAT', 'r1')"
+assert_idle_minutes "$TMP/b2" 0 "Incognito: a run that has not ended is activity now"
+state "$TMP/b2" "INSERT INTO gateway_boot_lifecycle VALUES (ms(100))"
+assert_idle_minutes "$TMP/b2" 200 "Incognito: a run cut off by a gateway restart does not keep the machine on"
+
+mk_db "$TMP/b3/agents/main" "$OLD" 'hello'
+state "$TMP/b3" "INSERT INTO session_state_events VALUES ('created', '$CHAT', ms(300))"
+assert_idle_minutes "$TMP/b3" 0 "Incognito: a live chat with no recorded run (ledger off) counts as in use"
+state "$TMP/b3" "UPDATE session_state_events SET occurred_at = ms(1500)"
+assert_idle_minutes "$TMP/b3" 1500 "Incognito: that ends when the chat expires after 24 hours"
+
+mk_db "$TMP/b4/agents/main" "$OLD" 'hello'
+state "$TMP/b4" "DROP TABLE audit_events"
+out="$(python3 "$PY" --idle-hours "$TMP/b4/agents/main/sessions")"
+if [[ "$out" == SCAN_ERROR* ]]; then pass "Incognito: a ledger that cannot be read is SCAN_ERROR, the machine stays on"; else fail "Unreadable ledger -- got: $out"; fi
 
 echo
 printf "${BOLD}Results:${NC} ${GREEN}${PASS} pass${NC} / ${RED}${FAIL} fail${NC}\n"

@@ -125,6 +125,11 @@ ok "OpenClaw installed: ${OC_VERSION}"
 # external plugin. Without it every LLM request fails with:
 #   "No API provider registered for api: bedrock-converse-stream"
 step "Installing Bedrock provider plugin"
+# OpenClaw copies the old config, with its keys, to openclaw.json.bak* each time
+# it writes a new one. Remember the copies that were here before this run: they
+# are not ours to delete.
+config_copies() { sha256sum "${HOME}"/.openclaw/openclaw.json.bak{,.[1-4]} 2>/dev/null || true; }
+CONFIG_COPIES_BEFORE="$(config_copies)"
 # Same version as OpenClaw: a newer plugin refuses an older OpenClaw.
 # --force also replaces the copy an earlier run installed.
 # A config from an older OpenClaw can hold keys this version refuses, and then
@@ -150,10 +155,16 @@ ok "Workspace ready: ${HOME}/.openclaw/workspace"
 
 # The optional idle-shutdown add-on has its own copy of idle-check.py. A copy
 # from before OpenClaw 2026.12 sees no messages and would stop a machine in use.
+# mv replaces the file itself, so a link or a copy owned by root is no problem,
+# and what a link points to stays as it is.
 IDLE_CHECK="${HOME}/.openclaw/workspace/idle-check.py"
-if [[ -f "${IDLE_CHECK}" ]]; then
-  cp "${SCRIPT_DIR}/../../bootstraps/optional/idle-shutdown/idle-check.py" "${IDLE_CHECK}"
-  ok "idle-shutdown add-on updated: ${IDLE_CHECK}"
+if [[ -e "${IDLE_CHECK}" || -L "${IDLE_CHECK}" ]]; then
+  if install -m 755 "${SCRIPT_DIR}/../../bootstraps/optional/idle-shutdown/idle-check.py" "${IDLE_CHECK}.new" \
+      && mv -fT "${IDLE_CHECK}.new" "${IDLE_CHECK}"; then
+    ok "idle-shutdown add-on updated: ${IDLE_CHECK}"
+  else
+    warn "Could not update ${IDLE_CHECK}. The old copy can stop this machine while you use it. Turn it off with: sudo systemctl disable --now idle-check.timer"
+  fi
 fi
 
 # ── Pre-install loki-skills library ─────────────────────────────────
@@ -395,6 +406,25 @@ else
 fi
 SKILLS_DIR="${HOME}/.openclaw/workspace/skills"
 install_aws_toolkit_skills "${SKILLS_DIR}"
+
+# ── Remove the old config copies this run made ────────────────────────────────
+# Only once the new config works: the gateway answers a call made with it.
+gateway_answers() {
+  local i
+  for i in {1..12}; do
+    openclaw gateway call health --timeout 10000 &>/dev/null && return 0
+    sleep 5
+  done
+  return 1
+}
+if gateway_answers; then
+  while read -r sum copy; do
+    [[ -z "${sum}" || "${CONFIG_COPIES_BEFORE}" == *"${sum}"* ]] || rm -f -- "${copy}"
+  done <<< "$(config_copies)"
+  ok "Old config copies from this run removed"
+else
+  warn "Gateway does not answer yet, so old config copies stay: ${HOME}/.openclaw/openclaw.json.bak*"
+fi
 
 # ── Done ──────────────────────────────────────────────────────────────────────
 # Mark the pack done and show the success banner BEFORE optional sidecars.
