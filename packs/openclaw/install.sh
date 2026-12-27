@@ -339,6 +339,24 @@ else
   ok "exec-approvals.json already exists — skipping"
 fi
 
+# ── Install AWS Agent Toolkit plugins ─────────────────────────────────────────
+# Before the gateway starts: it loads a new plugin only at its next start.
+# They come from AWS's own marketplace. OpenClaw refuses the whole
+# claude-plugins-official marketplace, and they are not on npm or ClawHub.
+# --accept-capabilities: both bring skills; aws-core also brings the AWS MCP
+# server (started with uvx) and a hook that keeps secret values out of the chat.
+step "Installing AWS Agent Toolkit plugins"
+install_uv || warn "uv install failed: the AWS MCP server will not start (non-fatal)"
+for plugin in aws-core aws-agents; do
+  plugin_args=(install "${plugin}" --marketplace aws/agent-toolkit-for-aws --force)
+  [[ ! -d "${HOME}/.openclaw/extensions/${plugin}" ]] || plugin_args=(update "${plugin}")
+  if openclaw plugins "${plugin_args[@]}" --accept-capabilities; then
+    ok "Plugin ready: ${plugin}"
+  else
+    warn "${plugin} plugin ${plugin_args[0]} failed (non-fatal)"
+  fi
+done
+
 # ── Install systemd user service ──────────────────────────────────────────────
 step "Installing systemd user service"
 
@@ -386,24 +404,8 @@ fi
 
 
 
-# ── Install AWS Agent Toolkit plugin + skills ──────────────────────────────
-step "Installing AWS Agent Toolkit"
-if openclaw plugins list 2>/dev/null | grep -q "aws-core"; then
-  openclaw plugins update aws-core \
-    && ok "Plugin updated: aws-core" \
-    || warn "aws-core plugin update failed (non-fatal)"
-else
-  openclaw plugins install "aws-core@claude-plugins-official" \
-    && ok "Plugin installed: aws-core" \
-    || warn "aws-core plugin install failed (non-fatal)"
-fi
-if openclaw plugins list 2>/dev/null | grep -q "aws-agents"; then
-  openclaw plugins update aws-agents 2>/dev/null || true
-else
-  openclaw plugins install "aws-agents@claude-plugins-official" 2>/dev/null \
-    && ok "Plugin installed: aws-agents" \
-    || warn "aws-agents plugin install skipped (non-fatal)"
-fi
+# ── Install AWS Agent Toolkit skills ───────────────────────────────────────
+step "Installing AWS Agent Toolkit skills"
 SKILLS_DIR="${HOME}/.openclaw/workspace/skills"
 install_aws_toolkit_skills "${SKILLS_DIR}"
 

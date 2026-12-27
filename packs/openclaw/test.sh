@@ -509,6 +509,27 @@ out="$(copies 1)"
 [[ "$out" == warn*'"botToken":"OLD"'*FINISHED ]] \
   && pass "gateway does not answer: every copy stays as it was" || fail "copies, no gateway: $out"
 
+# ── Test: AWS Agent Toolkit plugins ───────────────────────────────────────────
+header "Test: AWS Agent Toolkit plugins"
+
+PLUGINS="$(block '# ── Install AWS Agent Toolkit plugins' '# ── Install systemd user service')"
+# plugins <openclaw exit code> <installed plugin or ""> — what openclaw was asked, and the messages.
+plugins() {
+  local h; h="$(mktemp -d)"; [[ -z "$2" ]] || mkdir -p "$h/.openclaw/extensions/$2"
+  HOME="$h" bash -c 'set -euo pipefail
+    step() { :; }; ok() { echo "ok"; }; warn() { echo "warn"; }; install_uv() { echo "uv"; }
+    rc="$2"; openclaw() { echo "$*"; return "$rc"; }
+    eval "$1"; echo FINISHED' _ "${PLUGINS}" "$1" 2>&1 | tr '\n' ';'
+  rm -rf "$h"
+}
+M="--marketplace aws/agent-toolkit-for-aws --force --accept-capabilities"
+[[ "$(plugins 0 "")" == "uv;plugins install aws-core $M;ok;plugins install aws-agents $M;ok;FINISHED;" ]] \
+  && pass "new box: both plugins come from AWS's marketplace, before the gateway starts" || fail "plugins, new box: $(plugins 0 "")"
+[[ "$(plugins 0 aws-core)" == "uv;plugins update aws-core --accept-capabilities;ok;plugins install aws-agents $M;ok;FINISHED;" ]] \
+  && pass "a plugin that is there is updated" || fail "plugins, re-run: $(plugins 0 aws-core)"
+[[ "$(plugins 1 "")" == *";warn;"*"FINISHED;" ]] \
+  && pass "a plugin that fails is a warning, and the install goes on" || fail "plugins, failing: $(plugins 1 "")"
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 header "Summary"
 printf "  ${GREEN}Passed:${NC}  %d\n" "$PASS"
