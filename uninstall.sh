@@ -142,6 +142,17 @@ tf_state_is_of_vpc() {
   jq -e --arg vpc "$2" '.outputs.vpc_id.value == $vpc' "$1" &>/dev/null
 }
 
+# Terraform destroys everything the state in file $1 lists, whatever the config
+# says. Use it only when it lists nothing but the kinds of resources that
+# lowkey's Terraform config ever made. Data sources are only read.
+tf_state_types_ok() {
+  jq -e 'all(.resources[] | select(.mode != "data") | .type;
+    IN("aws_ebs_volume", "aws_iam_access_key", "aws_iam_instance_profile", "aws_iam_role", "aws_iam_role_policy",
+      "aws_iam_role_policy_attachment", "aws_iam_user", "aws_iam_user_policy_attachment", "aws_instance",
+      "aws_internet_gateway", "aws_lambda_function", "aws_route_table", "aws_route_table_association",
+      "aws_security_group", "aws_subnet", "aws_volume_attachment", "aws_vpc", "null_resource", "terraform_data"))' "$1" &>/dev/null
+}
+
 # A bucket can be offered for deletion only when lowkey alone used it: this
 # account owns it, and every object, old versions included, is under a key
 # prefix that the installer writes. A name proves little: it is built from a
@@ -592,6 +603,10 @@ try_terraform_destroy() {
   fi
   if ! tf_state_is_of_vpc "$state" "${VPC_IDS[$idx]}"; then
     warn "The TF state at s3://${_TF_BUCKET}/${_TF_KEY} is not the state of ${VPC_IDS[$idx]}. Not running terraform on it."
+    rm -rf "$_TF_WORK"; return 1
+  fi
+  if ! tf_state_types_ok "$state"; then
+    warn "The TF state at s3://${_TF_BUCKET}/${_TF_KEY} lists resources that lowkey never made. Not running terraform on it."
     rm -rf "$_TF_WORK"; return 1
   fi
 
