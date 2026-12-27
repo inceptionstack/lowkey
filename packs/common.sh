@@ -394,6 +394,7 @@ download_verified() {
 # Returns 1 when that fails. The hashes are from the release's sha256.sum:
 # update them together with the version.
 UV_VERSION="0.14.0"
+UVENV_VERSION="3.14.2"
 install_uv() {
   export PATH="${HOME}/.cargo/bin:${HOME}/.local/bin:${PATH}"
   command -v uv &>/dev/null && return 0
