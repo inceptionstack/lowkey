@@ -1759,30 +1759,49 @@ log_stack_failures() {
   _ilog ERROR "failed stack events for ${stack} (${region}):"$'\n'"${events:-<none returned>}"
 }
 
-# clean_remote_text TEXT — text from the machine, safe to show and to log: no
-# control or invisible characters, no links, no secrets. A named secret takes
-# the rest of its line with it. Fails when any step fails: print nothing then.
-# sed runs in the C locale because BSD sed stops at a byte that is not UTF-8.
+# clean_remote_text TEXT — text from the machine without control or invisible
+# characters, links and known kinds of secrets. A named secret takes the rest of
+# its line with it, and the next line when its value is there. Patterns cannot
+# know every secret, so show few lines. Fails when any step fails: print
+# nothing then. sed runs in the C locale: BSD sed stops at bytes that are not UTF-8.
 clean_remote_text() {
-  local text name="(${_LOG_SECRET_NAME}|[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn])[A-Za-z_-]*"
+  local text
   text=$(jq -Rrs '
-      gsub("\u001b\\][^\u0007\u001b]*"; "")
-    | gsub("\u001b\\[[0-?]*[ -/]*[@-~]"; "")
-    | gsub("\r"; "\n") | gsub("\t"; " ")
-    | split("\n") | map(gsub("[\\p{Cc}\\p{Cf}]"; "")) | join("\n")' <<<"$1" 2>/dev/null) || return 1
+      gsub("\u001b\\][^\u0007\u001b\n]*(?:\u0007|\u001b\\\\)?"; "")
+    | gsub("\u001b\\[[0-?]*[ -/]*[@-~]"; "") | gsub("\u001b[ -/]+[0-~]"; "")
+    | gsub("\r"; "\n") | gsub("[\t\\p{Zs}]"; " ")
+    | split("\n") | map(gsub("[\\p{Cc}\\p{Cf}]"; "")) | join("\n")
+    | gsub("\\\\+(?<q>[\"\u0027])"; .q)' <<<"$1" 2>/dev/null) || return 1
   text=$(export LC_ALL=C; _log_redact "$text" 2>/dev/null) || return 1
-  LC_ALL=C sed -E \
-    -e 's#[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]"]*#[link removed]#g' \
-    -e 's#(([A-Za-z0-9-]+\.)+[A-Za-z]{2,}|localhost|([0-9]{1,3}\.){3}[0-9]{1,3})(:[0-9]+)?[/?][^[:space:]"]*#[link removed]#g' \
-    -e "s/(${name}[\"']?[[:space:]]*[:=]|--[A-Za-z-]*${name}[[:space:]]|[Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]).*/\\1 <redacted>/" \
-    -e 's/(ksk_|gh[a-z]_|github_pat_|xox[a-z]-)[A-Za-z0-9_-]{10,}/\1<redacted>/g' \
-    -e 's/[0-9]+:[A-Za-z0-9_-]{25,}/<redacted-bot-token>/g' \
-    -e 's#[A-Za-z0-9+/=_]{40,}#<redacted>#g' <<<"$text" 2>/dev/null
+  jq -Rrs '
+      ("(?<k>(?:(?:api|access|private)[ _-]*key|passw|passphrase|(?<![a-z])pwd|credential|session|cookie"
+       + "|authorization|bearer|x-amz-|secret(?!smanager:[a-z]+\\b)|token)[\\w-]*[\"\u0027]?") as $name
+    | "[link removed]" as $link
+    # Not a secret: max_tokens with a number. Hidden from the rules, put back last.
+    | gsub("max_tokens(?<v>[\"\u0027]? *[:=] *[0-9]+\\b)"; "\u0001" + .v)
+    | gsub("-----BEGIN[^\n]*PRIVATE KEY-----[\\s\\S]*?(?:-----END[^\n]*|\\z)"; "<redacted>")
+    # Links: with a scheme, user:password@host, host:port/, a query, host/path.
+    | gsub("[a-z][a-z0-9+.-]*://\\S*"; $link; "i")
+    | gsub("(?<!\\S)[^\\s:]+:[^\\s@]+@\\S+"; $link)
+    | gsub("(?<![\\w.-])[\\w.:\\[\\]-]*:[0-9]{2,5}/\\S*"; $link)
+    | gsub("(?<!\\S)\\S*[?#&]\\S*(?:=|%3D)\\S*"; $link; "i")
+    | gsub("(?<![\\w/.-])(?://)?(?:(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}|localhost|(?:[0-9]{1,3}\\.){3}[0-9]{1,3})/\\S*"; $link)
+    # Secrets by shape.
+    | gsub("(?<![A-Za-z0-9])(?:ksk_|gh[a-z]_|github_pat_|glpat-|xox[a-z]-|hf_|[rs]k_(?:live|test)_|sk-|AIza)[\\w-]{6,}"; "<redacted>")
+    | gsub("[0-9]{6,}:(?:AA[\\w-]*|[\\w-]{25,})"; "<redacted>")
+    | gsub("(?=[\\w-]*[0-9])[\\w-]{32,}"; "<redacted>")
+    | gsub("(?=[\\w+/=-]*[0-9])(?=[\\w+/=-]*[A-Z])(?=[\\w+/=-]*[a-z])[\\w+/=-]{40,}"; "<redacted>")
+    # Secrets by name.
+    | gsub($name + "(?: *(?:[:=]|%3D)| +is +(?!(?:required|missing|invalid|empty|expired|wrong|not)(?:[ .,\n]|\\z))))"
+        + "(?:[ \"\u0027|>{\\[-]*\n(?!\\[FAIL\\])\\s*[^\n]*|[^\n]*)"; .k + " <redacted>"; "i")
+    | gsub($name + " +)(?=\\S*[0-9])\\S{6,}"; .k + "<redacted>"; "i")
+    | gsub("(?<k>--[\\w-]*(?:key|token|secret|passw|credential)[\\w-]* +|bearer +|(?<!\\S)-[up] +(?![/~.$]))\\S{4,}"; .k + "<redacted>"; "i")
+    | gsub("\u0001"; "max_tokens")' <<<"$text" 2>/dev/null
 }
 
-# show_box_failure ENV_NAME REGION SINCE — print the end of the setup log that
-# this install's machine sent to the SSM parameter /loki/setup-log. SINCE is
-# the start of this deploy, in UTC, as 2026-01-31T12:00:00.
+# show_box_failure ENV_NAME REGION SINCE — print the failure lines, at most 5,
+# of the setup log that this install's machine sent to the SSM parameter
+# /loki/setup-log. SINCE is the start of this deploy, UTC, as 2026-01-31T12:00:00.
 # All installs in the account share the parameter, so take only a version that
 # this install's own instance role wrote after SINCE. The history still has it
 # when another machine wrote later.
@@ -1803,14 +1822,16 @@ show_box_failure() {
   # a cut token that no pattern knows. Leave that line out.
   [[ "$raw" == *$'\n'* ]] || return 0
   text=$(clean_remote_text "${raw#*$'\n'}") || return 0
-  # Without empty lines, rulers and stack traces.
-  text=$(grep -vE '^[[:space:]=-]*$|^[[:space:]]+at ' <<<"$text" | tail -n 10) || return 0
+  # Only lines that name a failure: any other line can hold a secret that no
+  # pattern knows, and does not help.
+  text=$(grep -iE '^ *(✗|\[FAIL\])|error|fatal|fail|denied|unauthorized|forbidden|refused|invalid|not (found|authorized|allowed)|no such|unable|cannot|could not|timed out|exception' \
+    <<<"$text" | tail -n 5) || return 0
 
-  # Both ways bootstrap.sh fails write one of these lines last.
-  if grep -qE '^\[FAIL\].*(exited unexpectedly|install failed|script not found)' <<<"$text"; then
-    title="Setup failed on the machine. The end of its log, without secrets and links:"
+  # bootstrap.sh writes one of these lines last when it fails.
+  if grep -qE '^\[FAIL\].*(exited unexpectedly|install failed|not found)' <<<"$text"; then
+    title="Setup failed on the machine. From its log (known secrets and links removed):"
   else
-    title="The last log lines the machine sent, without secrets and links. They may not show why it failed:"
+    title="From the last log the machine sent (known secrets and links removed). It may not show why setup failed:"
   fi
   echo ""
   echo -e "  ${BOLD}${title}${NC}"
@@ -4043,8 +4064,7 @@ deploy_cfn_stack() {
     --no-fail-on-empty-changeset \
     || {
       log_stack_failures "$STACK_NAME" "$DEPLOY_REGION"
-      # bootstrap.sh writes its log to the Bedrock region (bedrock_region_for).
-      show_box_failure "$ENV_NAME" "${BEDROCK_REGION:-$DEPLOY_REGION}" "$DEPLOY_STARTED_AT"
+      show_box_failure "$ENV_NAME" "$DEPLOY_REGION" "$DEPLOY_STARTED_AT"
       fail "CloudFormation deployment failed"
     }
 
@@ -4219,7 +4239,8 @@ wait_for_bootstrap() {
   # Clear stale SSM params from previous deploys to avoid false failure detection
   aws ssm delete-parameter --name "/loki/setup-status" --region "$DEPLOY_REGION" 2>/dev/null || true
   aws ssm delete-parameter --name "/loki/setup-step" --region "$DEPLOY_REGION" 2>/dev/null || true
-  aws ssm delete-parameter --name "/loki/setup-log" --region "$DEPLOY_REGION" 2>/dev/null || true
+  # Not /loki/setup-log: its history can hold the log of another install that
+  # just failed, and show_box_failure takes only this install's own versions.
 
   local boot_start=$SECONDS
   local current_step="" last_step=""
@@ -4237,8 +4258,9 @@ wait_for_bootstrap() {
         --region "$DEPLOY_REGION" --query 'Parameter.Value' --output text 2>/dev/null || echo "unknown step")
       echo ""
       echo -e "  ${RED}✗ Bootstrap FAILED${NC}"
-      echo -e "  ${BOLD}Step:${NC} ${fail_step}"
-      show_box_failure "$ENV_NAME" "${BEDROCK_REGION:-$DEPLOY_REGION}" "$DEPLOY_STARTED_AT"
+      fail_step=$(clean_remote_text "$fail_step") || fail_step="unknown step"
+      printf '  %b %s\n' "${BOLD}Step:${NC}" "$fail_step"
+      show_box_failure "$ENV_NAME" "$DEPLOY_REGION" "$DEPLOY_STARTED_AT"
 
       # Auto-fetch full bootstrap log via SSM
       echo ""
@@ -4258,10 +4280,7 @@ wait_for_bootstrap() {
         if [[ -n "$full_log" && "$full_log" != "LOG_NOT_FOUND" ]]; then
           local log_file; log_file=$(mktemp "/tmp/loki-bootstrap-${INSTANCE_ID}.XXXXXX")
           echo "$full_log" > "$log_file"
-          ok "Full bootstrap log saved to: ${log_file}"
-          echo ""
-          echo -e "  ${BOLD}Last 30 lines:${NC}"
-          echo "$full_log" | tail -30 | sed 's/^/    /'
+          ok "Full bootstrap log saved to: ${log_file} (known secrets and links removed)"
         else
           warn "Could not retrieve bootstrap log via SSM"
           show_ssm_help "$INSTANCE_ID"
