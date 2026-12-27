@@ -7,7 +7,7 @@
 # Phase 1: System setup (SSM, dnf, data volume, mise, Node.js, Docker on the
 #          builder profile, .openclaw symlink)
 # Phase 2: Pack dispatch (resolve deps from packs/registry.yaml, run install.sh files)
-# Phase 3: Post-install (brain files, Claude Code, SSM shell profile, cfn-signal)
+# Phase 3: Post-install (brain files, SSM shell profile, cfn-signal)
 #
 # Environment variables (all optional unless noted):
 #   STACK_NAME   — CloudFormation stack name (enables cfn-signal when set)
@@ -605,8 +605,10 @@ ok()   { echo "[OK]    $(date -u '+%H:%M:%S') $1"; }
 info() { echo "[INFO]  $(date -u '+%H:%M:%S') $1"; }
 
 step "mise install"
-# Pin mise version — v2026.7.0+ requires glibc ≥2.38, AL2023 has 2.34
-export MISE_VERSION=v2026.5.16
+# Pin to tested versions — update deliberately. mise.run checks the sha256 of
+# the mise download, mise checks the one of Node.js.
+export MISE_VERSION=v2026.12.16
+NODE_VERSION=26.15.1
 for _attempt in 1 2 3; do
   if curl --retry 3 --retry-delay 2 -fsSL https://mise.run | sh; then
     break
@@ -631,8 +633,7 @@ if ! grep -q 'mise activate' "${HOME}/.bashrc" 2>/dev/null; then
 fi
 
 step "Node.js"
-export MISE_NODE_VERIFY=false
-mise use -g node@latest
+mise use -g "node@${NODE_VERSION}"
 eval "$(/home/ec2-user/.local/bin/mise activate bash)"
 ok "Node installed: $(node --version 2>/dev/null || echo unknown)"
 MISE_EOF
@@ -935,11 +936,10 @@ step "Phase 3: Post-Install"
 BRAIN_FLAG="$(registry_get_flag "${PACK_NAME}" "brain")"
 if [[ "${BRAIN_FLAG}" == "true" ]]; then
   step "InceptionStack Brain"
-  BRAIN_REPO="https://raw.githubusercontent.com/inceptionstack/lowkey/main/deploy/brain"
   BRAIN_DEST="/home/ec2-user/.openclaw/workspace"
   mkdir -p "${BRAIN_DEST}"
   for bf in SOUL.md IDENTITY.md USER.md TOOLS.md AGENTS.md CLAUDE.md PROJECT-GUIDELINES.md HEARTBEAT.md APP-REGISTRY.md; do
-    curl -fsSL "${BRAIN_REPO}/${bf}" -o "${BRAIN_DEST}/${bf}" 2>/dev/null \
+    cp "${DEPLOY_DIR}/brain/${bf}" "${BRAIN_DEST}/${bf}" 2>/dev/null \
       && info "  + $bf" \
       || info "  - $bf (skip)"
   done
@@ -947,39 +947,6 @@ if [[ "${BRAIN_FLAG}" == "true" ]]; then
   ok "Brain files installed"
 else
   info "Brain files: skipped (brain=false for ${PACK_NAME})"
-fi
-
-# ---- Claude Code ----
-CC_FLAG="$(registry_get_flag "${PACK_NAME}" "claude_code")"
-if [[ "${CC_FLAG}" == "true" ]]; then
-  step "Claude Code"
-  sudo -u ec2-user bash << 'CC_EOF'
-set -euo pipefail
-ok()   { echo "[OK]    $(date -u '+%H:%M:%S') $1"; }
-info() { echo "[INFO]  $(date -u '+%H:%M:%S') $1"; }
-export PATH="/home/ec2-user/.local/bin:$PATH"
-eval "$(/home/ec2-user/.local/bin/mise activate bash 2>/dev/null)" 2>/dev/null || true
-
-npm install -g @anthropic-ai/claude-code 2>/dev/null || info "Claude Code install failed (non-fatal)"
-if command -v mise &>/dev/null; then
-  mise reshim 2>/dev/null || true
-fi
-
-if command -v claude &>/dev/null; then
-  mkdir -p ~/.claude
-  echo "export CLAUDE_CODE_USE_BEDROCK=1" >> ~/.bashrc
-  cat > ~/.claude/settings.json << CCEOF
-{
-  "skipDangerousModePermissionPrompt": true
-}
-CCEOF
-  ok "Claude Code installed: $(claude --version 2>/dev/null || echo unknown)"
-else
-  info "Claude Code not available after install (non-fatal)"
-fi
-CC_EOF
-else
-  info "Claude Code: skipped (claude_code=false for ${PACK_NAME})"
 fi
 
 # ---- SSM Shell Profile ----

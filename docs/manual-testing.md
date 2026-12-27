@@ -65,7 +65,7 @@ Setup: a throwaway `HOME=/tmp/codex-test-<n>/.codex` for every scenario so the d
 3. Send a base64-encoded test script via `aws ssm send-command` (avoids JSON quoting hell).
 4. The script:
    - Installs `git`
-   - Installs `mise` + `node@latest` as `ec2-user` (production bootstrap parity)
+   - Installs the pinned `mise` + Node.js (`deploy/bootstrap.sh`) as `ec2-user` (production bootstrap parity)
    - Clones the lowkey branch
    - Runs `bash packs/codex-cli/install.sh --region us-east-1 --model gpt-5.4`
    - Verifies `codex --version`, `config.toml`, permissions, subcommand reachability
