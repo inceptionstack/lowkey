@@ -486,6 +486,14 @@ else
 fi
 rm -rf "${BT}"
 
+# playwright-cli ignores these keys outside "browser", and then wants Chrome,
+# which is not on the box.
+if [[ "$(jq -c '[.browser.browserName, .browser.launchOptions.args]' "${PACK_DIR}/resources/playwright-cli.config.json")" == '["chromium",["--no-sandbox"]]' ]]; then
+  pass "Playwright config: browser settings sit under \"browser\""
+else
+  fail "playwright-cli.config.json: browser settings must sit under \"browser\""
+fi
+
 # The login link is for a person at the terminal, not for a log.
 NOTICE_STEP="$(sed -n '/^# Generate a dashboard login token/,/^# ── Remember what this run used/p' "${INSTALL}")"
 notice_out="$( ( set -euo pipefail

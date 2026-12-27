@@ -541,7 +541,7 @@ if command -v npm >/dev/null 2>&1; then
 
     # ldd probe on the installed chromium binary. This surfaces the exact class
     # of failure Codex flagged: browser downloads succeed but launches die on
-    # unresolved shared objects. Runs against the newest chromium-*/chrome-linux/chrome
+    # unresolved shared objects. Runs against the newest chromium-*/chrome-linux*/chrome
     # under the writable browsers path.
     #
     # Codex P1 on 431baf0: guard the `ls -td` under `set -e` + `pipefail`.
@@ -550,7 +550,7 @@ if command -v npm >/dev/null 2>&1; then
     # explicitly non-fatal `playwright install` failure above into a fatal
     # KiroCrew provisioning failure. Force success with `|| true` so the
     # empty-value branch below runs as intended.
-    _pw_chrome_bin="$(ls -td "${_PW_BROWSERS_PATH}"/chromium-*/chrome-linux/chrome 2>/dev/null | head -1 || true)"
+    _pw_chrome_bin="$(ls -td "${_PW_BROWSERS_PATH}"/chromium-*/chrome-linux*/chrome 2>/dev/null | head -1 || true)"
     if [[ -n "${_pw_chrome_bin}" && -x "${_pw_chrome_bin}" ]]; then
       _pw_ldd_missing="$(ldd "${_pw_chrome_bin}" 2>/dev/null | grep -c "not found" || true)"
       if [[ "${_pw_ldd_missing}" == "0" ]]; then
@@ -562,7 +562,7 @@ if command -v npm >/dev/null 2>&1; then
       fi
       unset _pw_ldd_missing
     else
-      warn "Could not locate installed chromium binary under ${_PW_BROWSERS_PATH}/chromium-*/chrome-linux/chrome — skipping ldd verification"
+      warn "Could not locate installed chromium binary under ${_PW_BROWSERS_PATH}/chromium-*/chrome-linux*/chrome — skipping ldd verification"
     fi
     unset _pw_chrome_bin
   else
