@@ -74,6 +74,15 @@ if command -v hermes &>/dev/null; then
   log "hermes already installed (${HERMES_EXISTING}) — upgrading to ${HERMES_VERSION}"
 fi
 
+# An older pack made a shallow clone. The installer looks for the pinned commit
+# in the history of main and stops when it is not there, so fetch the history.
+HERMES_SRC="${HOME}/.hermes/hermes-agent"
+if [[ "$(git -C "${HERMES_SRC}" rev-parse --is-shallow-repository 2>/dev/null)" == "true" ]]; then
+  log "Fetching the Hermes history (the existing copy is shallow)"
+  git -C "${HERMES_SRC}" fetch --quiet --unshallow --filter=blob:none origin main \
+    || fail "could not fetch the Hermes history into ${HERMES_SRC}"
+fi
+
 # The installer script comes from the same commit as the code it installs.
 # Upstream's newest script expects files the pinned tree does not have
 # ("No module named 'pm'"), so a script from main breaks the pinned install.
