@@ -160,7 +160,7 @@ if [[ -n "${PACK_ARG_FROM_SECRET}" ]]; then
 fi
 
 # ── Step 1: Install Kiro CLI ──────────────────────────────────────────────────
-step "Installing Kiro CLI via upstream installer (stable channel → latest)"
+step "Installing Kiro CLI ${KIRO_CLI_VERSION} via upstream installer"
 
 # Refresh PATH first, so a Kiro CLI from an earlier run is found
 export PATH="${HOME}/.local/bin:/usr/local/bin:${PATH}"
@@ -178,13 +178,13 @@ ok "Kiro CLI installed: ${KIROCLI_VERSION}"
 
 # Verify v2+ (required for --no-interactive / KIRO_API_KEY headless mode).
 # Version strings look like: "kiro-cli 2.0.0" — tolerate any whitespace/prefix.
-# Warn explicitly on both too-old and too-new: this pack is tested against v2.
+# Warn explicitly on both too-old and too-new: this pack is tested against v3.
 KIROCLI_MAJOR="$(printf '%s' "${KIROCLI_VERSION}" | grep -oE '[0-9]+\.[0-9]+' | head -1 | cut -d. -f1)"
 if [[ -n "${KIROCLI_MAJOR}" ]]; then
   if (( KIROCLI_MAJOR < 2 )); then
     warn "Kiro CLI v${KIROCLI_MAJOR} detected — this pack is designed for v2+. Headless mode may not work."
-  elif (( KIROCLI_MAJOR > 2 )); then
-    warn "Kiro CLI v${KIROCLI_MAJOR} detected — this pack has been tested against v2. Auth/env semantics may have changed; verify before trusting in production."
+  elif (( KIROCLI_MAJOR > 3 )); then
+    warn "Kiro CLI v${KIROCLI_MAJOR} detected — this pack has been tested against v3. Auth/env semantics may have changed; verify before trusting in production."
   fi
 fi
 
@@ -272,7 +272,7 @@ if [[ -n "${PACK_ARG_API_KEY}" ]]; then
   cat <<'NOTICE'
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  [KIRO CLI v2] HEADLESS MODE READY
+  [KIRO CLI] HEADLESS MODE READY
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   KIRO_API_KEY is configured — no interactive login required.
@@ -295,7 +295,7 @@ else
   cat <<'NOTICE'
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  [KIRO CLI v2] AUTHENTICATION REQUIRED
+  [KIRO CLI] AUTHENTICATION REQUIRED
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   Choose one of the following:
