@@ -39,7 +39,8 @@
         "ssm:GetCommandInvocation",
         "ssm:ListCommandInvocations",
         "ssm:GetAutomationExecution",
-        "ssm:DescribeAutomationStepExecutions"
+        "ssm:DescribeAutomationStepExecutions",
+        "ssm:DescribeAutomationExecutions"
       ],
       "Resource": "*"
     },

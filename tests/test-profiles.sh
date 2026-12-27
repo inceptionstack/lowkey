@@ -971,7 +971,7 @@ else
 fi
 for action in ssm:GetParameter ssm:GetParameters ssm:GetParametersByPath ssm:GetParameterHistory \
               ssm:GetCommandInvocation ssm:ListCommandInvocations \
-              ssm:GetAutomationExecution ssm:DescribeAutomationStepExecutions \
+              ssm:GetAutomationExecution ssm:DescribeAutomationStepExecutions ssm:DescribeAutomationExecutions \
               ec2:GetConsoleOutput ec2:GetConsoleScreenshot; do
   if jq -e --arg a "$action" 'any(.Statement[]; .Effect == "Deny" and .Resource == "*" and (.Action | index($a)))' \
        "${PROFILES_DIR}/account_assistant_deny.json" >/dev/null \
