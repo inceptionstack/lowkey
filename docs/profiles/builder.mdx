@@ -63,6 +63,14 @@ sudo systemctl restart kirocrew-gateway
 systemctl show kirocrew-gateway -p NoNewPrivileges   # prints NoNewPrivileges=no on builder
 ```
 
+<Warning>
+**Known problem in Codex chats, on every profile.** The first try of a shell command often fails with `bwrap: Failed to make / slave: Operation not permitted`. Codex starts its own sandbox inside Kiro Crew's, and that cannot work. Codex then asks you to let it run the command outside its own sandbox. Say yes: it tries again and the command runs, still inside Kiro Crew's sandbox. A command you approve can also read the file with your OpenAI sign-in, if you have one there. In a chat on Trust it tries again without asking; Kiro Crew advises against Trust in Codex chats for that reason.
+
+If you tell Codex to run a command only once, it may stop at the error. A scheduled Codex job can stop there too and still show as a success, so read what it did. If you depend on scheduled agent jobs, install with `--kirocrew-harness claude-code` instead.
+
+Leave `agent.codex_external_sandbox` off. That mode does not keep every approval on Kiro Crew 0.17.0.
+</Warning>
+
 ## After an upgrade to Kiro Crew 0.17
 
 Three things change after the `kirocrew` pack moves a machine from an older Kiro Crew to 0.17:
