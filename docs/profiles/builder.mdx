@@ -69,13 +69,17 @@ Three things change after the `kirocrew` pack moves a machine from an older Kiro
 
 1. **Sign in to Kiro again**, if your chats run on the `kiro-cli` harness and you do not use an API key: `kirocrew kas login`. An older `kiro-cli login` does not count.
 2. **A normal chat on Claude Code now asks before a command that changes something**, `sudo` included. Before 0.17 it often ran such commands without asking. A chat you put on Trust runs them without asking, `sudo` included.
-3. **Choose for each scheduled agent job whether it may work without asking.** A job that runs an agent now stops at the first command that is more than a look-up, waits about three minutes for a yes, and then fails. Scheduled shell jobs (`--command`) and jobs on Trust are not affected.
+3. **Choose for each scheduled agent job whether it may work without asking.** In such a job, a command that is more than a look-up now waits about three minutes for a yes and is then skipped. Before 0.17, Claude Code jobs could run it. Scheduled shell jobs (`--command`) and jobs on Trust are not affected.
 
-You see such a job with a red mark and `not approved` in `kirocrew cron list` or on the Schedule page. A repeating job is paused after five failures in a row. To let one job work on its own:
+Check every scheduled agent job after the upgrade, because a job can look healthy while its real work is skipped:
+
+- Nothing in the run was allowed: the job has a red mark and `not approved` in `kirocrew cron list` and on the Schedule page.
+- Something else in the run did work: the job still shows as successful. Only the first line of its result (`kirocrew cron history <job-id>`) names the commands that did not run.
+
+Kiro Crew does not pause a repeating job for this. To let one job work on its own:
 
 ```bash
 kirocrew cron update <job-id> --approval-mode trust
-kirocrew cron resume <job-id>     # only if it was paused
 ```
 
 **The risk:** on Trust, that job runs every command without asking, and on builder that includes `sudo` and admin rights in your AWS account. It is your choice for each job; the install does not make it for you.
@@ -91,7 +95,7 @@ Kiro Crew 0.17 also has a guard of its own, on every profile: a cloud command th
 | Chat in Normal, Reads or Approve for me mode | Asks each time |
 | Chat in Trust mode | Asks once for each AWS service, then not again in that chat |
 | YOLO mode | Never asks |
-| Scheduled jobs and other runs with nobody to ask | Never asks; the command is written to the security log |
+| Scheduled jobs | This guard never asks; the command is written to the security log. The approval of the job itself (above) still applies |
 
 The install leaves this guard as Kiro Crew ships it. To turn it off, open **Settings > Security > Irreversible cloud commands** in the dashboard and press **Turn all off**. You can turn single commands back on there.
 
