@@ -35,6 +35,8 @@ mkdir -p "$WORK/bin"
 #   versions-left  present while the bucket still holds object versions
 #   bucket-gone    present once the bucket is deleted
 #   rb-fails       present to make the bucket delete fail
+#   other-files    keys in the buckets that are not lowkey's
+#   tf-bucket      the state bucket that the VPC tag names; it exists too
 cat > "$WORK/bin/aws" <<'FAKE'
 #!/usr/bin/env bash
 [[ "${1:-}" == "--no-cli-pager" ]] && shift
@@ -46,6 +48,8 @@ case "$1:${2:-}" in
   ec2:describe-vpcs)  cat "$FAKE_STATE/vpcs" ;;
   ec2:describe-instances) echo "1" ;;
   ec2:describe-tags)
+    if [[ "$*" == *tf-state-bucket* ]]; then cat "$FAKE_STATE/tf-bucket"; exit; fi
+    if [[ "$*" == *tf-state-key* ]]; then echo None; exit; fi
     vpc=$(sed -n 's/.*Name=resource-id,Values=\([^ ]*\).*/\1/p' <<< "$*")
     echo "stack-of-${vpc}" ;;
   cloudformation:describe-stack-resources)
@@ -57,9 +61,11 @@ case "$1:${2:-}" in
     echo "aws: [ERROR]: An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id x does not exist" >&2
     exit 254 ;;
   s3api:head-bucket)
-    [[ "$*" == *cfn-templates* && ! -e "$FAKE_STATE/bucket-gone" ]] || exit 254
+    [[ ! -e "$FAKE_STATE/bucket-gone" ]] || exit 254
+    [[ "$*" == *cfn-templates* || "$*" == *"--bucket $(cat "$FAKE_STATE/tf-bucket" 2>/dev/null || echo none) "* ]] || exit 254
     echo '{ "BucketArn": "arn:aws:s3:::fake", "BucketRegion": "us-east-1" }' ;;
   s3api:list-object-versions)
+    if [[ "$*" == *starts_with* ]]; then cat "$FAKE_STATE/other-files" 2>/dev/null || echo; exit; fi
     if [[ "$*" == *Versions* && -e "$FAKE_STATE/versions-left" ]]; then
       echo '{ "Objects": [ { "Key": "template.yaml", "VersionId": "v1" } ], "Quiet": true }'
     else
@@ -114,6 +120,39 @@ output=$(bash "$UNINSTALL" <<< "$ANSWERS" 2>&1) || status=$?
 assert_equals "failed bucket delete: exits 0" 0 "$status"
 assert_contains "failed bucket delete: says it is still there" "Could not delete target-cfn-templates-123456789012: it is still there" "$output"
 assert_not_contains "failed bucket delete: not reported as deleted" "Deleted bucket" "$output"
+
+# --- 2b. Only lowkey's own buckets are offered -------------------------------
+new_state otherfiles
+echo "reports/2026.csv" > "$FAKE_STATE/other-files"
+status=0
+output=$(bash "$UNINSTALL" <<< "$ANSWERS" 2>&1) || status=$?
+assert_equals "bucket with other files: exits 0" 0 "$status"
+assert_contains "bucket with other files: says it is not offered" "Not offered for deletion: target-cfn-templates-123456789012" "$output"
+assert_not_contains "bucket with other files: no question about it" "state/template resources too?" "$output"
+assert_equals "bucket with other files: nothing in it is deleted" 0 "$(calls '^s3api delete-objects')"
+assert_equals "bucket with other files: it is not deleted" 0 "$(calls '^s3 rb')"
+
+# The state bucket comes from a VPC tag. The fake has no state file, so no terraform runs.
+new_state tag-other
+printf 'vpc-one\ttarget\tterraform\tone\n' > "$FAKE_STATE/vpcs"
+echo company-data > "$FAKE_STATE/tf-bucket"
+output=$(bash "$UNINSTALL" <<< "$ANSWERS" 2>&1) || true
+assert_contains "tag names a bucket lowkey did not make: not offered" "Not offered for deletion: company-data" "$output"
+assert_equals "tag names a bucket lowkey did not make: not deleted" 0 "$(calls '^s3 rb s3://company-data')"
+
+new_state tag-own
+printf 'vpc-one\ttarget\tterraform\tone\n' > "$FAKE_STATE/vpcs"
+echo target-tfstate-123456789012 > "$FAKE_STATE/tf-bucket"
+output=$(bash "$UNINSTALL" <<< "$ANSWERS" 2>&1) || true
+assert_equals "lowkey's own state bucket: deleted" 1 "$(calls '^s3 rb s3://target-tfstate-123456789012')"
+
+# The AWS CLI's query language on answers with and without other keys.
+if python3 -c 'import jmespath' 2>/dev/null; then
+  got=$(python3 "${ROOT}/tests/helpers/bucket-query.py" "$UNINSTALL")
+  assert_equals "query: counts only keys outside lowkey's prefixes" "0 0 1 1 1 2" "$got"
+else
+  printf -- '- skipped: query check (python3 jmespath not found)\n'
+fi
 
 # --- 3. Wrong typed confirmation --------------------------------------------
 new_state wrongword

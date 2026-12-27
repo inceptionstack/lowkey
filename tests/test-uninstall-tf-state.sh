@@ -12,16 +12,20 @@ check() { if [[ "$2" == "$3" ]]; then echo "  ok: $1"; PASS=$((PASS + 1)); else 
 source <(sed -n '/^# The bucket name can come from a VPC tag/,/^# Phase: Banner/p' "$REPO_ROOT/uninstall.sh")
 
 _TF_BUCKET=b ACCOUNT_ID=123456789012; SCAN_REGION=us-east-1; _TF_KEY=lowkey/terraform.tfstate
-OWNER=123456789012; STATE=""
+OWNER=123456789012; STATE=""; NEXT_STATE=""
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 aws() {
   case "$1 $2" in
     "s3api head-bucket"|"s3api head-object") [[ " $* " == *" --expected-bucket-owner ${OWNER} "* ]] ;;
-    "s3 cp") printf '%s' "$STATE" ;;
+    "s3api get-object")
+      # The last argument is the file to write. A second read gets another state.
+      [[ " $* " == *" --expected-bucket-owner ${OWNER} "* ]] || return 1
+      printf '%s' "$STATE" > "${!#}"; STATE="$NEXT_STATE" ;;
     *) return 1 ;;
   esac
 }
 exists() { _TF_BUCKET="$1"; tf_state_exists && echo yes || echo no; }
-providers() { STATE="$1"; tf_state_providers_ok && echo yes || echo no; }
+providers() { printf '%s' "$1" > "$WORK/state"; tf_state_providers_ok "$WORK/state" && echo yes || echo no; }
 P='provider[\"registry.terraform.io/hashicorp/aws\"]'
 
 echo "terraform state checks"
@@ -47,21 +51,41 @@ for c in ' #.' ' //.' '\n'; do
 done
 check "resources in another letter case are refused" "$(providers '{"version":4,"resources":[],"Resources":[{"provider":"x"}]}')" no
 
-# The check comes before terraform and before the clone.
+# The check comes before terraform and before the clone, and terraform gets the
+# file that was checked, not a second download.
 # shellcheck disable=SC1090
 source <(sed -n '/^try_terraform_destroy() {/,/^# Strategy 3/p' "$REPO_ROOT/uninstall.sh")
-RAN="$(mktemp)"; trap 'rm -f "$RAN"' EXIT
-terraform() { echo terraform >> "$RAN"; }
-git() { echo git >> "$RAN"; return 1; }
+RAN="$WORK/ran"; : > "$RAN"
+export TMPDIR="$WORK/tmp"; mkdir "$TMPDIR"
+RED="" GREEN="" NC="" TF_RC=0
+terraform() {
+  echo "terraform $1" >> "$RAN"
+  [[ "$1" != destroy ]] || cp terraform.tfstate "$WORK/used"
+  ls ./*.tf >> "$RAN" 2>/dev/null
+  return "$TF_RC"
+}
+git() { echo git >> "$RAN"; mkdir -p "${!#}/deploy/terraform"; }
 warn() { :; }; info() { :; }
 resolve_tf_state() { :; }
 REPO_URL=x
-STATE='{"version":4,"resources":[{"provider":"provider[\"registry.terraform.io/evil/aws\"]"}]}'
-try_terraform_destroy 0; rc=$?
+BAD='{"version":4,"resources":[{"provider":"provider[\"registry.terraform.io/evil/aws\"]"}]}'
+GOOD='{"version":4,"resources":[]}'
+
+STATE="$BAD"
+(try_terraform_destroy 0 && exit; exit 1); rc=$?
 check "a refused state runs nothing" "$rc:$(cat "$RAN")" "1:"
-STATE='{"version":4,"resources":[]}'
-try_terraform_destroy 0 >/dev/null 2>&1
-check "a good state goes on to the clone" "$(cat "$RAN")" git
+check "a refused state leaves no file behind" "$(ls -A "$TMPDIR")" ""
+
+STATE="$GOOD"; NEXT_STATE="$BAD"
+(try_terraform_destroy 0 && exit; exit 1) >/dev/null 2>&1; rc=$?
+check "a good state is destroyed, with no backend file" "$rc:$(tr '\n' ' ' < "$RAN")" "0:git terraform init terraform destroy "
+check "terraform gets the state that was checked" "$(cat "$WORK/used" 2>/dev/null)" "$GOOD"
+check "no state is left behind" "$(ls -A "$TMPDIR")" ""
+
+STATE="$GOOD"; TF_RC=1
+(try_terraform_destroy 0 && exit; exit 1) >/dev/null 2>&1; rc=$?
+check "a failed terraform run is reported" "$rc" 1
+check "a failed terraform run leaves no state behind" "$(ls -A "$TMPDIR")" ""
 
 echo "passed: $PASS, failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]

@@ -63,9 +63,10 @@ require_cmd() { command -v "$1" &>/dev/null || fail "$2"; }
 # ============================================================================
 
 verify_aws_credentials() {
-  local sts_output sts_rc
-  sts_output=$(aws sts get-caller-identity 2>&1)
-  sts_rc=$?
+  local sts_output sts_rc=0
+  # "|| sts_rc=$?": without it set -e ends the script here, before the error
+  # and the hint below are shown.
+  sts_output=$(aws sts get-caller-identity 2>&1) || sts_rc=$?
   if [[ $sts_rc -ne 0 ]]; then
     warn "aws sts get-caller-identity failed:"
     warn "$sts_output"
@@ -120,12 +121,30 @@ tf_state_exists() {
     && aws s3api head-object --bucket "$_TF_BUCKET" --key "$_TF_KEY" --expected-bucket-owner "$ACCOUNT_ID" --region "$SCAN_REGION" &>/dev/null
 }
 
-# Terraform downloads and runs every provider that the state names. lowkey only
-# ever used HashiCorp's own. An unknown state version fails the check, and
-# so does a key such as "Provider": Terraform reads it, jq does not.
+# Download the state to file $1. This is the only read of its content: the file
+# that is checked is the file that terraform gets.
+fetch_tf_state() {
+  aws s3api get-object --bucket "$_TF_BUCKET" --key "$_TF_KEY" --expected-bucket-owner "$ACCOUNT_ID" \
+    --region "$SCAN_REGION" "$1" &>/dev/null
+}
+
+# Terraform downloads and runs every provider that the state in file $1 names.
+# lowkey only ever used HashiCorp's own. An unknown state version fails the
+# check, and so does a key such as "Provider": Terraform reads it, jq does not.
 tf_state_providers_ok() {
-  aws s3 cp "s3://${_TF_BUCKET}/${_TF_KEY}" - --region "$SCAN_REGION" 2>/dev/null \
-    | jq -e 'all((., .resources[]) | keys[]; test("^[a-z_]+$")) and .version == 4 and all(.resources[]?.provider; test("^(module\\.[A-Za-z0-9_-]+\\.)*provider\\[\"registry\\.terraform\\.io/hashicorp/[a-z0-9-]+\"\\](\\.[A-Za-z0-9_-]+)?$"))' &>/dev/null
+  jq -e 'all((., .resources[]) | keys[]; test("^[a-z_]+$")) and .version == 4 and all(.resources[]?.provider; test("^(module\\.[A-Za-z0-9_-]+\\.)*provider\\[\"registry\\.terraform\\.io/hashicorp/[a-z0-9-]+\"\\](\\.[A-Za-z0-9_-]+)?$"))' "$1" &>/dev/null
+}
+
+# A bucket can be offered for deletion only when lowkey alone used it: this
+# account owns it, and every object, old versions included, is under a key
+# prefix that the installer writes. A name proves little: it is built from a
+# VPC tag, and the installer also uses a bucket that already had the name.
+bucket_is_only_lowkeys() {
+  local others q="?!(starts_with(Key, 'lowkey/') || starts_with(Key, 'loki-agent/'))"
+  own_bucket_exists "$1" || return 1
+  others=$(aws s3api list-object-versions --bucket "$1" --expected-bucket-owner "$ACCOUNT_ID" --region "$SCAN_REGION" \
+    --query "[Versions[${q}].Key || \`[]\`, DeleteMarkers[${q}].Key || \`[]\`][]" --output text 2>/dev/null) || return 1
+  [[ -z "${others//[[:space:]]/}" ]]
 }
 
 # ============================================================================
@@ -549,11 +568,19 @@ try_terraform_destroy() {
   resolve_tf_state "$idx"
   tf_state_exists || { warn "TF state not found at s3://${_TF_BUCKET}/${_TF_KEY}"; return 1; }
 
-  tf_state_providers_ok || { warn "TF state cannot be read (needs jq), or names a provider that lowkey does not use. Not running terraform on it."; return 1; }
+  # In a private folder, and removed however the script ends: a state can hold
+  # secrets.
+  _TF_WORK="$(mktemp -d)" || return 1
+  trap 'rm -rf "$_TF_WORK"' EXIT
+  local state="$_TF_WORK/checked.tfstate"
+  if ! fetch_tf_state "$state" || ! tf_state_providers_ok "$state"; then
+    warn "TF state cannot be read (needs jq), or names a provider that lowkey does not use. Not running terraform on it."
+    rm -rf "$_TF_WORK"; return 1
+  fi
 
   info "Using terraform destroy (state: s3://${_TF_BUCKET}/${_TF_KEY})"
 
-  local tf_dir; tf_dir="$(mktemp -d)/lowkey"
+  local tf_dir="$_TF_WORK/lowkey"
   # deploy/terraform/ was removed from main (CloudFormation is the only deploy
   # method now). Clone the pinned legacy tag that still contains the Terraform
   # config so teardown of old Terraform-based deployments keeps working.
@@ -561,32 +588,25 @@ try_terraform_destroy() {
   info "Cloning lowkey (ref: ${tf_ref}) for Terraform config..."
   if ! git clone --depth 1 --branch "$tf_ref" "$REPO_URL" "$tf_dir" 2>&1 | tail -1; then
     warn "Could not clone legacy Terraform ref '${tf_ref}'"
-    rm -rf "$tf_dir"; return 1
+    rm -rf "$_TF_WORK"; return 1
   fi
   if ! cd "$tf_dir/deploy/terraform" 2>/dev/null; then
     warn "Legacy ref '${tf_ref}' has no deploy/terraform directory"
-    rm -rf "$tf_dir"; return 1
+    rm -rf "$_TF_WORK"; return 1
   fi
 
-  cat > backend.tf <<EOF
-terraform {
-  backend "s3" {
-    bucket         = "${_TF_BUCKET}"
-    key            = "${_TF_KEY}"
-    region         = "${SCAN_REGION}"
-    use_lockfile   = true
-    encrypt        = true
-  }
-}
-EOF
+  # The config has no backend block, so terraform reads terraform.tfstate here.
+  # The state in the bucket is left as it was: a second run after a failed
+  # destroy reads it again, and terraform skips what is already gone.
+  mv "$state" terraform.tfstate
 
   info "Initializing Terraform..."
   if ! terraform init -input=false -reconfigure >/dev/null 2>&1; then
-    warn "Terraform init failed"; cd /; rm -rf "$tf_dir"; return 1
+    warn "Terraform init failed"; cd /; rm -rf "$_TF_WORK"; return 1
   fi
 
   info "Running terraform destroy (this may take several minutes)..."
-  local log; log=$(mktemp)
+  local log="$_TF_WORK/destroy.log"
   set +e; terraform destroy -auto-approve > "$log" 2>&1; local rc=$?; set -e
 
   grep -E 'Destroying\.\.\.|Destruction complete|Destroy complete' "$log" | while IFS= read -r line; do
@@ -599,7 +619,7 @@ EOF
   if [[ $rc -ne 0 ]]; then
     warn "Terraform destroy failed:"; cat "$log"
   fi
-  rm -f "$log"; cd /; rm -rf "$tf_dir"
+  cd /; rm -rf "$_TF_WORK"
   [[ $rc -eq 0 ]]
 }
 
@@ -802,18 +822,22 @@ offer_state_cleanup() {
   for i in "${TARGETS[@]}"; do
     local wm="${WATERMARKS[$i]}"
 
-    # TF state bucket (tagged or conventional)
+    # TF state bucket. The tag may name any bucket; lowkey made only this name.
     resolve_tf_state "$i"
-    if own_bucket_exists "$_TF_BUCKET"; then
+    if [[ "$_TF_BUCKET" == "${wm}-tfstate-${ACCOUNT_ID}" ]] && bucket_is_only_lowkeys "$_TF_BUCKET"; then
       found=true; buckets+=("$_TF_BUCKET")
       echo -e "    Terraform state bucket: ${YELLOW}${_TF_BUCKET}${NC}"
+    elif own_bucket_exists "$_TF_BUCKET"; then
+      info "Not offered for deletion: ${_TF_BUCKET} (lowkey did not make it, it holds other files, or its files cannot be listed)"
     fi
 
     # CFN template bucket
     local cfn_bucket="${wm}-cfn-templates-${ACCOUNT_ID}"
-    if aws s3api head-bucket --bucket "$cfn_bucket" --region "$SCAN_REGION" &>/dev/null; then
+    if bucket_is_only_lowkeys "$cfn_bucket"; then
       found=true; buckets+=("$cfn_bucket")
       echo -e "    CFN template bucket:    ${YELLOW}${cfn_bucket}${NC}"
+    elif own_bucket_exists "$cfn_bucket"; then
+      info "Not offered for deletion: ${cfn_bucket} (it holds other files, or its files cannot be listed)"
     fi
   done
 
