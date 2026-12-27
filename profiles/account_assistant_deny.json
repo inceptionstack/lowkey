@@ -37,7 +37,19 @@
         "ssm:GetParametersByPath",
         "ssm:GetParameterHistory",
         "ssm:GetCommandInvocation",
-        "ssm:ListCommandInvocations"
+        "ssm:ListCommandInvocations",
+        "ssm:GetAutomationExecution",
+        "ssm:DescribeAutomationStepExecutions",
+        "ssm:DescribeAutomationExecutions"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyInstanceConsole",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:GetConsoleOutput",
+        "ec2:GetConsoleScreenshot"
       ],
       "Resource": "*"
     }
