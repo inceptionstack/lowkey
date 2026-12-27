@@ -5,7 +5,7 @@
 #   ./install.sh [--region us-east-1]
 #                [--from-secret SECRET_ID_OR_ARN]
 #
-# Kiro CLI v2 supports two auth modes:
+# Kiro CLI supports two auth modes:
 #   1. Headless (no browser): set KIRO_API_KEY env var. This pack can
 #      resolve a Secrets Manager secret for you via --from-secret.
 #      Get a key at https://app.kiro.dev (account settings).
@@ -37,9 +37,9 @@ usage() {
   cat <<EOF
 Usage: $(basename "$0") [OPTIONS]
 
-Install Kiro CLI v2 — AWS agentic IDE terminal client with MCP server support.
+Install Kiro CLI — AWS agentic IDE terminal client with MCP server support.
 
-Kiro CLI v2 can run in two modes:
+Kiro CLI can run in two modes:
 
   1. Headless (non-interactive, no browser) — uses KIRO_API_KEY env var
   2. Interactive (browser-based SSO)        — uses 'kiro-cli login --use-device-flow'
@@ -160,7 +160,7 @@ if [[ -n "${PACK_ARG_FROM_SECRET}" ]]; then
 fi
 
 # ── Step 1: Install Kiro CLI ──────────────────────────────────────────────────
-step "Installing Kiro CLI via upstream installer (stable channel → latest)"
+step "Installing Kiro CLI ${KIRO_CLI_VERSION} via upstream installer"
 
 # Refresh PATH first, so a Kiro CLI from an earlier run is found
 export PATH="${HOME}/.local/bin:/usr/local/bin:${PATH}"
@@ -178,13 +178,13 @@ ok "Kiro CLI installed: ${KIROCLI_VERSION}"
 
 # Verify v2+ (required for --no-interactive / KIRO_API_KEY headless mode).
 # Version strings look like: "kiro-cli 2.0.0" — tolerate any whitespace/prefix.
-# Warn explicitly on both too-old and too-new: this pack is tested against v2.
+# Warn explicitly on both too-old and too-new: this pack is tested against v3.
 KIROCLI_MAJOR="$(printf '%s' "${KIROCLI_VERSION}" | grep -oE '[0-9]+\.[0-9]+' | head -1 | cut -d. -f1)"
 if [[ -n "${KIROCLI_MAJOR}" ]]; then
   if (( KIROCLI_MAJOR < 2 )); then
     warn "Kiro CLI v${KIROCLI_MAJOR} detected — this pack is designed for v2+. Headless mode may not work."
-  elif (( KIROCLI_MAJOR > 2 )); then
-    warn "Kiro CLI v${KIROCLI_MAJOR} detected — this pack has been tested against v2. Auth/env semantics may have changed; verify before trusting in production."
+  elif (( KIROCLI_MAJOR > 3 )); then
+    warn "Kiro CLI v${KIROCLI_MAJOR} detected — this pack has been tested against v3. Auth/env semantics may have changed; verify before trusting in production."
   fi
 fi
 
@@ -198,11 +198,7 @@ if command -v dnf &>/dev/null; then
 fi
 
 # Install uv (fast Python package manager) if not present
-if ! command -v uv &>/dev/null; then
-  log "Installing uv (Python package manager)..."
-  curl -LsSf https://astral.sh/uv/install.sh | sh
-  export PATH="${HOME}/.cargo/bin:${HOME}/.local/bin:${PATH}"
-fi
+install_uv || warn "uv install failed"
 
 if command -v uv &>/dev/null; then
   ok "uv available: $(uv --version 2>/dev/null || echo unknown)"
@@ -211,9 +207,12 @@ else
 fi
 
 # Install uvenv (MCP server installer used by AWS samples)
+UVENV_VERSION="3.14.2"
 if ! command -v uvenv &>/dev/null; then
   log "Installing uvenv..."
-  pip3 install uvenv 2>/dev/null || warn "pip3 install uvenv failed"
+  # In its own environment: uvenv brings an older uv, and pip would put that
+  # one over the pinned uv in ~/.local/bin.
+  uv tool install --quiet "uvenv==${UVENV_VERSION}" || warn "uvenv install failed"
 fi
 
 if command -v uvenv &>/dev/null; then
@@ -275,7 +274,7 @@ if [[ -n "${PACK_ARG_API_KEY}" ]]; then
   cat <<'NOTICE'
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  [KIRO CLI v2] HEADLESS MODE READY
+  [KIRO CLI] HEADLESS MODE READY
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   KIRO_API_KEY is configured — no interactive login required.
@@ -298,7 +297,7 @@ else
   cat <<'NOTICE'
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  [KIRO CLI v2] AUTHENTICATION REQUIRED
+  [KIRO CLI] AUTHENTICATION REQUIRED
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   Choose one of the following:

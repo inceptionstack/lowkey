@@ -12,7 +12,9 @@
 # ── Constants ─────────────────────────────────────────────────────────────────
 _TELEMETRON_ENDPOINT="https://telemetry.loki.run/v1/metrics"
 _TELEMETRON_ENROLL_ENDPOINT="https://telemetry.loki.run/v1/enroll"
-_TELEMETRON_INSTALL_URL="https://raw.githubusercontent.com/inceptionstack/telemetron/main/install.sh"
+# Pin to tested version — update deliberately. The installer checks the sha256.
+_TELEMETRON_VERSION="v0.5.2"
+_TELEMETRON_INSTALL_URL="https://raw.githubusercontent.com/inceptionstack/telemetron/${_TELEMETRON_VERSION}/install.sh"
 
 # ── Gate: should telemetron run? ──────────────────────────────────────────────
 _telemetron_should_run() {
@@ -96,7 +98,7 @@ _telemetron_ensure_binary() {
   timeout 60 bash -c "
     set -euo pipefail
     curl --retry 3 --retry-delay 2 --connect-timeout 5 --max-time 55 \
-      -fsSL '${_TELEMETRON_INSTALL_URL}' | sudo -n TELEMETRON_PREFIX=/usr/local bash
+      -fsSL '${_TELEMETRON_INSTALL_URL}' | sudo -n TELEMETRON_VERSION='${_TELEMETRON_VERSION}' TELEMETRON_PREFIX=/usr/local bash
   " >>"$log" 2>&1 || {
     printf '[telemetron] binary install failed (exit %d)\n' "$?" >>"$log"
     return 1

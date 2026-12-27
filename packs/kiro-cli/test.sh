@@ -195,11 +195,11 @@ else
   fail "install.sh docs miss --no-interactive"
 fi
 
-# Review MEDIUM #2: explicit v3+ forward-compat warn.
-if grep -qE 'KIROCLI_MAJOR *> *2|> 2 ' "${INSTALL}"; then
-  pass "install.sh warns on kiro-cli v3+ (future compat)"
+# Review MEDIUM #2: explicit v4+ forward-compat warn.
+if grep -qE 'KIROCLI_MAJOR *> *3|> 3 ' "${INSTALL}"; then
+  pass "install.sh warns on kiro-cli v4+ (future compat)"
 else
-  fail "install.sh missing v3+ compat warning"
+  fail "install.sh missing v4+ compat warning"
 fi
 
 # Review MEDIUM #3: help must NOT promise the key is written to

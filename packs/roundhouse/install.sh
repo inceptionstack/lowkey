@@ -106,7 +106,9 @@ fi
 # ── Install Roundhouse ────────────────────────────────────────────────────────
 step "Installing Roundhouse"
 
-npm install -g @inceptionstack/roundhouse
+# Pin to tested version for stability — update deliberately
+ROUNDHOUSE_VERSION="0.7.0"
+npm install -g "@inceptionstack/roundhouse@${ROUNDHOUSE_VERSION}"
 
 # Reshim if mise is available
 if command -v mise &>/dev/null; then

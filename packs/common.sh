@@ -375,6 +375,45 @@ run_optional_sidecar() {
   ) || true
 }
 
+# ── download_verified ─────────────────────────────────────────────────────────
+# Download a file and check its sha256. Usage: download_verified <url> <sha256> <dest>
+# Returns 1, and leaves no file at <dest>, when either step fails.
+download_verified() {
+  local url="$1" sha="$2" dest="$3"
+  if curl --retry 3 --retry-delay 2 -fsSL -o "${dest}" "${url}" \
+     && echo "${sha}  ${dest}" | sha256sum -c --status -; then
+    return 0
+  fi
+  rm -f "${dest}"
+  warn "download failed or checksum mismatch: ${url}"
+  return 1
+}
+
+# ── install_uv ────────────────────────────────────────────────────────────────
+# Put the pinned uv and uvx in ~/.local/bin, unless uv is already on PATH.
+# Returns 1 when that fails. The hashes are from the release's sha256.sum:
+# update them together with the version.
+UV_VERSION="0.14.0"
+install_uv() {
+  export PATH="${HOME}/.cargo/bin:${HOME}/.local/bin:${PATH}"
+  command -v uv &>/dev/null && return 0
+  local target sha tmp rc=0
+  case "$(uname -m)" in
+    aarch64|arm64) target="aarch64-unknown-linux-gnu"; sha="8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef" ;;
+    x86_64|amd64)  target="x86_64-unknown-linux-gnu";  sha="5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9" ;;
+    *) warn "No pinned uv for $(uname -m)"; return 1 ;;
+  esac
+  log "Installing uv ${UV_VERSION}"
+  tmp="$(mktemp -d)" || return 1
+  download_verified "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${target}.tar.gz" "${sha}" "${tmp}/uv.tar.gz" \
+    && tar -xzf "${tmp}/uv.tar.gz" -C "${tmp}" \
+    && mkdir -p "${HOME}/.local/bin" \
+    && install -m 0755 "${tmp}/uv-${target}/uv" "${tmp}/uv-${target}/uvx" "${HOME}/.local/bin/" \
+    || rc=1
+  rm -rf "${tmp}"
+  return "${rc}"
+}
+
 # ── install_aws_toolkit_skills ────────────────────────────────────────────────
 # Install AWS Agent Toolkit skills into an agent's skills directory.
 # Usage: install_aws_toolkit_skills <target_dir>
@@ -388,6 +427,7 @@ run_optional_sidecar() {
 # in "/", where the pack's user cannot write. So it runs in a private staging
 # directory beside the target, and each skill is then copied to
 # <target_dir>/<skill-name>/SKILL.md, the one layout every agent reads.
+SKILLS_CLI_VERSION="1.12.2"
 install_aws_toolkit_skills() {
   local target_dir="$1"
   local toolkit_repo="aws/agent-toolkit-for-aws"
@@ -408,7 +448,7 @@ install_aws_toolkit_skills() {
   if command -v npx &>/dev/null; then
     log "Installing AWS Agent Toolkit skills via npx → ${target_dir}"
     local rc=0
-    (cd "${stage}" && HOME="${home}" npx --yes skills add "${toolkit_repo}/${toolkit_skills_path}" --yes) \
+    (cd "${stage}" && HOME="${home}" npx --yes "skills@${SKILLS_CLI_VERSION}" add "${toolkit_repo}/${toolkit_skills_path}" --yes) \
       > "${stage}/npx.log" 2>&1 || rc=$?
     if [[ "${rc}" -eq 0 ]] && _toolkit_skills_copy "${stage}/.agents/skills" "${target_dir}"; then
       installed=1
@@ -517,7 +557,7 @@ pack_aws_default_profile() {
 # Writes ~/.kiro/agents/aws-mcp.json (kiro format) or ~/.config/mcp/aws.json.
 # Usage: install_aws_mcp_proxy <region> [<config_path>]
 # Requires: uv (installed by kiro-cli step 2 or present on system)
-MCP_PROXY_VERSION="1.6.3"
+MCP_PROXY_VERSION="2.0.3"
 install_aws_mcp_proxy() {
   local region="${1:-us-east-1}"
   local config_path="${2:-}"
@@ -561,38 +601,33 @@ MCPJSON
 }
 
 # ── kiro_cli_install ──────────────────────────────────────────────────────────
-# Install Kiro CLI with the upstream installer, also on a box that has it.
+# Install the pinned Kiro CLI with the upstream installer, also on a box that
+# has an older one. The installer checks the package's sha256.
 #
 # The upstream installer asks on a terminal before it replaces an existing
 # install, and exits 1 when there is no terminal (SSM run-command, cloud-init).
 # A second pack run used to stop there. So:
-#   - already at the stable channel's latest version → nothing is installed
-#   - older, or version unknown                      → replaced with --force
-#   - present, but the latest version cannot be read → kept as it is
+#   - at the pinned version or newer (it can update itself) → left alone
+#   - older, or version unknown                             → replaced with --force
 #
 # Usage: kiro_cli_install [RUNNER...]
 #   RUNNER: the command that runs the installer script (default: bash),
 #           for example: sudo -H -u ec2-user bash
 KIRO_CLI_INSTALLER_URL="${KIRO_CLI_INSTALLER_URL:-https://cli.kiro.dev/install}"
-KIRO_CLI_MANIFEST_URL="${KIRO_CLI_MANIFEST_URL:-https://prod.download.cli.kiro.dev/stable/latest/manifest.json}"
+# Pin to tested version for stability — update deliberately
+KIRO_CLI_VERSION="3.14.0"
 kiro_cli_install() {
   local -a runner=("$@")
   [[ ${#runner[@]} -gt 0 ]] || runner=(bash)
-  local semver='[0-9]+\.[0-9]+\.[0-9]+' have="" want=""
+  local have=""
 
   if command -v kiro-cli &>/dev/null; then
-    have="$(kiro-cli --version 2>/dev/null | grep -oE "${semver}" | head -1 || true)"
-    want="$(curl -fsSL --retry 2 --max-time 30 "${KIRO_CLI_MANIFEST_URL}" 2>/dev/null \
-      | grep -oE "\"version\"[[:space:]]*:[[:space:]]*\"${semver}\"" | head -1 | grep -oE "${semver}" || true)"
-    if [[ -z "${want}" ]]; then
-      warn "Could not read the latest Kiro CLI version — keeping the installed one (${have:-unknown})"
+    have="$(kiro-cli --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+    if [[ -n "${have}" && "$(printf '%s\n%s\n' "${have}" "${KIRO_CLI_VERSION}" | sort -V | tail -1)" == "${have}" ]]; then
+      ok "Kiro CLI ${have} already installed (pinned: ${KIRO_CLI_VERSION}) — not reinstalled"
       return 0
     fi
-    if [[ -n "${have}" && "$(printf '%s\n%s\n' "${have}" "${want}" | sort -V | tail -1)" == "${have}" ]]; then
-      ok "Kiro CLI ${have} already installed (latest: ${want}) — not reinstalled"
-      return 0
-    fi
-    log "kiro-cli ${have:-unknown} installed, latest is ${want} — upgrading"
+    log "kiro-cli ${have:-unknown} installed, wanted ${KIRO_CLI_VERSION} — upgrading"
   fi
 
   local script; script="$(mktemp /tmp/install-kiro-cli.XXXXXX)"
@@ -600,7 +635,7 @@ kiro_cli_install() {
   curl -fsSL "${KIRO_CLI_INSTALLER_URL}" -o "${script}" || { rm -f "${script}"; return 1; }
   # --force: replace without asking. On a box without Kiro CLI it changes nothing.
   local rc=0
-  "${runner[@]}" "${script}" --force || rc=$?
+  "${runner[@]}" "${script}" --version "${KIRO_CLI_VERSION}" --force || rc=$?
   rm -f "${script}"
   return "${rc}"
 }

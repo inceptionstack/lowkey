@@ -519,7 +519,7 @@ else
 fi
 
 # uv is ensured for the plugin-bundled MCP server
-if grep -q 'astral.sh/uv/install.sh' "${INSTALL}"; then
+if grep -qE '^ *install_uv( |$)' "${INSTALL}"; then
   pass "install.sh ensures uv is available for plugin MCP server"
 else
   fail "install.sh missing uv bootstrap (plugin MCP server needs uvx)"
@@ -527,7 +527,7 @@ fi
 
 # Done marker is the last step (after plugins/skills/uv)
 LAST_MARKER_LINE="$(grep -n 'write_done_marker' "${INSTALL}" | tail -1 | cut -d: -f1)"
-LAST_UV_LINE="$(grep -n 'astral.sh/uv' "${INSTALL}" | tail -1 | cut -d: -f1)"
+LAST_UV_LINE="$(grep -nE '^ *install_uv( |$)' "${INSTALL}" | tail -1 | cut -d: -f1)"
 if [[ -n "${LAST_MARKER_LINE}" && -n "${LAST_UV_LINE}" && "${LAST_MARKER_LINE}" -gt "${LAST_UV_LINE}" ]]; then
   pass "write_done_marker runs after all install steps"
 else

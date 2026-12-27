@@ -339,7 +339,7 @@ ok "Auto-launch block written to ${BASHRC}"
 
 # §12a.6: Only reference/enable openclaw-gateway when primary=openclaw
 if [[ "${PRIMARY}" == "openclaw" ]]; then
-  if systemctl is-enabled openclaw-gateway.service >/dev/null 2>&1; then
+  if systemctl --user is-enabled openclaw-gateway.service >/dev/null 2>&1; then
     ok "openclaw-gateway service is enabled (primary=openclaw)"
   else
     warn "openclaw-gateway service not found (primary=openclaw)"

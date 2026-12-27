@@ -1,7 +1,7 @@
 # Kiro CLI shell profile — sourced by bootstrap for .bashrc and /etc/profile.d
 # Defines aliases and a welcome banner for the kiro-cli pack.
 #
-# Kiro CLI v2 supports two auth modes. This profile is auth-mode-aware:
+# Kiro CLI supports two auth modes. This profile is auth-mode-aware:
 #   - If ~/.kiro/env exists → headless mode is configured; banner reflects that.
 #   - Otherwise            → show the interactive-login reminder.
 
