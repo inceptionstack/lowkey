@@ -31,7 +31,7 @@ exec > >(tee "$LOGFILE") 2>&1
 MASK_RULES="$(cat "$(dirname "${BASH_SOURCE[0]}")/mask-log.sed" 2>/dev/null || true)"
 publish_setup_log() {
   local text
-  [[ -n "${MASK_RULES}" ]] || return 0
+  [[ "${MASK_RULES}" == *"# end of rules" ]] || return 0
   text="$(set -o pipefail; LC_ALL=C sed -E "${MASK_RULES}" "${LOGFILE}" 2>/dev/null | tail -c 4000 | tail -n +2)" || return 0
   timeout 15 aws ssm put-parameter --name "/loki/setup-log" --value "${text}" \
     --type String --overwrite --region "${STACK_REGION:-${REGION:-us-east-1}}" >/dev/null 2>&1 || true

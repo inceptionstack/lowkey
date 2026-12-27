@@ -4091,6 +4091,7 @@ deploy_cfn_stack() {
     --query 'Stacks[0].Outputs[?OutputKey==`InstanceId`].OutputValue' --output text)
   PUBLIC_IP=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$DEPLOY_REGION" \
     --query 'Stacks[0].Outputs[?OutputKey==`PublicIp`].OutputValue' --output text)
+  INSTANCE_ID=$(screen_line "$INSTANCE_ID"); PUBLIC_IP=$(screen_line "$PUBLIC_IP")
 }
 
 # Print the stack's events that the state file $3 does not list yet, oldest
@@ -4248,7 +4249,7 @@ ensure_ssm_session_document() {
 # the output, so the machine masks known secrets first. Fails without the rules.
 box_log_command() {
   local rules
-  rules=$(cat "${CLONE_DIR}/deploy/mask-log.sed" 2>/dev/null) && [[ -n "$rules" ]] || return 1
+  rules=$(cat "${CLONE_DIR}/deploy/mask-log.sed" 2>/dev/null) && [[ "$rules" == *"# end of rules" ]] || return 1
   jq -nc --arg rules "$rules" '{commands: ["LC_ALL=C sed -E \u0027" + $rules
     + "\u0027 /var/log/loki-bootstrap.log 2>/dev/null | tail -c 20000 | tail -n +2 | grep . || echo LOG_NOT_FOUND"]}'
 }
@@ -4460,6 +4461,7 @@ show_complete() {
     local cf_url=""
     cf_url=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$DEPLOY_REGION" \
       --query 'Stacks[0].Outputs[?OutputKey==`KiroCrewDashboardUrl`].OutputValue' --output text 2>/dev/null) || cf_url=""
+    cf_url=$(screen_line "$cf_url")
     local dash_base=""
     if [[ -n "$cf_url" && "$cf_url" != "None" ]]; then
       dash_base="$cf_url"
@@ -4628,7 +4630,7 @@ _build_proposed_name() {
   _RENAME_WAS_TRUNCATED=false
   _RENAME_PROPOSED=""
 
-  sanitized=$(_sanitize_account_name "$current_name")
+  sanitized=$(_sanitize_account_name "$(screen_line "$current_name")")
   if [[ -z "$sanitized" ]]; then
     _RENAME_PROPOSED="Lowkey-${ACCOUNT_ID}"
   else
@@ -5253,7 +5255,9 @@ main() {
     local stack_outputs="" pool_id="" client_id="" domain="" admin_email="" admin_password="" secret_arn="" dashboard_url=""
     stack_outputs=$(aws cloudformation describe-stacks --stack-name "${STACK_NAME}" \
       --region "$DEPLOY_REGION" --output json 2>/dev/null || echo '{}')
-    stack_outputs=$(printf '%s' "$stack_outputs" | jq -r '.Stacks[0].Outputs // []' 2>/dev/null || echo '[]')
+    # Printed below, so without control characters, like screen_line.
+    stack_outputs=$(printf '%s' "$stack_outputs" | jq -r '.Stacks[0].Outputs // []
+      | map(.OutputValue |= gsub("[\\p{Cc}\\p{Cf}\\\\]+"; " "))' 2>/dev/null || echo '[]')
     if [[ -n "$stack_outputs" && "$stack_outputs" != "null" && "$stack_outputs" != "[]" ]]; then
       pool_id=$(printf '%s' "$stack_outputs" | jq -r '.[] | select(.OutputKey=="WebUICognitoPoolId") | .OutputValue' 2>/dev/null || true)
       client_id=$(printf '%s' "$stack_outputs" | jq -r '.[] | select(.OutputKey=="WebUICognitoClientId") | .OutputValue' 2>/dev/null || true)
@@ -5264,7 +5268,7 @@ main() {
       if [[ -n "$secret_arn" && "$secret_arn" != "null" ]]; then
         admin_password=$(aws secretsmanager get-secret-value --secret-id "$secret_arn" \
           --region "$DEPLOY_REGION" --query SecretString --output text 2>/dev/null \
-          | jq -r '.password // empty' 2>/dev/null || true)
+          | jq -r '.password // empty | gsub("\\p{Cc}"; "")' 2>/dev/null || true)
       fi
       if [[ -n "$admin_email" && "$admin_email" != "null" ]]; then
         echo ""
@@ -5279,7 +5283,7 @@ main() {
           "  Client:    ${client_id}" \
           "  Domain:    ${domain}" \
           "" \
-          "  Edge Lambda: ${EDGE_LAMBDA_VERSION_ARN}" \
+          "  Edge Lambda: $(screen_line "$EDGE_LAMBDA_VERSION_ARN")" \
           "  Edge Region: us-east-1" \
           "  Edge Stack:  ${ENV_NAME}-edge-stack" \
           "" \

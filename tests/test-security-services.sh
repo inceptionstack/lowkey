@@ -206,6 +206,8 @@ assert_not_contains "a skipped service is not called on" "IAM Access Analyzer" "
 
 report 'RESULT="SecurityHub:SKIPPED, GuardDuty:SKIPPED, Inspector:SKIPPED, AccessAnalyzer:SKIPPED, Config:SKIPPED"'
 assert_eq "all five off: says nothing" "FAILED []" "$OUT"
+report 'RESULT="Other\\033[2J:OK"'
+assert_contains "a result cannot send an escape" "Security services on: Other0332J" "$OUT"
 report 'RESULT="None"'
 assert_eq "no such output (personal_assistant): says nothing" "FAILED []" "$OUT"
 report 'RESULT=""; AWS_RC=255'

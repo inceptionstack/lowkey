@@ -347,14 +347,13 @@ assert_not_contains "the cut first line is not sent" "first line" "$SENT"
 } > "${WORK}/command.sh"
 "$TEST_BASH" "${WORK}/command.sh" "$REPO_ROOT" | jq -r '.commands[0]' \
   | sed "s#/var/log/loki-bootstrap.log#${WORK}/log#" > "${WORK}/remote.sh"
-# out <lines>: what both send for these lines, or "differ".
-out() {
-  local a b
-  printf '%s\n' "$1" > "${WORK}/lines"; run_box exit
-  a="${SENT#*the real reason$'\n'}"; a="${a%% --type String*}"
-  printf 'cut\n%s\n' "$1" > "${WORK}/log"; b=$(sh "${WORK}/remote.sh")
-  if [[ "$a" == "$b" ]]; then printf '%s' "$a"; else printf 'differ: %s | %s' "$a" "$b"; fi
-}
+# out <lines>: what the Run Command returns for these lines.
+out() { printf 'cut\n%s\n' "$1" > "${WORK}/log"; sh "${WORK}/remote.sh"; }
+# The parameter gets the same text. (One run of box.sh takes a second.)
+grep -E '^(hide|keep)' "${REPO_ROOT}/tests/helpers/mask-log-cases.txt" | grep -v '\\[en]' > "${WORK}/lines"; run_box exit
+SENT="${SENT#*the real reason$'\n'}"
+assert_eq "both ways out send the same text" "$(out "$(cat "${WORK}/lines")" | tail -n 5)" "$(tail -n 5 <<<"${SENT%% --type String*}")"
+assert_not_contains "and it is masked" "LEAK" "$SENT"
 masked() { assert_eq "masked on the machine: $1" "$3" "$(out "$2")"; }
 kept() { assert_eq "stays readable: $1" "$2" "$(out "$2")"; }
 KEY_BEGIN="-----BEGIN PRIVATE"" KEY-----" KEY_END="-----END PRIVATE"" KEY-----"
@@ -417,10 +416,27 @@ kept "paths, versions and ports" "npm:string-width@^4 /opt/lowkey/packs/roundhou
 kept "a prompt before the failure" $'Kiro API key:\n[FAIL]  05:08:19 Pack x install failed'
 kept "a message after a name" $'Could not read token:\n  permission denied'
 
-RULES=/nonexistent run_box exit
-assert_eq "no rules: no log is sent" "signal " "$ORDER"
-echo 's/broken' > "${WORK}/broken.sed"; RULES="${WORK}/broken.sed" run_box exit
-assert_eq "broken rules: no log is sent" "signal " "$ORDER"
+# One case per line: hide or keep, a tab, the text. After it comes a failure
+# line of our own log, which must always stay.
+OUR_LINE='[FAIL]  05:08:19 Pack x install failed'
+while IFS=$'\t' read -r want text; do
+  [[ "$want" == hide || "$want" == keep ]] || continue
+  text="${text//\\e/$ESC}"; text="${text//\\n/$'\n'}"
+  if [[ "$want" == keep ]]; then kept "${text:0:60}" "$text"$'\n'"$OUR_LINE"; continue; fi
+  masked_text=$(out "$text"$'\n'"$OUR_LINE")
+  assert_not_contains "masked: ${text:0:60}" "LEAK" "$masked_text"
+  assert_eq "our own line stays after it" "$OUR_LINE" "${masked_text##*$'\n'}"
+done < "${REPO_ROOT}/tests/helpers/mask-log-cases.txt"
+
+echo 's/broken' > "${WORK}/broken.sed"
+echo '# end of rules' >> "${WORK}/broken.sed"
+head -n 20 "$RULES" > "${WORK}/half.sed"
+for bad in /nonexistent "${WORK}/broken.sed" "${WORK}/half.sed"; do
+  RULES="$bad" run_box exit
+  assert_eq "rules ${bad##*/}, a failed pack: no log is sent" "3:signal " "$RC:$ORDER"
+  RULES="$bad" run_box err
+  assert_eq "rules ${bad##*/}, a failed command: no log, bootstrap signals" "1:signal signal " "$RC:$ORDER"
+done
 assert_eq "no rules: no Run Command" "1:" \
   "$(rc=0; o=$("$TEST_BASH" "${WORK}/command.sh" /nonexistent) || rc=$?; echo "$rc:$o")"
 assert_eq "the rules hold no single quote" "0" "$(grep -c "'" "$RULES" || true)"
@@ -441,6 +457,15 @@ assert_eq "a line break, a carriage return" "  ✓ a b c  [5s]" "$(step_line $'a
 assert_eq "C1 and right-to-left" "  ✓ a2Jbc  [5s]" "$(step_line "a${C1}2Jb${BIDI}c")"
 assert_eq "at most 200 characters" "  ✓ $(printf 'ab %.0s' $(seq 1 66))ab  [5s]" "$(step_line "$(printf 'ab %.0s' $(seq 1 900))")"
 assert_eq "a tag" "a  033[2J b [2Jc" "$("$TEST_BASH" "${WORK}/step.sh" screen_line 'a \033[2J '"b${ESC}[2Jc")"
+# Stack outputs: the real lines that read them, with an answer that holds escapes.
+{
+  cat "${WORK}/step.sh" | sed '$d'
+  printf 'STACK_NAME=s; DEPLOY_REGION=r\naws() { printf "%%s\\n" "x\\\\033[2J${ESC}[2J"; }\n'
+  sed -n '/^  INSTANCE_ID=\$(aws/,/^}/p' "$INSTALL_SH" | sed '$d'
+  sed -n '/^    cf_url=\$(aws/,/screen_line/p' "$INSTALL_SH"
+  printf 'printf "%%b|" "$INSTANCE_ID" "$PUBLIC_IP" "$cf_url"\n'
+} > "${WORK}/outputs.sh"
+assert_eq "stack outputs" "x 033[2J [2J|x 033[2J [2J|x 033[2J [2J|" "$(ESC="$ESC" "$TEST_BASH" "${WORK}/outputs.sh")"
 # All real step texts of the packs come through whole.
 steps=$(grep -hoE '^ *step "[^"$]*"' "$BOOTSTRAP_SH" "$REPO_ROOT"/packs/*/install.sh | sed 's/^ *step "//; s/"$//')
 assert_eq "real step texts do not change" "$steps" \
