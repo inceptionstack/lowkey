@@ -339,6 +339,28 @@ else
   ok "exec-approvals.json already exists — skipping"
 fi
 
+# ── Install AWS Agent Toolkit plugins ─────────────────────────────────────────
+# Before the gateway starts, and with an older one stopped: OpenClaw updates no
+# plugin while a gateway runs, and loads a new one only at the next start.
+# They come from AWS's own marketplace. OpenClaw refuses the whole
+# claude-plugins-official marketplace, and they are not on npm or ClawHub.
+# --accept-capabilities: both bring skills; aws-core also brings the AWS MCP
+# server (started with uvx, see below).
+step "Installing AWS Agent Toolkit plugins"
+gateway_service() { XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user "$1" openclaw-gateway.service 2>/dev/null || true; }
+trap 'gateway_service start' EXIT   # a run that ends before the start below leaves the box as it was
+gateway_service stop
+for plugin in aws-core aws-agents; do
+  if [[ -d "${HOME}/.openclaw/extensions/${plugin}" ]] \
+     && openclaw plugins update "${plugin}" --accept-capabilities; then
+    ok "Plugin ready: ${plugin}"
+  elif openclaw plugins install "${plugin}" --marketplace aws/agent-toolkit-for-aws --force --accept-capabilities; then
+    ok "Plugin installed: ${plugin}"
+  else
+    warn "${plugin} plugin install failed (non-fatal)"
+  fi
+done
+
 # ── Install systemd user service ──────────────────────────────────────────────
 step "Installing systemd user service"
 
@@ -374,6 +396,7 @@ systemctl --user enable openclaw-gateway.service
 # Stop first if already running (idempotent restart)
 systemctl --user stop openclaw-gateway.service 2>/dev/null || true
 systemctl --user start openclaw-gateway.service
+trap - EXIT
 
 # Wait for service to settle
 sleep 3
@@ -386,24 +409,11 @@ fi
 
 
 
-# ── Install AWS Agent Toolkit plugin + skills ──────────────────────────────
-step "Installing AWS Agent Toolkit"
-if openclaw plugins list 2>/dev/null | grep -q "aws-core"; then
-  openclaw plugins update aws-core \
-    && ok "Plugin updated: aws-core" \
-    || warn "aws-core plugin update failed (non-fatal)"
-else
-  openclaw plugins install "aws-core@claude-plugins-official" \
-    && ok "Plugin installed: aws-core" \
-    || warn "aws-core plugin install failed (non-fatal)"
-fi
-if openclaw plugins list 2>/dev/null | grep -q "aws-agents"; then
-  openclaw plugins update aws-agents 2>/dev/null || true
-else
-  openclaw plugins install "aws-agents@claude-plugins-official" 2>/dev/null \
-    && ok "Plugin installed: aws-agents" \
-    || warn "aws-agents plugin install skipped (non-fatal)"
-fi
+# The aws-core plugin starts its AWS MCP server with uvx, at the first chat.
+install_uv || warn "uv install failed: the AWS MCP server will not start (non-fatal)"
+
+# ── Install AWS Agent Toolkit skills ───────────────────────────────────────
+step "Installing AWS Agent Toolkit skills"
 SKILLS_DIR="${HOME}/.openclaw/workspace/skills"
 install_aws_toolkit_skills "${SKILLS_DIR}"
 

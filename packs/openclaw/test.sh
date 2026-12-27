@@ -509,6 +509,31 @@ out="$(copies 1)"
 [[ "$out" == warn*'"botToken":"OLD"'*FINISHED ]] \
   && pass "gateway does not answer: every copy stays as it was" || fail "copies, no gateway: $out"
 
+# ── Test: AWS Agent Toolkit plugins ───────────────────────────────────────────
+header "Test: AWS Agent Toolkit plugins"
+
+PLUGINS="$(block '# ── Install AWS Agent Toolkit plugins' '# ── Install systemd user service')"
+# plugins <command that fails, or ""> <installed plugin or ""> — what was called, and the messages.
+plugins() {
+  local h; h="$(mktemp -d)"; [[ -z "$2" ]] || mkdir -p "$h/.openclaw/extensions/$2"
+  HOME="$h" bash -c 'set -euo pipefail
+    step() { :; }; ok() { echo "ok"; }; warn() { echo "warn"; }; systemctl() { echo "$2 gateway"; }
+    bad="$2"; openclaw() { echo "$*"; [[ -z "$bad" || "$2" != $bad ]]; }
+    eval "$1"; echo FINISHED; [[ "$bad" == die ]] || trap - EXIT' _ "${PLUGINS}" "$1" 2>&1 | tr '\n' ';'
+  rm -rf "$h"
+}
+M="--marketplace aws/agent-toolkit-for-aws --force --accept-capabilities"
+A="plugins install aws-agents $M;ok;FINISHED;"
+[[ "$(plugins "" "")" == "stop gateway;plugins install aws-core $M;ok;$A" ]] \
+  && pass "new box: both plugins come from AWS's marketplace, before the gateway starts" || fail "plugins, new box: $(plugins "" "")"
+[[ "$(plugins "" aws-core)" == "stop gateway;plugins update aws-core --accept-capabilities;ok;$A" ]] \
+  && pass "a plugin that is there is updated, with the gateway stopped" || fail "plugins, re-run: $(plugins "" aws-core)"
+[[ "$(plugins update aws-core)" == *"plugins update aws-core --accept-capabilities;plugins install aws-core $M;ok;$A" ]] \
+  && pass "a half-installed plugin is installed again" || fail "plugins, half-installed: $(plugins update aws-core)"
+[[ "$(plugins '*' "")" == *";warn;"*"FINISHED;" ]] \
+  && [[ "$(plugins die "")" == *"FINISHED;start gateway;" ]] \
+  && pass "a plugin that fails is a warning; a run that ends early starts the gateway again" || fail "plugins, failing: $(plugins '*' "")"
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 header "Summary"
 printf "  ${GREEN}Passed:${NC}  %d\n" "$PASS"
