@@ -67,7 +67,7 @@ jobs:
           persist-credentials: false
 
       - name: Install test prereqs
-        run: python3 -m pip install --quiet pyyaml==6.0.3
+        run: python3 -m pip install --quiet pyyaml==6.0.5
 
       - name: Run ${{ matrix.test }}
         run: |

@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
 
       - name: Install PyYAML
-        run: python3 -m pip install --quiet pyyaml==6.0.3
+        run: python3 -m pip install --quiet pyyaml==6.0.5
 
       - name: sync-registry --check
         run: bash scripts/sync-registry --check
