@@ -141,8 +141,8 @@ kirocrew_harness_sandbox_floor() {
 # only one around Codex. In its read-only mode Codex starts a second sandbox
 # (bwrap) inside Kiro Crew's, whose seccomp filter refuses the mount, so the
 # first try of every command fails ("bwrap: Failed to make / slave").
-# In external-sandbox mode Codex starts none and asks Kiro Crew before each
-# command it does not count as a plain read. Kiro Crew refuses to start Codex
+# In external-sandbox mode Codex starts none and asks Kiro Crew before a
+# command (upstream: except plain reads). Kiro Crew refuses to start Codex
 # when its own sandbox is off, so Codex never runs without one.
 # An owner who set the option to false keeps that.
 kirocrew_harness_codex_one_sandbox() {
