@@ -1771,11 +1771,12 @@ clean_remote_text() {
     | gsub("\u001b\\[[0-?]*[ -/]*[@-~]"; "") | gsub("\u001b[ -/]+[0-~]"; "")
     | gsub("\r"; "\n") | gsub("[\t\\p{Zs}]"; " ")
     | split("\n") | map(gsub("[\\p{Cc}\\p{Cf}]"; "")) | join("\n")
+    | gsub("(?<c>[-= ])\\k<c>{99,}"; .c * 3)   # rulers: slow in the rules below
     | gsub("\\\\+(?<q>[\"\u0027])"; .q)' <<<"$1" 2>/dev/null) || return 1
   text=$(export LC_ALL=C; _log_redact "$text" 2>/dev/null) || return 1
   jq -Rrs '
       ("(?<k>(?:(?:api|access|private)[ _-]*key|passw|passphrase|(?<![a-z])pwd|credential|session|cookie"
-       + "|authorization|bearer|x-amz-|secret(?!smanager:[a-z]+\\b)|token)[\\w-]*[\"\u0027]?") as $name
+       + "|authorization|bearer|x-amz-|secret(?!smanager:[a-z]+\\b)|token)[\\w-]*(?: provided)?[\"\u0027]?") as $name
     | "[link removed]" as $link
     # Not a secret: max_tokens with a number. Hidden from the rules, put back last.
     | gsub("max_tokens(?<v>[\"\u0027]? *[:=] *[0-9]+\\b)"; "\u0001" + .v)
@@ -1793,13 +1794,13 @@ clean_remote_text() {
     | gsub("(?=[\\w+/=-]*[0-9])(?=[\\w+/=-]*[A-Z])(?=[\\w+/=-]*[a-z])[\\w+/=-]{40,}"; "<redacted>")
     # Secrets by name.
     | gsub($name + "(?: *(?:[:=]|%3D)| +is +(?!(?:required|missing|invalid|empty|expired|wrong|not)(?:[ .,\n]|\\z))))"
-        + "(?:[ \"\u0027|>{\\[-]*\n(?!\\[FAIL\\])\\s*[^\n]*|[^\n]*)"; .k + " <redacted>"; "i")
+        + "(?:[ \"\u0027|>{\\[-]*\n(?!\\s*(?:\\[FAIL\\]|✗))\\s*[^\n]*|[^\n]*)"; .k + " <redacted>"; "i")
     | gsub($name + " +)(?=\\S*[0-9])\\S{6,}"; .k + "<redacted>"; "i")
-    | gsub("(?<k>--[\\w-]*(?:key|token|secret|passw|credential)[\\w-]* +|bearer +|(?<!\\S)-[up] +(?![/~.$]))\\S{4,}"; .k + "<redacted>"; "i")
+    | gsub("(?<k>--[\\w-]*(?:key|token|secret|passw|credential)[\\w-]* +|bearer +|\\bkey +(?=\\S*[0-9])(?=\\S{12})|(?<!\\S)-[up] +(?![/~.$]))\\S{4,}"; .k + "<redacted>"; "i")
     | gsub("\u0001"; "max_tokens")' <<<"$text" 2>/dev/null
 }
 
-# show_box_failure ENV_NAME REGION SINCE — print the failure lines, at most 5,
+# show_box_failure ENV_NAME REGION SINCE — print the failure lines, at most 10,
 # of the setup log that this install's machine sent to the SSM parameter
 # /loki/setup-log. SINCE is the start of this deploy, UTC, as 2026-01-31T12:00:00.
 # All installs in the account share the parameter, so take only a version that
@@ -1818,14 +1819,12 @@ show_box_failure() {
           | select(.LastModifiedDate | type == "string"
               and test("^[0-9-]{10}T[0-9:]{8}([.][0-9]+)?([+]00:00|Z)$") and .[0:19] >= $since)]
         | max_by(.Version) | .Value // empty' 2>/dev/null) || return 0
-  # The machine sends the last 4000 bytes, so the first line can be the rest of
-  # a cut token that no pattern knows. Leave that line out.
-  [[ "$raw" == *$'\n'* ]] || return 0
-  text=$(clean_remote_text "${raw#*$'\n'}") || return 0
+  [[ -n "$raw" ]] || return 0
+  text=$(clean_remote_text "$raw") || return 0
   # Only lines that name a failure: any other line can hold a secret that no
   # pattern knows, and does not help.
-  text=$(grep -iE '^ *(✗|\[FAIL\])|error|fatal|fail|denied|unauthorized|forbidden|refused|invalid|not (found|authorized|allowed)|no such|unable|cannot|could not|timed out|exception' \
-    <<<"$text" | tail -n 5) || return 0
+  text=$(grep -iE '^ *(✗|\[FAIL\])|error|fatal|fail|denied|unauthorized|forbidden|refused|invalid|not (found|authorized|allowed)|no such|unable|cannot|could not|timed? ?out|exception|killed|no space' \
+    <<<"$text" | tail -n 10) || return 0
 
   # bootstrap.sh writes one of these lines last when it fails.
   if grep -qE '^\[FAIL\].*(exited unexpectedly|install failed|not found)' <<<"$text"; then
@@ -4262,13 +4261,13 @@ wait_for_bootstrap() {
       printf '  %b %s\n' "${BOLD}Step:${NC}" "$fail_step"
       show_box_failure "$ENV_NAME" "$DEPLOY_REGION" "$DEPLOY_STARTED_AT"
 
-      # Auto-fetch full bootstrap log via SSM
+      # Auto-fetch the end of the bootstrap log via SSM, which returns the first 24000 characters
       echo ""
-      info "Fetching full bootstrap log from instance..."
+      info "Fetching the end of the bootstrap log from the instance..."
       local log_cmd_id
       log_cmd_id=$(aws ssm send-command --instance-ids "$INSTANCE_ID" \
         --document-name AWS-RunShellScript \
-        --parameters 'commands=["sed -E \"s/token=[A-Za-z0-9_.-]+/token=***/g\" /var/log/loki-bootstrap.log 2>/dev/null || echo LOG_NOT_FOUND"]' \
+        --parameters 'commands=["sed -E \"s/token=[A-Za-z0-9_.-]+/token=***/g\" /var/log/loki-bootstrap.log 2>/dev/null | tail -c 20000 | tail -n +2 | grep . || echo LOG_NOT_FOUND"]' \
         --region "$DEPLOY_REGION" --output text --query 'Command.CommandId' 2>/dev/null || echo "")
       if [[ -n "$log_cmd_id" ]]; then
         sleep 8
@@ -4280,7 +4279,7 @@ wait_for_bootstrap() {
         if [[ -n "$full_log" && "$full_log" != "LOG_NOT_FOUND" ]]; then
           local log_file; log_file=$(mktemp "/tmp/loki-bootstrap-${INSTANCE_ID}.XXXXXX")
           echo "$full_log" > "$log_file"
-          ok "Full bootstrap log saved to: ${log_file} (known secrets and links removed)"
+          ok "End of the bootstrap log saved to: ${log_file} (known secrets and links removed)"
         else
           warn "Could not retrieve bootstrap log via SSM"
           show_ssm_help "$INSTANCE_ID"

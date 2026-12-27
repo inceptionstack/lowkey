@@ -185,7 +185,7 @@ run_deploy() {
 }
 
 LAST=$'[FAIL]  05:08:19 Pack \'roundhouse\' install failed'
-REASON=$'error cut-line\n[STEP 26/27] 05:08:17 Running headless Telegram setup\nunknown shape: hunter-two\n'"${ESC}[31m✗${ESC}[0m"$' Telegram API getMe failed: Unauthorized (token: 1234...st00)\n    at telegramApi (telegram.ts:44)\n'"$LAST"
+REASON=$'[STEP 26/27] 05:08:17 Running headless Telegram setup\nunknown shape: hunter-two\n'"${ESC}[31m✗${ESC}[0m"$' Telegram API getMe failed: Unauthorized (token: 1234...st00)\n    at telegramApi (telegram.ts:44)\n'"$LAST"
 
 printf '── this install'"'"'s fresh log ──\n'
 run_deploy 0 "$(version 7 "$OWN" "$NEW" "$REASON")"
@@ -194,16 +194,20 @@ assert_contains "the reason is on the screen" "✗ Telegram API getMe failed: Un
 assert_contains "the reason is in the installer log" "Telegram API getMe failed: Unauthorized" "$LOG"
 assert_contains "it says that setup failed" "Setup failed on the machine" "$OUT"
 assert_contains "today's message is still there" "FAIL: CloudFormation deployment failed" "$OUT"
-assert_not_contains "the cut first line is left out" "cut-line" "$OUT"
 for word in hunter-two telegram.ts "STEP 26"; do
   assert_not_contains "lines that name no failure are not on the screen ($word)" "$word" "$OUT"
   assert_not_contains "lines that name no failure are not in the log ($word)" "$word" "$LOG"
 done
 assert_contains "read in the stack's region" "--region ap-south-1" "$(grep history "${WORK}/aws.calls")"
 
-run_deploy 0 "$(version 7 "$OWN" "$NEW" $'x\nerror 1\nerror 2\nerror 3\nerror 4\nerror 5\n'"$LAST")"
-assert_not_contains "at most 5 lines" "error 1" "$OUT"
-assert_contains "the newest lines" "error 2" "$OUT"
+run_deploy 0 "$(version 7 "$OWN" "$NEW" "$(printf 'error %s.\n' $(seq 1 10))"$'\n'"$LAST")"
+assert_not_contains "at most 10 lines" "error 1." "$OUT"
+assert_contains "the newest lines" "error 2." "$OUT"
+
+run_deploy 0 "$(version 7 "$OWN" "$NEW" $'1234 Killed   npm install\nNo space left on device\ntimeout waiting for docker\nKiro API key:\n\n'"$LAST")"
+for word in Killed "No space left" "timeout waiting" "install failed"; do assert_contains "a failure in other words ($word)" "$word" "$OUT"; done
+run_deploy 0 "$(version 7 "$OWN" "$NEW" $'Error: key madeupMADEUP1234 rejected\ninvalid API key provided: madeup-12\n'"$LAST")"
+assert_not_contains "a bare key, and a key that was provided" "madeup" "$OUT"
 
 run_deploy 0 "$(version 7 "$OWN" "$NEW" $'x\nerror token: '"${M}"$'1 https://example.com/x\n'"$LAST")"
 assert_not_contains "screen: no secret" "$M" "$OUT"
@@ -231,7 +235,7 @@ run_deploy 0 "$(version 7 "$OWN" "$OLD" "$REASON")"; quiet "older run of the sam
 run_deploy 0 "$(version 7 "$OTHER" "$NEW" "$REASON")"; quiet "another install only"
 run_deploy 0 "$(version 7 "x$OWN" "$NEW" "$REASON")"; quiet "a name that ends the same"
 run_deploy 254; quiet "missing parameter or no permission"
-run_deploy 0 "$(version 7 "$OWN" "$NEW" "one line only: error")"; quiet "one cut line"
+run_deploy 0 "$(version 7 "$OWN" "$NEW" "$LAST")"; assert_contains "a log of one line is shown" "install failed" "$OUT"
 run_deploy 0 "$(version 7 "$OWN" "$NEW" $'x\n[INFO] Installing pack')"; quiet "no line names a failure"
 # A tool that prints its input and then fails: nothing of the log may be shown.
 broken() { # broken <tool> <case pattern for its arguments and input>
