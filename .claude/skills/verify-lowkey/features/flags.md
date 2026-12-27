@@ -9,6 +9,7 @@ A user can pass flags to pre-answer the wizard or to ask for help. The installer
 - `flags-missing-value` refuses a flag without its value, for example `--pack requires a pack name`. Exit code 1.
 - `flags-unknown-pack` refuses a pack that is not in the registry: `Pack '<name>' not found.` Exit code 1.
 - `flags-bad-size` refuses an instance size the profile may not use. Exit code 1.
+- `flags-codex-region` with `-y` in a region outside the US, `--pack troika` stops in the pre-flight checks with `Nothing was built. To accept that, add: --codex-region us-east-1`. Exit code 1.
 
 ## How to get to it (user POV)
 

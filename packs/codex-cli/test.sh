@@ -213,6 +213,125 @@ if python3 "${BEDROCK_PY}" "${CT}/config.toml" --remove --owner kirocrew >/dev/n
 else
   fail "Bedrock: --remove left lines behind: $(tr '\n' ';' < "${CT}/config.toml")"
 fi
+
+# ── The region Codex calls its model in ──────────────────────────────────────
+header "Codex model region"
+REGION_SH="${PACK_DIR}/resources/codex-region.sh"
+WIZARD="$(cd "${PACK_DIR}/../.." && pwd)/install.sh"
+region_block() { sed -n '/^# >>> codex-model-regions >>>/,/^# <<< codex-model-regions <<</p' "$1"; }
+if [[ -n "$(region_block "${REGION_SH}")" && "$(region_block "${REGION_SH}")" == "$(region_block "${WIZARD}")" ]]; then
+  pass "install.sh and codex-region.sh hold the same model regions"
+else
+  fail "the codex-model-regions blocks of install.sh and codex-region.sh differ"
+fi
+
+# pick MODEL MACHINE → "<region> <same|crosses>"
+pick() { ( source "${REGION_SH}"; r="$(codex_region_pick "$1" "$2")"; if codex_region_crosses "$2" "$r"; then echo "$r crosses"; else echo "$r same"; fi ); }
+while read -r model machine want; do
+  got="$(pick "${model}" "${machine}")"
+  [[ "${got}" == "${want}" ]] && pass "${model} on a machine in ${machine} → ${want}" || fail "${model} in ${machine}: got '${got}', want '${want}'"
+done <<'CASES'
+openai.gpt-6.2-sol us-east-1 us-east-1 same
+openai.gpt-6.2-sol us-east-2 us-east-1 same
+openai.gpt-6.2-sol us-west-2 us-east-1 same
+openai.gpt-6.3-astra us-west-1 us-east-1 same
+openai.gpt-5.5 us-east-2 us-east-2 same
+openai.gpt-5.5 us-west-2 us-east-2 same
+openai.gpt-5.5 ca-central-1 us-east-1 crosses
+openai.gpt-6.2-astra eu-west-1 us-east-1 crosses
+openai.gpt-6.1-terra ap-southeast-2 us-east-1 crosses
+openai.gpt-6.2-sol us-gov-west-1 us-east-1 crosses
+openai.gpt-9-new us-west-2 us-east-1 same
+CASES
+
+# resolve MACHINE MODEL GIVEN CHOSEN → "<rc> <region> <chosen>"; the config is ${CT}/r.toml.
+resolve() {
+  ( source "${REGION_SH}"; log() { :; }; warn() { :; }
+    box="$1"; codex_machine_region() { echo "${box}"; }
+    rc=0; codex_region_resolve "$2" "$3" "$4" "${CT}/r.toml" kirocrew 2>"${CT}/r.err" || rc=$?
+    echo "${rc} ${CODEX_REGION:--} ${CODEX_REGION_CHOSEN:--}" )
+}
+# r_case NAME WANT FILE ARGS... — FILE: "" (no region), "new:R" (this pack wrote
+# R), "old:R" (a pack from before the region was recorded wrote R), "hand:R"
+# (the pack wrote us-west-2, a person changed it to R).
+r_case() {
+  local name="$1" want="$2" file="$3" got region="${3#*:}"; shift 3
+  : > "${CT}/r.toml"
+  [[ -z "${file}" ]] || python3 "${BEDROCK_PY}" "${CT}/r.toml" openai.gpt-5.5 --owner kirocrew --region "${region}" >/dev/null
+  case "${file}" in
+    old:*)  grep -v '^# Region written' "${CT}/r.toml" > "${CT}/r2.toml"; mv "${CT}/r2.toml" "${CT}/r.toml" ;;
+    hand:*) sed 's/^# Region written.*/# Region written by this pack: us-west-2/' "${CT}/r.toml" > "${CT}/r2.toml"; mv "${CT}/r2.toml" "${CT}/r.toml" ;;
+  esac
+  got="$(resolve "$@")"
+  [[ "${got}" == "${want}" ]] && pass "region: ${name}" || fail "region: ${name}: got '${got}', want '${want}'"
+}
+SOL=openai.gpt-6.2-sol
+r_case "new box in us-west-2 → us-east-1"                         "0 us-east-1 -"         ""             us-west-2 $SOL "" ""
+r_case "old box, the pack wrote us-west-2 → fixed by a re-run"     "0 us-east-1 -"         old:us-west-2  us-west-2 $SOL "" ""
+r_case "old box that calls us-east-1 already → kept"               "0 us-east-1 -"         old:us-east-1  us-west-2 $SOL "" ""
+r_case "a region set by hand stays, known or not"                  "0 eu-west-1 eu-west-1" hand:eu-west-1 us-west-2 $SOL "" ""
+r_case "--codex-region wins over a region set by hand"             "0 us-east-1 us-east-1" hand:eu-west-1 us-west-2 $SOL us-east-1 ""
+r_case "a remembered choice is kept"                               "0 eu-west-1 eu-west-1" new:eu-west-1  us-west-2 $SOL "" eu-west-1
+r_case "the pack's own pick follows a new model"                   "0 us-east-1 -"         new:us-east-2  us-west-2 $SOL "" ""
+r_case "Europe, nobody chose → stops"                              "2 - -"                 ""             eu-west-1 $SOL "" ""
+grep -q -- '--codex-region us-east-1' "${CT}/r.err" && pass "region: the stop names the flag to use" || fail "region: the stop does not name the flag: $(cat "${CT}/r.err")"
+r_case "Europe, --codex-region us-east-1 → goes there"             "0 us-east-1 us-east-1" ""             eu-west-1 $SOL us-east-1 ""
+r_case "Europe, old box that already calls us-east-1 → goes on"    "0 us-east-1 -"         old:us-east-1  eu-west-2 $SOL "" ""
+r_case "the machine's region cannot be read → stops"               "2 - -"                 ""             ""        $SOL "" ""
+r_case "a region that is not one is refused"                       "2 - -"                 ""             us-west-2 $SOL 'us-east-1"' ""
+
+# A region the person wrote elsewhere in the file: changed in place, never twice.
+in_place() {  # in_place NAME (TOML on stdin)
+  cat > "${CT}/r.toml"
+  local before after
+  before="$(python3 "${BEDROCK_PY}" "${CT}/r.toml" --show-region)"; [[ -z "${before}" ]] || before="${before/% hand/}"
+  python3 "${BEDROCK_PY}" "${CT}/r.toml" openai.gpt-5.5 --region us-east-1 >/dev/null
+  python3 "${BEDROCK_PY}" "${CT}/r.toml" openai.gpt-5.5 --region us-east-1 >/dev/null
+  after="$(python3 "${BEDROCK_PY}" "${CT}/r.toml" --show-region)"; after="${after/% pack/}"
+  if [[ "${before}" == "$2" && "${after}" == "us-east-1" && "$(grep -c 'region = ' "${CT}/r.toml")" == "1" ]] \
+     && python3 - "${CT}/r.toml" <<'PY'
+import sys
+try:
+    import tomllib
+except ImportError:
+    sys.exit(0)  # Python < 3.11: the line count above still ran
+d = tomllib.load(open(sys.argv[1], "rb"))
+assert d["model_providers"]["amazon-bedrock"]["aws"]["region"] == "us-east-1"
+PY
+  then pass "region in the file: $1"; else fail "region in the file: $1: $(tr '\n' ';' < "${CT}/r.toml")"; fi
+}
+in_place "own table" eu-west-1 <<< $'[model_providers.amazon-bedrock.aws]\nprofile = "x"\nregion = "eu-west-1" # mine'
+in_place "own table with no region" "" <<< $'[model_providers.amazon-bedrock.aws]\nprofile = "x"'
+in_place "inline table" eu-west-1 <<< $'[model_providers.amazon-bedrock]\naws = { profile = "x", region = "eu-west-1" }'
+in_place "inline table with no region" "" <<< $'[model_providers.amazon-bedrock]\naws = { profile = "x" }'
+in_place "quoted dotted key" eu-west-1 <<< $'model_providers."amazon-bedrock".aws.region = "eu-west-1"'
+in_place "a header with a comment" "" <<< $'[model_providers.amazon-bedrock.aws] # see [x]\nprofile = "x"'
+in_place "empty inline table" "" <<< $'[model_providers.amazon-bedrock]\naws = {}'
+in_place "whole provider inline" eu-west-1 <<< $'[model_providers]\namazon-bedrock = { aws = { region = "eu-west-1" } }'
+in_place "bare parent table" "" <<< $'[model_providers]\n[model_providers.x]\nname = "x"'
+in_place "aws table before its parent" "" <<< $'[model_providers.amazon-bedrock.aws]\nprofile = "x"\n[model_providers.amazon-bedrock]\nname = "b"'
+in_place "a [[list]] after the provider's table" "" <<< $'[model_providers.amazon-bedrock.aws]\nprofile = "x"\n[[things]]\nregion_name = "x"'
+printf 'model_providers = { x = { name = "x" } }\n' > "${CT}/r.toml"; cp "${CT}/r.toml" "${CT}/r2.toml"
+if ! python3 "${BEDROCK_PY}" "${CT}/r.toml" openai.gpt-5.5 --region us-east-1 >/dev/null 2>&1 && cmp -s "${CT}/r.toml" "${CT}/r2.toml"; then
+  pass "region in the file: a shape that cannot be changed safely stops, and the file stays as it was"
+else
+  fail "region in the file: an inline model_providers table was changed: $(cat "${CT}/r.toml")"
+fi
+in_place "another provider's region is left alone" "" <<< $'[mcp_servers.x.env]\nAWS_REGION = "eu-west-1"'
+
+# The one real call: a role that may not call the region gets the exact cure.
+check() {
+  ( source "${REGION_SH}"; ok() { echo "OK $1"; }; warn() { echo "WARN $1"; }
+    timeout() { shift 3; "$@"; }; codex() { echo "$OUT"; return "$RC"; }
+    aws() { echo "arn:aws:sts::111122223333:assumed-role/box-role/i-0abc"; }
+    OUT="$1" RC="$2"; codex_region_check us-east-1 )
+}
+[[ "$(check ok 0)" == "OK "*"us-east-1" ]] && pass "check: an answer is reported" || fail "check: an answer is not reported"
+got="$(check "ERROR: unexpected status 403 Forbidden: not authorized" 1)"
+[[ "${got}" == *"put-role-policy --role-name box-role"*"arn:aws:bedrock-mantle:us-east-1:111122223333:project/*"* ]] \
+  && pass "check: a denied call names the role and the exact command" || fail "check: denied call: ${got}"
+got="$(check "ERROR: unexpected status 404 Not Found" 1)"
+[[ "${got}" == "WARN "*404* && "${got}" != *put-role-policy* ]] && pass "check: another error is shown, no role advice" || fail "check: 404: ${got}"
 rm -rf "${CT}"
 
 header "resources/shell-profile.sh"

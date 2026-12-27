@@ -18,6 +18,9 @@
 # this file runs their install.sh, it does not copy them. LOWKEY_PARENT_PACK
 # tells the sibling it runs inside this pack (step count, see common.sh).
 
+# shellcheck source=../codex-cli/resources/codex-region.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../codex-cli/resources/codex-region.sh"
+
 KIROCREW_HARNESSES=(kiro-cli claude-code codex-cli)
 KIROCREW_HARNESS_ACCESSES=(bedrock login)
 
@@ -154,6 +157,7 @@ kirocrew_harness_link_bin() {
 
 # kirocrew_harness_install HARNESS ACCESS MODEL REGION — install the harness
 # CLI (sibling pack), its model access, and the ACP adapter Kiro Crew spawns.
+# Codex on Bedrock calls CODEX_REGION (set by install.sh), not REGION.
 kirocrew_harness_install() {
   local harness="$1" access="$2" model="$3" region="$4"
   local packs_dir; packs_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -179,6 +183,8 @@ kirocrew_harness_install() {
       kirocrew_harness_link_bin claude-agent-acp
       ;;
     codex-cli)
+      # Codex's own config needs a model also when Kiro Crew's is "auto".
+      model="${model:-$(kirocrew_harness_default_model codex-cli "${access}")}"
       LOWKEY_PARENT_PACK=kirocrew bash "${packs_dir}/codex-cli/install.sh" --region "${region}" --model "${model}"
       export PATH="$(npm prefix -g)/bin:${PATH}"
       if [[ "${access}" == "bedrock" ]]; then
@@ -186,8 +192,9 @@ kirocrew_harness_install() {
         # chain (the instance role). The region goes in the file because the
         # gateway service does not read the login shell's environment.
         python3 "${packs_dir}/codex-cli/resources/bedrock-config.py" \
-          "${HOME}/.codex/config.toml" "${model}" --owner kirocrew --region "${region}"
+          "${HOME}/.codex/config.toml" "${model}" --owner kirocrew --region "${CODEX_REGION:-${region}}"
         chmod 600 "${HOME}/.codex/config.toml"
+        codex_region_check "${CODEX_REGION:-${region}}"
       else
         # login: an earlier Bedrock install must not keep Codex on Bedrock.
         python3 "${packs_dir}/codex-cli/resources/bedrock-config.py" \

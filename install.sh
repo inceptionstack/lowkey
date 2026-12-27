@@ -787,6 +787,10 @@ PRESELECT_METHOD=""
 TROIKA_PRIMARY=""      # --primary flag: first horse (openclaw | hermes)
 TROIKA_DAILY_DRIVER="" # --daily-driver flag: auto-launch agent
 TROIKA_CODEX_MODEL=""  # --codex-model flag: Bedrock model for Codex CLI
+CODEX_REGION_FLAG=""   # --codex-region: where Codex on Bedrock calls its model (troika, kirocrew)
+CODEX_REGION=""        # sent to the stack: the flag, or another area the person said yes to
+CODEX_MODEL_REGION=""  # the region Codex will call, for the checks and the review screen
+CODEX_REGION_YES=""    # "<model> <region>" the person said yes to
 # KiroCrew code harness. Empty = not chosen: the wizard asks (Claude Code is
 # preselected), and -y keeps Kiro CLI (the pack's behaviour before these flags
 # existed).
@@ -880,6 +884,12 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       TROIKA_CODEX_MODEL="$2"; shift 2 ;;
+    --codex-region)
+      if [[ $# -lt 2 || ! "$2" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; then
+        echo -e "\033[0;31m✗\033[0m --codex-region requires an AWS region (e.g. --codex-region us-east-1)" >&2
+        exit 1
+      fi
+      CODEX_REGION_FLAG="$2"; shift 2 ;;
     --kirocrew-harness)
       if [[ $# -lt 2 || "$2" == --* ]]; then
         echo -e "\033[0;31m✗\033[0m --kirocrew-harness requires a value (kiro-cli, claude-code, codex-cli)" >&2
@@ -950,6 +960,13 @@ Options:
                                  default = primary)
   --codex-model <id>             Troika: Bedrock Mantle model for Codex CLI
                                  (default openai.gpt-5.5)
+  --codex-region <region>        Troika, and KiroCrew with codex-cli on
+                                 Bedrock: region Codex calls its model in.
+                                 Default: the machine's region when it serves
+                                 the model, else the nearest one in the same
+                                 country or area. When only another area serves
+                                 it, the wizard asks and -y stops without this
+                                 flag. Prompts and answers go to that region
   --kiro-from-secret <id|arn>    Secrets Manager id/arn for Kiro API key
                                  (kiro-cli headless mode)
   --kirocrew-harness <name>      KiroCrew: code harness new chats start on
@@ -1275,6 +1292,7 @@ kirocrew_harness_default_model() {
   esac
 }
 # Claude Code and Codex on Bedrock: the models the wizard offers, as "Name|id".
+# A Codex model added here needs its regions in codex_model_regions.
 # The first entry is the default and must equal the default above. Claude ids
 # are inference profile ids; Codex ids are the bare Mantle ids (Mantle does not
 # know the us.openai.* profile ids).
@@ -1996,7 +2014,97 @@ bedrock_region_for() {
   local bedrock_allowed="us-east-1 us-west-2 eu-west-1 eu-central-1 eu-north-1 ap-northeast-1 ap-southeast-1"
   if [[ " $bedrock_allowed " == *" $1 "* ]]; then echo "$1"; else echo "us-east-1"; fi
 }
+# Same block as packs/codex-cli/resources/codex-region.sh.
+# >>> codex-model-regions >>>
+# codex_model_regions MODEL — the regions whose Bedrock endpoint for Codex
+# answers for MODEL. Measured 2026-12-27 with one real `codex exec` per model in
+# each of the 17 regions that are on by default. Measure again when a model is
+# added: `aws bedrock list-foundation-models` also names models that answer 404.
+# A model that is not listed here gets us-east-1, which serves the most.
+codex_model_regions() {
+  case "$1" in
+    openai.gpt-5.5) echo "us-east-1 us-east-2" ;;
+    *)              echo "us-east-1" ;;
+  esac
+}
+codex_region_serves() { [[ " $(codex_model_regions "$1") " == *" $2 "* ]]; }
+# codex_region_pick MODEL MACHINE_REGION — the machine's own region when it
+# serves MODEL, else the nearest region that does.
+codex_region_pick() {
+  local regions; regions="$(codex_model_regions "$1")"
+  if codex_region_serves "$1" "$2"; then echo "$2"; return 0; fi
+  case "$2" in
+    us-west-*) if codex_region_serves "$1" us-east-2; then echo us-east-2; return 0; fi ;;
+  esac
+  echo "${regions%% *}"
+}
+# codex_region_crosses FROM TO — true when TO is in another country or area
+# (us, eu, ca, ap, ...; us-gov is its own).
+codex_region_crosses() {
+  local from="${1%%-*}" to="${2%%-*}"
+  [[ "$1" != us-gov-* ]] || from="us-gov"
+  [[ "$2" != us-gov-* ]] || to="us-gov"
+  [[ "${from}" != "${to}" ]]
+}
+codex_region_valid() { [[ "$1" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; }
+# <<< codex-model-regions <<<
+
+# codex_bedrock_model — the model Codex will use on Bedrock in this install, or
+# nothing when the install does not run Codex on Bedrock. Before the pack is
+# chosen it goes by the flags.
+codex_bedrock_model() {
+  local pack="${PACK_NAME:-${PRESELECT_PACK:-}}"
+  [[ -n "${pack}" || "${AUTO_YES}" != true ]] || pack="openclaw"   # what -y picks
+  if [[ "${pack}" == "troika" ]] || [[ -z "${pack}" && -n "${TROIKA_CODEX_MODEL:-}" ]]; then
+    echo "${TROIKA_CODEX_MODEL:-openai.gpt-5.5}"
+  elif [[ -z "${pack}" || "${pack}" == "kirocrew" ]] \
+     && [[ "${KIROCREW_HARNESS:-}" == "codex-cli" && "${KIROCREW_HARNESS_ACCESS:-bedrock}" == "bedrock" ]]; then
+    echo "${KIROCREW_HARNESS_MODEL:-$(kirocrew_harness_default_model codex-cli bedrock)}"
+  fi
+}
+
+# resolve_codex_region — set CODEX_MODEL_REGION and CODEX_REGION. Another
+# country or area needs a yes: from the wizard, or from --codex-region. With
+# "preview" nothing is asked yet: advanced mode chooses the region later.
+resolve_codex_region() {
+  local model machine="${DEPLOY_REGION:-$REGION}"
+  CODEX_REGION=""; CODEX_MODEL_REGION=""
+  model="$(codex_bedrock_model)"
+  if [[ -z "${model}" ]]; then
+    [[ -z "${CODEX_REGION_FLAG}" || -z "${PACK_NAME:-}" ]] \
+      || warn "--codex-region is not used: this install does not run Codex on Bedrock."
+    return 0
+  fi
+  if [[ -n "${CODEX_REGION_FLAG}" ]]; then
+    CODEX_REGION="${CODEX_REGION_FLAG}"; CODEX_MODEL_REGION="${CODEX_REGION_FLAG}"
+    codex_region_serves "${model}" "${CODEX_REGION}" \
+      || warn "${CODEX_REGION} is not known to serve ${model} to Codex: chats may fail with 404. Known: $(codex_model_regions "${model}")"
+    return 0
+  fi
+  CODEX_MODEL_REGION="$(codex_region_pick "${model}" "${machine}")"
+  [[ "${1:-}" != "preview" ]] || return 0
+  codex_region_crosses "${machine}" "${CODEX_MODEL_REGION}" || return 0
+  CODEX_REGION="${CODEX_MODEL_REGION}"
+  [[ "${CODEX_REGION_YES}" != "${model} ${CODEX_REGION}" ]] || return 0
+  if [[ "${AUTO_YES}" == true ]]; then
+    fail "Codex's model ${model} is not served near ${machine}. The nearest region is ${CODEX_REGION}; prompts and answers would go there. Nothing was built. To accept that, add: --codex-region ${CODEX_REGION}"
+  fi
+  warn "Codex's model ${model} is not served near ${machine}. The nearest region is ${CODEX_REGION}."
+  if ! confirm "Send Codex prompts and answers to ${CODEX_REGION}?" "default_no"; then
+    info "Nothing was built. Run the installer again and pick another agent."
+    exit 0
+  fi
+  CODEX_REGION_YES="${model} ${CODEX_REGION}"
+}
+
 check_bedrock_access() {
+  # First: with -y it can stop the install.
+  if [[ "${AUTO_YES}" == true || "${INSTALL_MODE:-}" == "simple" ]]; then
+    resolve_codex_region
+  else
+    resolve_codex_region preview
+  fi
+
   # Probe the region Bedrock will actually use.
   local probe_region
   probe_region="$(bedrock_region_for "${DEPLOY_REGION:-$REGION}")"
@@ -2060,18 +2168,11 @@ check_bedrock_access() {
     _bedrock_access_guidance "$probe_region"
   fi
 
-  # Phase 5: Troika Codex (Bedrock Mantle) model probe — non-fatal, independent
-  # of the Sonnet result above. BEDROCK_ACCESS_OK tracks Sonnet only.
-  # PACK_NAME is not yet resolved at preflight time (pack selection runs later);
-  # detect troika early via PRESELECT_PACK (--pack flag) or TROIKA_CODEX_MODEL
-  # (--codex-model flag).
-  if [[ "${PACK_NAME:-}" == "troika" ]] \
-     || [[ "${PRESELECT_PACK:-}" == "troika" ]] \
-     || [[ -n "${TROIKA_CODEX_MODEL:-}" ]]; then
-    _check_codex_model_access "${TROIKA_CODEX_MODEL:-openai.gpt-5.5}" "$probe_region"
-  elif [[ "${KIROCREW_HARNESS:-}" == "codex-cli" && "${KIROCREW_HARNESS_ACCESS:-bedrock}" == "bedrock" ]]; then
-    # Same non-fatal probe for KiroCrew's Codex harness chosen by flag.
-    _check_codex_model_access "${KIROCREW_HARNESS_MODEL:-$(kirocrew_harness_default_model codex-cli bedrock)}" "$probe_region"
+  # Phase 5: Codex (Bedrock Mantle) model probe, in the region Codex will call —
+  # non-fatal, independent of the Sonnet result above. BEDROCK_ACCESS_OK tracks
+  # Sonnet only.
+  if [[ -n "${CODEX_MODEL_REGION}" ]]; then
+    _check_codex_model_access "$(codex_bedrock_model)" "${CODEX_MODEL_REGION}"
   fi
 }
 
@@ -3468,7 +3569,7 @@ warn_security_services_failed() {
 # Parameter source-of-truth: single mapping for CFN Console and CFN CLI
 # ============================================================================
 # ⚠ KEEP THESE TWO ARRAYS IN SYNC — same order, same count
-PARAM_CFN_NAMES=(KirocrewHarness KirocrewHarnessAccess KirocrewHarnessModel EnvironmentName PackName ProfileName InstanceType RootVolumeSize DataVolumeSize DefaultModel ModelMode BedrockRegion LokiWatermark EnableBedrockForm EnableSecurityHub EnableGuardDuty EnableInspector EnableAccessAnalyzer EnableConfigRecorder ExistingVpcId ExistingSubnetId ExistingSubnetId2 CreateVpcBpaExclusion RepoBranch KiroFromSecret TelegramBotTokenSecret TelegramUser Primary DailyDriver CodexModel EnableWebUIAuth WebUIAdminEmail EdgeLambdaVersionArn EdgeConfigSecretName EdgeConfigSecretArn SigningKeySecretName SigningKeySecretArn KirocrewTgBotTokenSecret KirocrewTgUserId)
+PARAM_CFN_NAMES=(KirocrewHarness KirocrewHarnessAccess KirocrewHarnessModel EnvironmentName PackName ProfileName InstanceType RootVolumeSize DataVolumeSize DefaultModel ModelMode BedrockRegion LokiWatermark EnableBedrockForm EnableSecurityHub EnableGuardDuty EnableInspector EnableAccessAnalyzer EnableConfigRecorder ExistingVpcId ExistingSubnetId ExistingSubnetId2 CreateVpcBpaExclusion RepoBranch KiroFromSecret TelegramBotTokenSecret TelegramUser Primary DailyDriver CodexModel CodexRegion EnableWebUIAuth WebUIAdminEmail EdgeLambdaVersionArn EdgeConfigSecretName EdgeConfigSecretArn SigningKeySecretName SigningKeySecretArn KirocrewTgBotTokenSecret KirocrewTgUserId)
 PARAM_VALUES=()  # populated by build_deploy_params()
 
 # Per-pack default model (passed to CFN DefaultModel / bootstrap.sh --model).
@@ -3527,6 +3628,7 @@ build_deploy_params() {
     "${TROIKA_PRIMARY:-openclaw}"
     "${TROIKA_DAILY_DRIVER:-}"
     "${TROIKA_CODEX_MODEL:-openai.gpt-5.5}"
+    "${CODEX_REGION:-}"
     "${WEBUI_AUTH_ENABLED:-false}"
     "${WEBUI_ADMIN_EMAIL:-}"
     "${EDGE_LAMBDA_VERSION_ARN:-}"
@@ -3641,10 +3743,9 @@ collect_kirocrew_harness() {
       KIROCREW_HARNESS_MODEL="$(kirocrew_bedrock_model_id "${_kc_m_choice}" "${_kc_m_list[@]}")"
       # The preflight probe ran before this choice was made.
       if [[ "${KIROCREW_HARNESS}" == "codex-cli" ]]; then
-        local _kc_m_region
-        _kc_m_region="$(bedrock_region_for "${DEPLOY_REGION:-${REGION:-us-east-1}}")"
-        info "Checking the token quota of ${KIROCREW_HARNESS_MODEL} in ${_kc_m_region}..."
-        _warn_codex_model_throttled "${KIROCREW_HARNESS_MODEL}" "${_kc_m_region}"
+        resolve_codex_region
+        info "Checking the token quota of ${KIROCREW_HARNESS_MODEL} in ${CODEX_MODEL_REGION}..."
+        _warn_codex_model_throttled "${KIROCREW_HARNESS_MODEL}" "${CODEX_MODEL_REGION}"
       fi
     else
       prompt "Default model for the first agent" \
@@ -3718,6 +3819,15 @@ show_summary() {
     fi
   elif [[ "$BEDROCK_REGION" != "$DEPLOY_REGION" ]]; then
     summary+="Bedrock       ${BEDROCK_REGION} (cross-region inference)\n"
+  fi
+  if [[ -n "${CODEX_MODEL_REGION:-}" ]]; then
+    summary+="Codex region  ${CODEX_MODEL_REGION}"
+    if codex_region_crosses "${DEPLOY_REGION}" "${CODEX_MODEL_REGION}"; then
+      summary+=" ⚠ outside the machine's area: prompts and answers go there"
+    elif ! codex_region_serves "$(codex_bedrock_model)" "${DEPLOY_REGION}"; then
+      summary+=" (where Codex calls its model; ${DEPLOY_REGION} does not serve it)"
+    fi
+    summary+="\n"
   fi
   if [[ -n "${EXISTING_VPC_ID:-}" ]]; then
     summary+="VPC           reuse ${EXISTING_VPC_ID}\n"
@@ -3970,7 +4080,7 @@ cfn_deploy_with_progress() {
   return "$rc"
 }
 
-PACK_NAME="openclaw"  # Default pack; overridden by collect_config
+PACK_NAME=""          # set by collect_config; empty until then
 
 # VPC reuse: set by check_existing_deployments(); empty = create new VPC
 EXISTING_VPC_ID=""
@@ -4580,6 +4690,8 @@ run_config_and_review() {
   # Instance size: offered in this region and within the vCPU quota
   check_instance_capacity
 
+  # Decided again below, once this run's pack and model are known.
+  CODEX_REGION=""; CODEX_MODEL_REGION=""
   build_deploy_params
 
   # Pack-specific parameter collection (after build_deploy_params so we can amend)
@@ -4627,6 +4739,7 @@ run_config_and_review() {
   # three is a secret, so they travel as plain CloudFormation parameters.
   if [[ "${PACK_NAME:-}" == "kirocrew" ]]; then
     collect_kirocrew_harness
+    resolve_codex_region
     build_deploy_params
   elif [[ -n "${KIROCREW_HARNESS}${KIROCREW_HARNESS_MODEL}" ]]; then
     fail "--kirocrew-harness* flags only apply to the kirocrew pack (selected: ${PACK_NAME})"
@@ -4833,6 +4946,8 @@ run_config_and_review() {
 
     # Codex model: default if not pre-set
     TROIKA_CODEX_MODEL="${TROIKA_CODEX_MODEL:-openai.gpt-5.5}"
+
+    resolve_codex_region
 
     # Rebuild params with troika values now set
     build_deploy_params

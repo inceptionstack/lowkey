@@ -226,6 +226,7 @@ kirocrew_options_save() {
     region "${PACK_ARG_REGION}" \
     profile "${KIROCREW_PROFILE:-}" \
     harness "$1" harness-access "$2" harness-model "$3" \
+    codex-region "${CODEX_REGION_CHOSEN:-}" \
     from-secret "${PACK_ARG_FROM_SECRET}" \
     channel "${channel}" kirocrew-version "${version}" \
     extras "${PACK_ARG_EXTRAS}" \

@@ -131,6 +131,7 @@ SKIP_TELEMETRON="false"
 PRIMARY=""
 DAILY_DRIVER=""
 CODEX_MODEL=""
+CODEX_REGION=""   # also used by kirocrew with the codex-cli harness
 # Pack-specific: optional Secrets Manager id/arn to resolve at install time
 # into KIRO_API_KEY inside the kiro-cli pack (and potentially others later).
 # The raw key is NEVER written to CFN state, UserData, or bootstrap logs.
@@ -278,6 +279,11 @@ while [[ $# -gt 0 ]]; do
       CODEX_MODEL="$2"
       shift 2
       ;;
+    --codex-region)
+      [[ $# -gt 1 ]] || { echo "ERROR: --codex-region requires a value" >&2; exit 1; }
+      CODEX_REGION="$2"
+      shift 2
+      ;;
     --*)
       # Skip unknown options (with optional value)
       if [[ $# -gt 1 ]] && [[ "$2" != --* ]]; then
@@ -368,6 +374,7 @@ jq -n \
   --arg primary "$PRIMARY" \
   --arg daily_driver "$DAILY_DRIVER" \
   --arg codex_model "$CODEX_MODEL" \
+  --arg codex_region "$CODEX_REGION" \
   --arg harness "$KIROCREW_HARNESS" \
   --arg harness_access "$KIROCREW_HARNESS_ACCESS" \
   --arg harness_model "$KIROCREW_HARNESS_MODEL" \
@@ -385,6 +392,7 @@ jq -n \
     primary:$primary,
     "daily-driver":$daily_driver,
     "codex-model":$codex_model,
+    "codex-region":$codex_region,
     harness:$harness,
     "harness-access":$harness_access,
     "harness-model":$harness_model}' > "${PACK_CONFIG}"

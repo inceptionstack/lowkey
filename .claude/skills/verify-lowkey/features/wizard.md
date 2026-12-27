@@ -10,6 +10,7 @@ A user who runs the installer with no flags is walked through a welcome box, an 
 - `wizard-pack` lists every pack of `packs/registry.yaml` under `Which agent do you want to deploy?`.
 - `wizard-profile` lists `builder`, `account_assistant`, `personal_assistant` under `Permission profile`.
 - `wizard-review` prints step `[3/6] Review & confirm` and a box with `Agent`, `Profile`, `Instance`, `Region`, `VPC`, `Security`, `Environment`.
+- `wizard-codex-region` adds a `Codex region` row to the review box when Codex runs on Bedrock (`troika`, or `kirocrew` with Codex). On a machine outside the US the wizard first asks `Send Codex prompts and answers to us-east-1?`, with No preselected; No ends it with `Nothing was built.` and exit code 0.
 - `wizard-cancel` ends the wizard on Ctrl-C with `✗ Cancelled` and exit code 130, with nothing created.
 - `wizard-quit` ends it from the welcome menu with `No resources created. Re-run when ready.` and exit code 0.
 

@@ -60,6 +60,7 @@ PACK_ARG_TG_USER_ID="$(pack_config_get telegram-user-id "")"
 PACK_ARG_HARNESS="$(pack_config_get harness "")"
 PACK_ARG_HARNESS_ACCESS="$(pack_config_get harness-access "")"
 PACK_ARG_HARNESS_MODEL="$(pack_config_get harness-model "")"
+PACK_ARG_CODEX_REGION="$(pack_config_get codex-region "")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -109,6 +110,10 @@ Options:
                        [default: claude-code+bedrock us.anthropic.claude-sonnet-5-5,
                         codex-cli+bedrock openai.gpt-6.2-sol, codex-cli+login gpt-5.4,
                         otherwise the harness's own default]
+  --codex-region       codex-cli on bedrock: the region Codex calls its model
+                       in. [default: this machine's region when it serves the
+                       model, else the nearest one in the same country or area;
+                       the pack stops when only another area serves it]
   --help               Show this help message
 
 Run again with no options, the pack keeps what the box was installed with
@@ -126,7 +131,7 @@ Examples:
   ./install.sh --channel nightly --kirocrew-version <version-on-nightly>
   ./install.sh --start-gateway false
   ./install.sh --harness claude-code
-  ./install.sh --harness codex-cli --harness-model openai.gpt-6.3-astra --region us-east-2
+  ./install.sh --harness codex-cli --harness-model openai.gpt-6.3-astra --codex-region us-east-1
 EOF
 }
 
@@ -180,6 +185,9 @@ while [[ $# -gt 0 ]]; do
     --harness-model)
       [[ $# -ge 2 && "$2" != -* ]] || { echo "error: --harness-model requires a model id" >&2; exit 2; }
       PACK_ARG_HARNESS_MODEL="$2"; shift 2 ;;
+    --codex-region)
+      [[ $# -ge 2 && "$2" != -* ]] || { echo "error: --codex-region requires an AWS region" >&2; exit 2; }
+      PACK_ARG_CODEX_REGION="$2"; shift 2 ;;
     --model)
       # Bootstrap passes --model kiro-cloud to all packs. Accept and ignore.
       [[ $# -ge 2 && "$2" != -* ]] || { echo "error: --model requires a value" >&2; exit 2; }
@@ -233,6 +241,12 @@ if [[ "${HARNESS}" != "kiro-cli" ]]; then
   # A box kept on "auto" (Kiro Crew's own setting) gets no default model.
   [[ "${KIROCREW_MODEL_AUTO}" == "true" ]] \
     || HARNESS_MODEL="${HARNESS_MODEL:-$(kirocrew_harness_default_model "${HARNESS}" "${HARNESS_ACCESS}")}"
+fi
+# Remembered on every harness: a box can leave Codex and come back.
+CODEX_REGION_CHOSEN="$(pack_option_remembered kirocrew codex-region)"
+if [[ "${HARNESS}:${HARNESS_ACCESS}" == "codex-cli:bedrock" ]]; then
+  codex_region_resolve "${HARNESS_MODEL}" "${PACK_ARG_CODEX_REGION}" "${CODEX_REGION_CHOSEN}" \
+    "${HOME}/.codex/config.toml" kirocrew || exit 2
 fi
 
 # Warn about argv-leak for --kiro-api-key
