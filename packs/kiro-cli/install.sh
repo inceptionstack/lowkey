@@ -5,7 +5,7 @@
 #   ./install.sh [--region us-east-1]
 #                [--from-secret SECRET_ID_OR_ARN]
 #
-# Kiro CLI v2 supports two auth modes:
+# Kiro CLI supports two auth modes:
 #   1. Headless (no browser): set KIRO_API_KEY env var. This pack can
 #      resolve a Secrets Manager secret for you via --from-secret.
 #      Get a key at https://app.kiro.dev (account settings).
@@ -37,9 +37,9 @@ usage() {
   cat <<EOF
 Usage: $(basename "$0") [OPTIONS]
 
-Install Kiro CLI v2 — AWS agentic IDE terminal client with MCP server support.
+Install Kiro CLI — AWS agentic IDE terminal client with MCP server support.
 
-Kiro CLI v2 can run in two modes:
+Kiro CLI can run in two modes:
 
   1. Headless (non-interactive, no browser) — uses KIRO_API_KEY env var
   2. Interactive (browser-based SSO)        — uses 'kiro-cli login --use-device-flow'
@@ -210,7 +210,9 @@ fi
 UVENV_VERSION="3.14.2"
 if ! command -v uvenv &>/dev/null; then
   log "Installing uvenv..."
-  pip3 install "uvenv==${UVENV_VERSION}" 2>/dev/null || warn "pip3 install uvenv failed"
+  # In its own environment: uvenv brings an older uv, and pip would put that
+  # one over the pinned uv in ~/.local/bin.
+  uv tool install --quiet "uvenv==${UVENV_VERSION}" || warn "uvenv install failed"
 fi
 
 if command -v uvenv &>/dev/null; then
