@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lowkey Agent — One-Shot Installer
-# Usage: curl -sfL https://raw.githubusercontent.com/inceptionstack/lowkey/main/install.sh -o /tmp/lowkey-install.sh && bash /tmp/lowkey-install.sh
+# Usage: curl -sfL https://raw.githubusercontent.com/inceptionstack/lowkey/main/install.sh -o ~/lowkey-install.sh && bash ~/lowkey-install.sh
 # Flags: --non-interactive / -y  Accept all defaults, minimal prompts
 #        --pack <name>           Pre-select agent pack (e.g. --pack claude-code, --pack openclaw)
 #        --method <m>            Pre-select deploy method: cfn
@@ -23,10 +23,10 @@ export AWS_PAGER=""
 export PAGER=""
 
 # Persistent log file for debugging (survives script exit)
-INSTALL_LOG="/tmp/lowkey-install.log"
-: > "$INSTALL_LOG"
+# It is in the home folder, not in /tmp: other users can make files there first.
+INSTALL_LOG="${HOME}/.lowkey/install.log"
+{ mkdir -p "${INSTALL_LOG%/*}" && : > "$INSTALL_LOG"; } 2>/dev/null || INSTALL_LOG=$(mktemp)
 chmod 600 "$INSTALL_LOG" 2>/dev/null || true
-# /tmp does not survive a CloudShell session restart; $HOME does.
 INSTALL_LOG_KEEP_DIR="${HOME}/.lowkey/logs"
 INSTALL_LOG_KEEP=""
 
@@ -177,6 +177,7 @@ trap '
       _telem_install_failed "$exit_code" "${_TELEM_CURRENT_STEP:-unknown}" 2>/dev/null || true
     fi
   fi
+  rm -f "${_TELEM_QUEUE:-}" 2>/dev/null || true
 ' EXIT
 
 # Track which step we're in (for failure attribution in telemetry)
@@ -223,8 +224,8 @@ _telem_event()              { :; }
 # ── Config ──────────────────────────────────────────────────────────────
 _TELEM_ENDPOINT="${LOWKEY_TELEMETRY_URL:-https://telemetry.loki.run}"
 _TELEM_TIMEOUT=2          # seconds — curl connect + transfer
-_TELEM_LOG="${INSTALL_LOG:-/tmp/lowkey-install.log}"
-_TELEM_QUEUE="/tmp/.lowkey-telem-$$"   # per-process event queue (NDJSON)
+_TELEM_LOG="$INSTALL_LOG"
+_TELEM_QUEUE=""           # per-process event queue (NDJSON), made by _telem_init
 _TELEM_ENABLED=true
 _TELEM_INSTALL_ID=""
 _TELEM_MACHINE_ID=""
@@ -283,7 +284,7 @@ _telem_init() {
   fi
 
   # Init the event queue file
-  : > "$_TELEM_QUEUE" 2>/dev/null || _TELEM_ENABLED=false
+  _TELEM_QUEUE=$(mktemp 2>/dev/null) || _TELEM_ENABLED=false
 }
 
 # ── Identity ────────────────────────────────────────────────────────────
@@ -1891,12 +1892,13 @@ _update_aws_cli() {
       ;;
     Darwin)
       # macOS: download .pkg and install
-      local tmp_pkg
-      tmp_pkg=$(mktemp /tmp/AWSCLIV2-XXXXXX.pkg)
-      if curl -sfL "https://awscli.amazonaws.com/AWSCLIV2.pkg" -o "$tmp_pkg"; then
-        sudo installer -pkg "$tmp_pkg" -target / 2>/dev/null || true
+      # A folder: macOS mktemp fills in Xs only at the end of a name.
+      local tmp_dir
+      tmp_dir=$(mktemp -d /tmp/lowkey-awscli.XXXXXX)
+      if curl -sfL "https://awscli.amazonaws.com/AWSCLIV2.pkg" -o "$tmp_dir/AWSCLIV2.pkg"; then
+        sudo installer -pkg "$tmp_dir/AWSCLIV2.pkg" -target / 2>/dev/null || true
       fi
-      rm -f "$tmp_pkg"
+      rm -rf "$tmp_dir"
       ;;
     *)
       warn "Auto-update not supported on $os — update manually: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
@@ -3789,7 +3791,7 @@ deploy_console() {
   local bucket="${ENV_NAME}-cfn-templates-${ACCOUNT_ID}"
   create_s3_bucket "$bucket" "$DEPLOY_REGION"
 
-  local tmp; tmp=$(mktemp /tmp/lowkey-cfn-template.XXXXXX.yaml)
+  local tmp; tmp=$(mktemp /tmp/lowkey-cfn-template.XXXXXX)
   TEMPLATE_RAW_URL="$(get_template_url)"
   run_or_fail "Downloading template" curl -sfL "$TEMPLATE_RAW_URL" -o "$tmp"
   rm -f "$_RUN_LOG"
@@ -3937,8 +3939,9 @@ _cfn_print_new_events() {
 # timeout and the verdict: this returns its exit code unchanged.
 cfn_deploy_with_progress() {
   local stack="$1" region="$2"; shift 2
-  local state stop poller rc=0
-  state=$(mktemp); stop="${state}.stop"
+  local tmp_dir state stop poller rc=0
+  tmp_dir=$(mktemp -d) || fail "Could not create a temp folder."
+  state="${tmp_dir}/seen"; stop="${tmp_dir}/stop"
   printf '?' > "$state"
   # Baseline, prints nothing. Retried so that a throttled call does not leave
   # it to the first poll, which would skip the events recorded before it.
@@ -3963,7 +3966,7 @@ cfn_deploy_with_progress() {
 
   : > "$stop"; wait "$poller" 2>/dev/null || true
   _cfn_print_new_events "$stack" "$region" "$state"   # events since the last poll
-  rm -f "$state" "$stop"
+  rm -rf "$tmp_dir"
   return "$rc"
 }
 
@@ -4083,7 +4086,7 @@ wait_for_bootstrap() {
           --instance-id "$INSTANCE_ID" --region "$DEPLOY_REGION" \
           --query 'StandardOutputContent' --output text 2>/dev/null || echo "")
         if [[ -n "$full_log" && "$full_log" != "LOG_NOT_FOUND" ]]; then
-          local log_file="/tmp/loki-bootstrap-${INSTANCE_ID}.log"
+          local log_file; log_file=$(mktemp "/tmp/loki-bootstrap-${INSTANCE_ID}.XXXXXX")
           echo "$full_log" > "$log_file"
           ok "Full bootstrap log saved to: ${log_file}"
           echo ""

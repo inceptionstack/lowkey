@@ -6,7 +6,9 @@ set -euo pipefail
 
 REPO_ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 LKV_HOME="${LKV_HOME:-$HOME/.lowkey/verify}"
-# Machine-wide, like the /tmp/lowkey-install.log it protects.
+# The installer writes this log; every installer that you run shares it.
+INSTALL_LOG="${HOME}/.lowkey/install.log"
+# Only one `lkv start` at a time on this machine.
 START_LOCK="/tmp/lkv-start.lock"
 COLS=250
 ROWS=50
@@ -96,7 +98,7 @@ cmd_doctor() {
   live="$( { tmux list-sessions -F '#{session_name} #{pane_dead}' 2>/dev/null || true; } | awk '$1 ~ /^lkv-/ && $2 == 0 {print $1}' | tr '\n' ' ')"
   echo "sessions:  ${live:-none running}"
   if installer_process_running; then
-    echo "WARN an install.sh is running on this machine. All installers share /tmp/lowkey-install.log, so wait for it."
+    echo "WARN an install.sh is running on this machine. All installers share ${INSTALL_LOG}, so wait for it."
   fi
   echo "evidence:  ${LKV_HOME}"
   [[ "$bad" == "0" ]] && echo "doctor: OK" || { echo "doctor: NOT OK"; exit 1; }
@@ -110,7 +112,7 @@ cmd_start() {
   local dir; dir="$(run_dir "$run")"
   [[ -e "$dir" ]] && die "evidence folder ${dir} already exists. Use a new run name: evidence is never overwritten"
   if [[ "$script" == "install.sh" ]]; then
-    # Every installer on the machine writes /tmp/lowkey-install.log, so only one
+    # Every installer that you run writes ${INSTALL_LOG}, so only one
     # may be live. Two tests: an lkv session marked as an installer whose pane
     # is alive (covers the first second, before the script is exec'd), and any
     # running `bash .../install.sh` process (covers installers started by hand).
@@ -125,10 +127,10 @@ cmd_start() {
     trap 'rmdir "$START_LOCK" 2>/dev/null || true' EXIT
     local other
     other="$(live_installer_sessions | head -1)"
-    [[ -z "$other" ]] || die "installer run ${other} is still live. Installers share /tmp/lowkey-install.log, so run one at a time"
-    ! installer_process_running || die "an install.sh is running on this machine. Installers share /tmp/lowkey-install.log, so wait for it"
+    [[ -z "$other" ]] || die "installer run ${other} is still live. Installers share ${INSTALL_LOG}, so run one at a time"
+    ! installer_process_running || die "an install.sh is running on this machine. Installers share ${INSTALL_LOG}, so wait for it"
   fi
-  # The installer about to start truncates /tmp/lowkey-install.log. Save it
+  # The installer about to start truncates $INSTALL_LOG. Save it
   # first for every earlier run that has ended and not been stopped yet.
   finalize_ended_runs
   mkdir -p "${dir}/screens"; chmod 700 "$dir"
@@ -262,7 +264,7 @@ cmd_type() {
   tmux send-keys -t "=$(session "$run"):" Enter
 }
 
-# /tmp/lowkey-install.log belongs to the latest installer on this machine.
+# $INSTALL_LOG belongs to the latest installer that you ran on this machine.
 # It is this run's only when all of these hold:
 #   - its "args:" line is exactly this run's flags,
 #   - it was begun at or after this run's start (its first timestamp),
@@ -273,14 +275,14 @@ save_logs() {
   local dir; dir="$(run_dir "$1")"
   [[ -d "$dir" ]] || return 0
   [[ -f "${dir}/transcript.raw" ]] && strip_ansi < "${dir}/transcript.raw" > "${dir}/transcript.txt"
-  if [[ -f "${dir}/install.sh" && ! -f "${dir}/install.log.final" && -r /tmp/lowkey-install.log ]]; then
+  if [[ -f "${dir}/install.sh" && ! -f "${dir}/install.log.final" && -r "$INSTALL_LOG" ]]; then
     local want started begun
     want="$(sed -n 's/^script:  install.sh //p' "${dir}/meta.txt")"
     started="$(sed -n 's/^started: //p' "${dir}/meta.txt")"
-    begun="$(head -1 /tmp/lowkey-install.log | cut -d' ' -f1)"
-    if awk -v w="args: ${want}" 'length($0) >= length(w) && substr($0, length($0) - length(w) + 1) == w && substr($0, length($0) - length(w), 1) == " " {found = 1} END {exit !found}' /tmp/lowkey-install.log \
+    begun="$(head -1 "$INSTALL_LOG" | cut -d' ' -f1)"
+    if awk -v w="args: ${want}" 'length($0) >= length(w) && substr($0, length($0) - length(w) + 1) == w && substr($0, length($0) - length(w), 1) == " " {found = 1} END {exit !found}' "$INSTALL_LOG" \
        && [[ ! "$begun" < "$started" ]]; then
-      cp /tmp/lowkey-install.log "${dir}/install.log"
+      cp "$INSTALL_LOG" "${dir}/install.log"
       if has_session "$1" && pane_dead "$1"; then touch "${dir}/install.log.final"; fi
     fi
   fi
