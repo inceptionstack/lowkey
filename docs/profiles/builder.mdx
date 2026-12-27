@@ -50,7 +50,7 @@ mise --version
 
 ## `sudo` in KiroCrew chats
 
-With the `kirocrew` pack on the builder profile, the gateway service runs without `NoNewPrivileges`, so `sudo` works in agent chats on the `kiro-cli` and `claude-code` harnesses. **An agent on a builder KiroCrew machine can become root.** On every other profile the gateway keeps `NoNewPrivileges=true` and `sudo` fails in agent chats.
+With the `kirocrew` pack on the builder profile, the gateway service runs without `NoNewPrivileges`, so `sudo` works in agent chats on the `kiro-cli` and `claude-code` harnesses (since Kiro Crew 0.17 a normal chat asks you first; a chat on Trust does not). **An agent on a builder KiroCrew machine can become root.** On every other profile the gateway keeps `NoNewPrivileges=true` and `sudo` fails in agent chats.
 
 Kiro Crew's scheduled shell jobs (cron `--command`) still run with no-new-privileges, so `sudo` fails there, on builder too. That limit is set by Kiro Crew itself, not by the install.
 
@@ -62,6 +62,23 @@ A machine installed before this change (17 December 2026) still has the flag: ru
 sudo systemctl restart kirocrew-gateway
 systemctl show kirocrew-gateway -p NoNewPrivileges   # prints NoNewPrivileges=no on builder
 ```
+
+## After an upgrade to Kiro Crew 0.17
+
+Three things change after the `kirocrew` pack moves a machine from an older Kiro Crew to 0.17:
+
+1. **Sign in to Kiro again**, if your chats run on the `kiro-cli` harness and you do not use an API key: `kirocrew kas login`. An older `kiro-cli login` does not count.
+2. **A normal chat on Claude Code now asks before a command that changes something**, `sudo` included. Before 0.17 it often ran such commands without asking. A chat you put on Trust runs them without asking, `sudo` included.
+3. **Choose for each scheduled agent job whether it may work without asking.** A job that runs an agent now stops at the first command that is more than a look-up, waits about three minutes for a yes, and then fails. Scheduled shell jobs (`--command`) and jobs on Trust are not affected.
+
+You see such a job with a red mark and `not approved` in `kirocrew cron list` or on the Schedule page. A repeating job is paused after five failures in a row. To let one job work on its own:
+
+```bash
+kirocrew cron update <job-id> --approval-mode trust
+kirocrew cron resume <job-id>     # only if it was paused
+```
+
+**The risk:** on Trust, that job runs every command without asking, and on builder that includes `sudo` and admin rights in your AWS account. It is your choice for each job; the install does not make it for you.
 
 ## What Kiro Crew blocks or asks about
 
