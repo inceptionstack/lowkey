@@ -388,7 +388,8 @@ else
   fail "install.sh missing --from-secret"
 fi
 
-if ! grep -qE 'kiro_cli_install|kiro-cli login --|cli\.kiro\.dev' "${INSTALL}" "${PACK_DIR}/resources/shell-profile.sh"; then
+# (The one line that may name the old sign-in is the one that replaces it.)
+if ! grep -hE 'kiro_cli_install|kiro-cli login --|cli\.kiro\.dev' "${INSTALL}" "${PACK_DIR}/resources/shell-profile.sh" | grep -qv '^sed -i '; then
   pass "the pack neither installs Kiro CLI nor sends anyone to its sign-in"
 else
   fail "the pack still installs Kiro CLI or names its sign-in (Kiro Crew 0.17 uses neither)"
