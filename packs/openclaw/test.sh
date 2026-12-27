@@ -440,6 +440,75 @@ grep -q '^AFTER_OK$' "$SC_STDOUT" \
   && pass "unwritable log (engine): set -euo pipefail not tripped" \
   || fail "unwritable log (engine): caller aborted"
 
+# ── Test: idle-shutdown add-on refresh ────────────────────────────────────────
+header "Test: idle-shutdown add-on refresh"
+
+# block <start pattern> <end pattern>: print that part of install.sh
+block() { awk -v a="$1" -v b="$2" 'index($0, a) { on = 1 } index($0, b) { on = 0 } on' "${INSTALL}"; }
+NEW_CHECK="${PACKS_DIR}/../bootstraps/optional/idle-shutdown/idle-check.py"
+REFRESH="$(block '# The optional idle-shutdown add-on' '# ── Pre-install loki-skills')"
+
+# refresh <home>: run that part as the installer does, and print FINISHED at the end
+refresh() {
+  HOME="$1" SCRIPT_DIR="${PACK_DIR}" bash -c 'set -euo pipefail
+    ok() { echo "ok $*"; }; warn() { echo "warn $*"; }
+    eval "$1"; echo FINISHED' _ "${REFRESH}" 2>&1
+}
+
+H="$(mktemp -d)"; mkdir -p "$H/.openclaw/workspace"; W="$H/.openclaw/workspace"
+refresh "$H" >/dev/null
+[[ ! -e "$W/idle-check.py" ]] && pass "no add-on on the box: nothing is added" || fail "add-on added to a box without it"
+
+echo mine > "$H/mine.py"; chmod 444 "$H/mine.py"; ln -s "$H/mine.py" "$W/idle-check.py"
+out="$(refresh "$H")" || true
+[[ "$out" == *FINISHED ]] && cmp -s "$W/idle-check.py" "${NEW_CHECK}" && [[ "$(cat "$H/mine.py")" == mine ]] \
+  && pass "a link is replaced by the new copy, and its target stays as it was" || fail "link: $out"
+
+rm -f "$W/idle-check.py"; ln -s "$H/gone.py" "$W/idle-check.py"
+out="$(refresh "$H")" || true
+[[ "$out" == *FINISHED ]] && cmp -s "$W/idle-check.py" "${NEW_CHECK}" \
+  && pass "a link to nothing is replaced by the new copy" || fail "dead link: $out"
+
+# A file that this user cannot write, as one owned by root is.
+rm -f "$W/idle-check.py"; echo old > "$W/idle-check.py"; chmod 444 "$W/idle-check.py"
+out="$(refresh "$H")" || true
+[[ "$out" == *FINISHED ]] && cmp -s "$W/idle-check.py" "${NEW_CHECK}" \
+  && pass "a copy that cannot be written is replaced" || fail "read-only copy: $out"
+
+rm -f "$W/idle-check.py"; mkdir "$W/idle-check.py"
+out="$(refresh "$H")" || true
+[[ "$out" == *"warn Could not update"*FINISHED ]] \
+  && pass "a copy that cannot be replaced: a warning, and the install goes on" || fail "no warning: $out"
+rm -rf "$H"
+
+# ── Test: old keys in config copies ───────────────────────────────────────────
+header "Test: old keys in config copies"
+
+COPIES="$(grep '^config_copies()' "${INSTALL}")"
+CLEAN="$(block '# ── Take the old keys out' '# ── Done')"
+
+# copies <gateway exit code>: a box with one older copy; the run makes two more
+# and moves the older one to .bak.2, as OpenClaw does. Prints what is in them.
+copies() {
+  local h; h="$(mktemp -d)"; mkdir "$h/.openclaw"
+  echo '{"apiKey": "person"}' > "$h/.openclaw/openclaw.json.bak"
+  HOME="$h" bash -c 'set -euo pipefail
+    ok() { :; }; warn() { echo "warn"; }; sleep() { :; }
+    rc="$3"; openclaw() { return "$rc"; }
+    eval "$1"; CONFIG_COPIES_BEFORE="$(config_copies)"
+    cd "$HOME/.openclaw"; mv openclaw.json.bak openclaw.json.bak.2
+    echo "{\"channels\": {\"botToken\": \"OLD\", \"allow\": [\"me\"]}, \"env\": {\"GH\": \"OLD\"}, \"url\": \"http://me:O@LD@host/x\", \"maxTokens\": 5}" > openclaw.json.bak
+    echo "// OLD" > openclaw.json.bak.1
+    eval "$2"; cat openclaw.json.bak* | tr -d " \n"; echo " FINISHED"' _ "${COPIES}" "${CLEAN}" "$1" 2>&1
+  rm -rf "$h"
+}
+out="$(copies 0)"
+[[ "$out" == warn*'{"channels":{"botToken":"REMOVED","allow":["me"]},"env":{"GH":"REMOVED"},"url":"http://REMOVED@host/x","maxTokens":5}//OLD{"apiKey":"person"} FINISHED' ]] \
+  && pass "gateway answers: keys go, settings stay, older copies are not touched, an unreadable copy gives a warning" || fail "copies: $out"
+out="$(copies 1)"
+[[ "$out" == warn*'"botToken":"OLD"'*FINISHED ]] \
+  && pass "gateway does not answer: every copy stays as it was" || fail "copies, no gateway: $out"
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 header "Summary"
 printf "  ${GREEN}Passed:${NC}  %d\n" "$PASS"

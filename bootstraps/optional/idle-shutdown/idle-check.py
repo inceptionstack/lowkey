@@ -12,7 +12,7 @@ Customize via env:
   IDLE_EXTRA_AUTOMATED_PREFIXES  comma-separated list of additional prefixes
                                  to treat as automated (not human activity)
 """
-import sys, json, os, sqlite3
+import ctypes, sys, json, os, re, shlex, sqlite3, subprocess, time
 from datetime import datetime, timezone
 
 
@@ -77,7 +77,8 @@ def _is_real_user_message(text):
     wrapper before matching, so those still count as real activity.
     """
     if not text:
-        return False
+        # A photo or voice note with no words. Automation always has words.
+        return True
 
     # Peel off any leading 'Conversation info ...' / 'Sender ...' metadata blocks
     # before checking for automated prefixes, so real user text underneath them
@@ -121,24 +122,127 @@ def _extract_text(obj):
     return ''
 
 
-def _database_messages(db_path):
-    """Yield (event or None, created_at in ms) for user messages in OpenClaw's database.
+def _unpack(data, size):
+    """Return a zstd-compressed event as text, or None if it cannot be unpacked.
 
-    OpenClaw 2026.12 keeps sessions in SQLite, not in .jsonl files. The event is
-    None when it is stored compressed: its text cannot be read here.
+    Python has no zstd before 3.14. Amazon Linux and Ubuntu have the library,
+    because their package managers need it.
+    """
+    try:
+        zstd = ctypes.CDLL('libzstd.so.1')
+        zstd.ZSTD_decompress.restype = ctypes.c_size_t
+        out = ctypes.create_string_buffer(size)
+        done = zstd.ZSTD_decompress(out, ctypes.c_size_t(size), data, ctypes.c_size_t(len(data)))
+        return out.raw.decode() if done == size else None
+    except (OSError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def _database_activity(db_path):
+    """Yield the time (ms) of each sign of use in an agent's session database.
+
+    OpenClaw 2026.12 keeps sessions in SQLite, not in .jsonl files. A sign of use
+    is a real user message, or work on the answer to one: a long answer is use too.
     """
     try:
         db = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True, timeout=10)
         try:
-            for event_json, created_at in db.execute(
-                    "SELECT event_json, created_at FROM transcript_events"
-                    " WHERE message_role = 'user' OR (message_role IS NULL"
-                    " AND event_json LIKE '%\"role\":\"user\"%')"):
-                yield (json.loads(event_json) if event_json else None), created_at
+            session, answering = None, False
+            for session_id, from_user, event_json, packed, size, created_at in db.execute(
+                    "SELECT session_id, from_user, CASE WHEN from_user THEN event_json END,"
+                    " CASE WHEN from_user THEN event_zstd END, event_utf8_bytes, created_at"
+                    " FROM (SELECT *, message_role = 'user' OR (message_role IS NULL"
+                    " AND event_json LIKE '%\"role\":\"user\"%') AS from_user FROM transcript_events)"
+                    " WHERE from_user OR message_role IN ('assistant', 'toolResult')"
+                    " ORDER BY session_id, seq"):
+                if session_id != session:
+                    session, answering = session_id, False
+                if from_user:
+                    # Text that cannot be read counts as activity: a wrong guess
+                    # keeps the machine on, it never stops one in use.
+                    event_json = event_json or _unpack(packed, size)
+                    message = json.loads(event_json).get('message') if event_json else None
+                    if event_json and (not isinstance(message, dict) or message.get('role') != 'user'):
+                        continue
+                    # OpenClaw notes who wrote a message. Older rows have no note.
+                    source = (message or {}).get('provenance') or {}
+                    if source.get('kind') == 'internal_system':
+                        # A schedule starts new work. Anything else, like the end of
+                        # a background command, belongs to the work before it.
+                        if source.get('sourceTool') in ('cron_execution', 'cron'):
+                            answering = False
+                        continue
+                    answering = (message is None or source.get('kind') == 'external_user'
+                                 or _is_real_user_message(_extract_text({'message': message})))
+                if answering:
+                    yield created_at
         finally:
             db.close()
     except (sqlite3.Error, ValueError) as e:
         raise ScanError(f"Cannot read session database {db_path}: {e}")
+
+
+def _ask_gateway(openclaw_dir, key, timeout):
+    """Return the gateway's facts about one live chat, None if the chat is gone.
+
+    Only times and the running flag are used. The reply is never printed.
+    """
+    unit = os.path.join(os.path.dirname(openclaw_dir), '.config/systemd/user/openclaw-gateway.service')
+    with open(unit) as f:
+        command = re.search(r'^ExecStart=(.+?) gateway\b', f.read(), re.M).group(1)
+    out = subprocess.run(
+        shlex.split(command) + ['gateway', 'call', 'sessions.describe', '--admin', '--json',
+                                '--params', json.dumps({'key': key})],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, check=True).stdout
+    return json.loads(out)['session']
+
+
+def _private_chat_ms(openclaw_dir):
+    """Return the time (ms) of the last Incognito chat activity, or None.
+
+    Incognito chats live only in the gateway's memory, for at most 24 hours or
+    until it restarts. OpenClaw's own databases have no text of them, but do have
+    the chat's key and, after each answer, the time of the run. The gateway knows
+    about an answer that is still running.
+    """
+    state_db = os.path.join(openclaw_dir, 'state', 'openclaw.sqlite')
+    now = time.time() * 1000
+    try:
+        db = sqlite3.connect(f'file:{state_db}?mode=ro', uri=True, timeout=10)
+        try:
+            latest = db.execute(
+                "SELECT MAX(t) FROM (SELECT occurred_at AS t FROM audit_events"
+                " WHERE kind = 'agent_run' AND session_key LIKE '%:incognito-%'"
+                " UNION ALL SELECT occurred_at FROM session_state_events"
+                " WHERE kind = 'created' AND session_key LIKE '%:incognito-%')").fetchone()[0]
+            live = [row[0] for row in db.execute(
+                "SELECT session_key FROM session_state_events"
+                " WHERE kind = 'created' AND session_key LIKE '%:incognito-%' AND occurred_at > ?"
+                " AND occurred_at >= COALESCE((SELECT MAX(started_at_ms) FROM gateway_boot_lifecycle), 0)"
+                " ORDER BY occurred_at DESC", (now - 24 * 3600 * 1000,))]
+        finally:
+            db.close()
+    except sqlite3.Error as e:
+        raise ScanError(f"Cannot read {state_db}: {e}")
+    # The service stops this check after 30 seconds.
+    # shortcut: with many live private chats the time runs out and the machine
+    # stays on until they expire; ask for all in one call if OpenClaw adds one.
+    deadline = time.monotonic() + 20
+    for key in live:
+        try:
+            chat = _ask_gateway(openclaw_dir, key, max(deadline - time.monotonic(), 0.1))
+            if chat is None:
+                continue
+            if chat['hasActiveRun']:
+                return now
+            # lastInteractionAt is missing until the first message.
+            latest = max(latest, chat.get('lastInteractionAt') or 0, chat['updatedAt'])
+        except Exception as e:
+            # Its use cannot be seen, so it counts as in use.
+            print(f"WARNING: no answer about a private chat ({type(e).__name__}), counting it as in use",
+                  file=sys.stderr)
+            return now
+    return latest
 
 
 def find_idle_hours(sessions_dir):
@@ -149,10 +253,22 @@ def find_idle_hours(sessions_dir):
     Raises ScanError if the sessions directory cannot be read.
     Compares parsed datetime objects, not strings (fixes mixed-format sorting).
     """
-    db_path = os.path.join(os.path.dirname(os.path.abspath(sessions_dir)), 'agent', 'openclaw-agent.sqlite')
-    has_db = os.path.exists(db_path)
+    # The other agents on the box have chats too: agents/<name>/sessions.
+    sessions_dir = os.path.abspath(sessions_dir)
+    agents_dir = os.path.dirname(os.path.dirname(sessions_dir))
+    paths, databases = [], []
     try:
-        entries = os.listdir(sessions_dir) if os.path.isdir(sessions_dir) or not has_db else []
+        dirs = [sessions_dir]
+        if os.path.basename(agents_dir) == 'agents':
+            dirs += [d for name in sorted(os.listdir(agents_dir))
+                     if (d := os.path.join(agents_dir, name, 'sessions')) != sessions_dir]
+        for d in dirs:
+            db_path = os.path.join(os.path.dirname(d), 'agent', 'openclaw-agent.sqlite')
+            has_db = os.path.exists(db_path) and os.path.getsize(db_path) > 0
+            if has_db:
+                databases.append(db_path)
+            if os.path.isdir(d) or (d == sessions_dir and not has_db):
+                paths += [os.path.join(d, name) for name in os.listdir(d)]
     except OSError as e:
         raise ScanError(f"Cannot read sessions directory {sessions_dir}: {e}")
 
@@ -161,10 +277,10 @@ def find_idle_hours(sessions_dir):
     parse_failures = 0
     file_read_failures = 0
 
-    for fname in entries:
+    for path in paths:
+        fname = os.path.basename(path)
         if not fname.endswith('.jsonl') or '.checkpoint.' in fname:
             continue
-        path = os.path.join(sessions_dir, fname)
         try:
             with open(path, encoding='utf-8', errors='replace') as f:
                 for line in f:
@@ -193,15 +309,13 @@ def find_idle_hours(sessions_dir):
             file_read_failures += 1
             print(f"WARNING: Could not read {path}: {e}", file=sys.stderr)
 
-    for obj, created_at in _database_messages(db_path) if has_db else ():
-        # Text that cannot be read counts as activity: a wrong guess keeps the
-        # machine on, it never stops one in use.
-        if obj is not None:
-            if not isinstance(obj.get('message'), dict) or obj['message'].get('role') != 'user':
-                continue
-            if not _is_real_user_message(_extract_text(obj)):
-                continue
-        dt = datetime.fromtimestamp(created_at / 1000, timezone.utc)
+    times = [ms for db_path in databases for ms in _database_activity(db_path)]
+    if databases:  # versions without a database have no Incognito chats
+        times.append(_private_chat_ms(os.path.dirname(agents_dir)))
+    for ms in times:
+        if ms is None:
+            continue
+        dt = datetime.fromtimestamp(ms / 1000, timezone.utc)
         if latest_dt is None or dt > latest_dt:
             latest_dt = dt
             latest_ts = dt.strftime('%Y-%m-%dT%H:%M:%SZ')

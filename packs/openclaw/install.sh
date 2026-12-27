@@ -125,6 +125,10 @@ ok "OpenClaw installed: ${OC_VERSION}"
 # external plugin. Without it every LLM request fails with:
 #   "No API provider registered for api: bedrock-converse-stream"
 step "Installing Bedrock provider plugin"
+# OpenClaw copies the old config, with its keys, each time it writes a new one.
+# Remember the copies that were here before this run: they are not ours to change.
+config_copies() { sha256sum "${HOME}"/.openclaw/openclaw.json.{bak,bak.[1-4],pre-update*,clobbered.*} 2>/dev/null || true; }
+CONFIG_COPIES_BEFORE="$(config_copies)"
 # Same version as OpenClaw: a newer plugin refuses an older OpenClaw.
 # --force also replaces the copy an earlier run installed.
 # A config from an older OpenClaw can hold keys this version refuses, and then
@@ -135,6 +139,7 @@ if [[ -f "${HOME}/.openclaw/openclaw.json" ]] && ! openclaw config validate &>/d
   XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user stop openclaw-gateway.service 2>/dev/null || true
   timeout 600 openclaw doctor --fix --non-interactive </dev/null \
     || warn "openclaw doctor --fix did not finish cleanly"
+  log "OpenClaw keeps its own rollback copy of the old config, keys included, in ~/.openclaw.update-captures (only you can read it). Delete it when you no longer need it"
 fi
 openclaw plugins install --force --pin --accept-capabilities \
     "npm:@openclaw/amazon-bedrock-provider@${OPENCLAW_VERSION}" \
@@ -150,10 +155,16 @@ ok "Workspace ready: ${HOME}/.openclaw/workspace"
 
 # The optional idle-shutdown add-on has its own copy of idle-check.py. A copy
 # from before OpenClaw 2026.12 sees no messages and would stop a machine in use.
+# mv replaces the file itself, so a link or a copy owned by root is no problem,
+# and what a link points to stays as it is.
 IDLE_CHECK="${HOME}/.openclaw/workspace/idle-check.py"
-if [[ -f "${IDLE_CHECK}" ]]; then
-  cp "${SCRIPT_DIR}/../../bootstraps/optional/idle-shutdown/idle-check.py" "${IDLE_CHECK}"
-  ok "idle-shutdown add-on updated: ${IDLE_CHECK}"
+if [[ -e "${IDLE_CHECK}" || -L "${IDLE_CHECK}" ]]; then
+  if install -m 755 "${SCRIPT_DIR}/../../bootstraps/optional/idle-shutdown/idle-check.py" "${IDLE_CHECK}.new" \
+      && mv -fT "${IDLE_CHECK}.new" "${IDLE_CHECK}"; then
+    ok "idle-shutdown add-on updated: ${IDLE_CHECK}"
+  else
+    warn "Could not update ${IDLE_CHECK}. The old copy can stop this machine while you use it. Turn it off with: sudo systemctl disable --now idle-check.timer"
+  fi
 fi
 
 # ── Pre-install loki-skills library ─────────────────────────────────
@@ -395,6 +406,55 @@ else
 fi
 SKILLS_DIR="${HOME}/.openclaw/workspace/skills"
 install_aws_toolkit_skills "${SKILLS_DIR}"
+
+# ── Take the old keys out of the config copies this run made ──────────────────
+# Only once the new config works: the gateway answers a call made with it. The
+# settings stay: a copy can be the only record of what the owner had changed.
+gateway_answers() {
+  local i
+  for i in {1..12}; do
+    openclaw gateway call health --timeout 10000 &>/dev/null && return 0
+    sleep 5
+  done
+  return 1
+}
+remove_keys() {
+  python3 - "$1" <<'PY'
+import json, os, re, sys
+
+SECRET = re.compile("token|key|secret|pass|auth|credential|webhook|(^|_)pat$|^(env|headers|args)$", re.I)
+
+def clean(value, secret=False):
+    if isinstance(value, dict):
+        return {k: clean(v, secret or bool(SECRET.search(k))) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clean(v, secret) for v in value]
+    if isinstance(value, str):
+        return "REMOVED" if secret else re.sub("://[^/]*@", "://REMOVED@", value)
+    return value
+
+path = sys.argv[1]
+with open(path) as f:
+    config = clean(json.load(f))
+# A new file with mode 600, then a swap, so a full disk loses nothing.
+fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(config, f, indent=2)
+os.replace(path + ".new", path)
+PY
+}
+if gateway_answers; then
+  while read -r sum copy; do
+    [[ -n "${sum}" && "${CONFIG_COPIES_BEFORE}" != *"${sum}"* ]] || continue
+    if remove_keys "${copy}" 2>/dev/null; then
+      ok "Known keys removed from ${copy}"
+    else
+      warn "Could not remove old keys from ${copy}. Delete it when you no longer need it"
+    fi
+  done <<< "$(config_copies)"
+else
+  warn "Gateway does not answer yet, so old config copies keep their keys: ${HOME}/.openclaw/openclaw.json.bak*"
+fi
 
 # ── Done ──────────────────────────────────────────────────────────────────────
 # Mark the pack done and show the success banner BEFORE optional sidecars.
