@@ -58,7 +58,7 @@ run_verify() {
         not-set:configure:list)
           printf "access_key     <not set>   None   None\n" ;;
         expired:configure:list)
-          printf "access_key     ****ABCD   shared-credentials-file\n" ;;
+          printf "profile   <not set>   None   None\naccess_key     ****ABCD   shared-credentials-file\n" ;;
         *)
           return 1 ;;
       esac

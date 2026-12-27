@@ -13,14 +13,14 @@ query = re.search(r'--query "([^"]*)"', func).group(1).replace("${q}", part).rep
 
 
 def keys(*names):
-    return [{"Key": name} for name in names]
+    return [{"Key": name, "VersionId": "null"} for name in names]
 
 
 print(*(len(jmespath.search(query, answer)) for answer in (
     {},
     {"Versions": keys("lowkey/template.yaml", "loki-agent/terraform.tfstate")},
     {"Versions": keys("lowkey/template.yaml", "report.csv")},
-    {"DeleteMarkers": keys("old.csv")},
+    {"DeleteMarkers": keys("\n")},
     {"Versions": keys("lowkey-notes.txt")},
     {"Versions": keys("a"), "DeleteMarkers": keys("b", "lowkey/x")},
 )))

@@ -37,6 +37,8 @@ mkdir -p "$WORK/bin"
 #   rb-fails       present to make the bucket delete fail
 #   other-files    keys in the buckets that are not lowkey's
 #   tf-bucket      the state bucket that the VPC tag names; it exists too
+#   tf-state       the state in it
+#   tf-fails       present to make terraform destroy fail
 cat > "$WORK/bin/aws" <<'FAKE'
 #!/usr/bin/env bash
 [[ "${1:-}" == "--no-cli-pager" ]] && shift
@@ -71,6 +73,8 @@ case "$1:${2:-}" in
     else
       echo '{ "Objects": null, "Quiet": true }'
     fi ;;
+  s3api:head-object)  [[ -e "$FAKE_STATE/tf-state" ]] || exit 254 ;;
+  s3api:get-object)   cp "$FAKE_STATE/tf-state" "${!#}" ;;
   s3api:delete-objects) rm -f "$FAKE_STATE/versions-left" ;;
   s3:rb)
     [[ ! -e "$FAKE_STATE/rb-fails" && ! -e "$FAKE_STATE/versions-left" ]] || exit 1
@@ -79,7 +83,16 @@ case "$1:${2:-}" in
   *) echo "unexpected fake AWS call: $*" >&2; exit 1 ;;
 esac
 FAKE
-chmod +x "$WORK/bin/aws"
+cat > "$WORK/bin/git" <<'FAKE'
+#!/usr/bin/env bash
+mkdir -p "${!#}/deploy/terraform"
+FAKE
+cat > "$WORK/bin/terraform" <<'FAKE'
+#!/usr/bin/env bash
+echo "terraform $1" >> "$FAKE_STATE/calls"
+[[ "$1" != destroy || ! -e "$FAKE_STATE/tf-fails" ]]
+FAKE
+chmod +x "$WORK/bin/aws" "$WORK/bin/git" "$WORK/bin/terraform"
 export PATH="$WORK/bin:$PATH"
 
 new_state() {
@@ -132,7 +145,8 @@ assert_not_contains "bucket with other files: no question about it" "state/templ
 assert_equals "bucket with other files: nothing in it is deleted" 0 "$(calls '^s3api delete-objects')"
 assert_equals "bucket with other files: it is not deleted" 0 "$(calls '^s3 rb')"
 
-# The state bucket comes from a VPC tag. The fake has no state file, so no terraform runs.
+# The state bucket comes from a VPC tag.
+STATE_ONE='{"version":4,"outputs":{"vpc_id":{"value":"vpc-one"}},"resources":[]}'
 new_state tag-other
 printf 'vpc-one\ttarget\tterraform\tone\n' > "$FAKE_STATE/vpcs"
 echo company-data > "$FAKE_STATE/tf-bucket"
@@ -140,11 +154,34 @@ output=$(bash "$UNINSTALL" <<< "$ANSWERS" 2>&1) || true
 assert_contains "tag names a bucket lowkey did not make: not offered" "Not offered for deletion: company-data" "$output"
 assert_equals "tag names a bucket lowkey did not make: not deleted" 0 "$(calls '^s3 rb s3://company-data')"
 
-new_state tag-own
-printf 'vpc-one\ttarget\tterraform\tone\n' > "$FAKE_STATE/vpcs"
-echo target-tfstate-123456789012 > "$FAKE_STATE/tf-bucket"
-output=$(bash "$UNINSTALL" <<< "$ANSWERS" 2>&1) || true
-assert_equals "lowkey's own state bucket: deleted" 1 "$(calls '^s3 rb s3://target-tfstate-123456789012')"
+for result in ok fails; do
+  new_state "tag-own-${result}"
+  printf 'vpc-one\ttarget\tterraform\tone\n' > "$FAKE_STATE/vpcs"
+  echo target-tfstate-123456789012 > "$FAKE_STATE/tf-bucket"
+  echo "$STATE_ONE" > "$FAKE_STATE/tf-state"
+  [[ "$result" == ok ]] || touch "$FAKE_STATE/tf-fails"
+  output=$(bash "$UNINSTALL" <<< "$ANSWERS" 2>&1) || true
+  assert_equals "own state, destroy ${result}: terraform destroy ran" 1 "$(calls '^terraform destroy')"
+  if [[ "$result" == ok ]]; then
+    assert_equals "own state, destroy ok: the bucket is deleted" 1 "$(calls '^s3 rb s3://target-tfstate-123456789012')"
+  else
+    assert_equals "own state, destroy fails: the bucket is kept" 0 "$(calls '^s3 rb s3://target-tfstate-123456789012')"
+    assert_contains "own state, destroy fails: says why" "terraform did not remove everything" "$output"
+  fi
+done
+
+# Two deployments with one watermark share the buckets.
+new_state shared
+printf 'vpc-one\ttarget\tcloudformation\tone\nvpc-two\ttarget\tcloudformation\ttwo\n' > "$FAKE_STATE/vpcs"
+output=$(bash "$UNINSTALL" <<< $'\n1\ny\nDESTROY\ny\n' 2>&1) || true
+assert_contains "one of two with the same watermark: the bucket stays" "(another deployment uses it)" "$output"
+assert_equals "one of two with the same watermark: nothing is deleted" 0 "$(calls '^s3 rb')"
+
+new_state both
+printf 'vpc-one\ttarget\tcloudformation\tone\nvpc-two\ttarget\tcloudformation\ttwo\n' > "$FAKE_STATE/vpcs"
+output=$(bash "$UNINSTALL" <<< $'\na\ny\nDESTROY\ny\n' 2>&1) || true
+assert_equals "both with the same watermark: the bucket is deleted once" 1 "$(calls '^s3 rb')"
+assert_not_contains "both with the same watermark: no false complaint" "it is still there" "$output"
 
 # The AWS CLI's query language on answers with and without other keys.
 if python3 -c 'import jmespath' 2>/dev/null; then
