@@ -207,7 +207,6 @@ else
 fi
 
 # Install uvenv (MCP server installer used by AWS samples)
-UVENV_VERSION="3.14.2"
 if ! command -v uvenv &>/dev/null; then
   log "Installing uvenv..."
   # In its own environment: uvenv brings an older uv, and pip would put that
