@@ -21,6 +21,14 @@ LOGFILE="${LOGFILE:-/var/log/loki-bootstrap.log}"
 install -m 600 /dev/null "$LOGFILE" 2>/dev/null || true
 exec > >(tee "$LOGFILE") 2>&1
 
+# Copy the end of the log, login links masked, to the parameter that the
+# installer reads. Never fails, and gives up after 15 seconds.
+publish_setup_log() {
+  timeout 15 aws ssm put-parameter --name "/loki/setup-log" \
+    --value "$(sed -E 's/token=[A-Za-z0-9_.-]+/token=***/g' "${LOGFILE}" | tail -c 4000)" \
+    --type String --overwrite --region "${REGION:-us-east-1}" >/dev/null 2>&1 || true
+}
+
 # Trap for unexpected exits — clean up SSM publisher and signal CFN failure
 trap '
   echo "[FAIL] Bootstrap exited unexpectedly at line $LINENO" >&2
@@ -31,6 +39,9 @@ trap '
     --value "FAILED at line $LINENO" \
     --type String --overwrite --region "${REGION:-us-east-1}" >/dev/null 2>&1 || true
   touch /tmp/loki-bootstrap-done
+  # Before the signal: the rollback it starts removes this machine in seconds.
+  sleep 1   # tee writes the last lines
+  publish_setup_log
   if [[ -n "${STACK_NAME:-}" ]]; then
     if [[ -x /opt/aws/bin/cfn-signal ]]; then
       /opt/aws/bin/cfn-signal -e 1 --stack "${STACK_NAME}" --resource Instance --region "${REGION:-us-east-1}" 2>/dev/null || true
@@ -513,22 +524,22 @@ systemctl is-active amazon-ssm-agent >/dev/null 2>&1 && ok "SSM agent running" |
 # ---- SSM log publisher (background) ----
 (
   while [ ! -f /tmp/loki-bootstrap-done ]; do
-    aws ssm put-parameter --name "/loki/setup-log" \
-      --value "$(sed -E 's/token=[A-Za-z0-9_.-]+/token=***/g' "${LOGFILE}" | tail -c 4000)" \
-      --type String --overwrite --region "${REGION}" >/dev/null 2>&1 || true
+    publish_setup_log
     aws ssm put-parameter --name "/loki/setup-status" \
       --value "IN_PROGRESS" \
       --type String --overwrite --region "${REGION}" >/dev/null 2>&1 || true
     sleep 30
   done
-  aws ssm put-parameter --name "/loki/setup-log" \
-    --value "$(sed -E 's/token=[A-Za-z0-9_.-]+/token=***/g' "${LOGFILE}" | tail -c 4000)" \
-    --type String --overwrite --region "${REGION}" >/dev/null 2>&1 || true
+  publish_setup_log
   aws ssm put-parameter --name "/loki/setup-status" \
     --value "COMPLETE" \
     --type String --overwrite --region "${REGION}" >/dev/null 2>&1 || true
 ) &
 SSM_PUB_PID=$!
+# A failed pack ends this script with `exit 1`, which fires no ERR trap: the
+# template's user data then signals the failure. Send the log before that.
+# This replaces the EXIT trap set above, so it removes the pack config too.
+trap '_exit_rc=$?; rm -f "${PACK_CONFIG}"; [[ $_exit_rc -eq 0 ]] || { sleep 1; publish_setup_log; }' EXIT
 ok "SSM log publisher running (pid=$SSM_PUB_PID)"
 
 # ---- System updates ----
