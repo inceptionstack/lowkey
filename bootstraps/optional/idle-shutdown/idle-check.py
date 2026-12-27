@@ -12,7 +12,7 @@ Customize via env:
   IDLE_EXTRA_AUTOMATED_PREFIXES  comma-separated list of additional prefixes
                                  to treat as automated (not human activity)
 """
-import sys, json, os
+import sys, json, os, sqlite3
 from datetime import datetime, timezone
 
 
@@ -52,6 +52,8 @@ _DEFAULT_AUTOMATED_PREFIXES = (
     'Pre-compaction memory flush',
     '[Heartbeat]',
     '[System]',
+    '[cron:',
+    'Review your automation scratch checklist',
 )
 
 
@@ -119,6 +121,26 @@ def _extract_text(obj):
     return ''
 
 
+def _database_messages(db_path):
+    """Yield (event or None, created_at in ms) for user messages in OpenClaw's database.
+
+    OpenClaw 2026.12 keeps sessions in SQLite, not in .jsonl files. The event is
+    None when it is stored compressed: its text cannot be read here.
+    """
+    try:
+        db = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True, timeout=10)
+        try:
+            for event_json, created_at in db.execute(
+                    "SELECT event_json, created_at FROM transcript_events"
+                    " WHERE message_role = 'user' OR (message_role IS NULL"
+                    " AND event_json LIKE '%\"role\":\"user\"%')"):
+                yield (json.loads(event_json) if event_json else None), created_at
+        finally:
+            db.close()
+    except (sqlite3.Error, ValueError) as e:
+        raise ScanError(f"Cannot read session database {db_path}: {e}")
+
+
 def find_idle_hours(sessions_dir):
     """Find hours since last real user activity.
 
@@ -127,8 +149,10 @@ def find_idle_hours(sessions_dir):
     Raises ScanError if the sessions directory cannot be read.
     Compares parsed datetime objects, not strings (fixes mixed-format sorting).
     """
+    db_path = os.path.join(os.path.dirname(os.path.abspath(sessions_dir)), 'agent', 'openclaw-agent.sqlite')
+    has_db = os.path.exists(db_path)
     try:
-        entries = os.listdir(sessions_dir)
+        entries = os.listdir(sessions_dir) if os.path.isdir(sessions_dir) or not has_db else []
     except OSError as e:
         raise ScanError(f"Cannot read sessions directory {sessions_dir}: {e}")
 
@@ -168,6 +192,19 @@ def find_idle_hours(sessions_dir):
         except OSError as e:
             file_read_failures += 1
             print(f"WARNING: Could not read {path}: {e}", file=sys.stderr)
+
+    for obj, created_at in _database_messages(db_path) if has_db else ():
+        # Text that cannot be read counts as activity: a wrong guess keeps the
+        # machine on, it never stops one in use.
+        if obj is not None:
+            if not isinstance(obj.get('message'), dict) or obj['message'].get('role') != 'user':
+                continue
+            if not _is_real_user_message(_extract_text(obj)):
+                continue
+        dt = datetime.fromtimestamp(created_at / 1000, timezone.utc)
+        if latest_dt is None or dt > latest_dt:
+            latest_dt = dt
+            latest_ts = dt.strftime('%Y-%m-%dT%H:%M:%SZ')
 
     if file_read_failures > 0 and latest_dt is None:
         # Files failed to read AND no activity found — not safe to report NO_MESSAGES
