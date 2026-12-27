@@ -40,6 +40,15 @@
         "ssm:ListCommandInvocations"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "DenyInstanceConsole",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:GetConsoleOutput",
+        "ec2:GetConsoleScreenshot"
+      ],
+      "Resource": "*"
     }
   ]
 }

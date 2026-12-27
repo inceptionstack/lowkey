@@ -1184,7 +1184,7 @@ Resources:
               - bedrock:ListInferenceProfiles
             Resource: '*'
 
-  # Deny policy for account_assistant - secrets, parameter values, command output, S3 objects, Lambda code
+  # Deny policy for account_assistant - secrets, parameter values, command output, S3 objects, Lambda code, instance consoles
   AccountAssistantDenyPolicy:
     Type: AWS::IAM::Policy
     Condition: IsAccountAssistant
@@ -1262,6 +1262,14 @@ Resources:
               - ssm:GetParameterHistory
               - ssm:GetCommandInvocation
               - ssm:ListCommandInvocations
+            Resource: '*'
+          # The start-up log and the screen of any instance in the account: both
+          # show what an install printed, and that can include a login link.
+          - Sid: DenyInstanceConsole
+            Effect: Deny
+            Action:
+              - ec2:GetConsoleOutput
+              - ec2:GetConsoleScreenshot
             Resource: '*'
 
   # Inline policy for personal_assistant (Bedrock + SSM connectivity + STS only)

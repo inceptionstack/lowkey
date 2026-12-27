@@ -963,14 +963,15 @@ done
 # No profile but builder may read Parameter Store values. The SSM Agent does not
 # need ssm:GetParameter: AWS's AmazonSSMManagedEC2InstanceDefaultPolicy has no
 # such grant.
-header "Test: non-builder profiles read no Parameter Store values or command output"
+header "Test: non-builder profiles read no Parameter Store values, command output or instance consoles"
 if grep -q 'policy/AmazonSSMManagedInstanceCore' "$CFN_TEMPLATE"; then
   fail_test "CFN template: AmazonSSMManagedInstanceCore grants ssm:GetParameter on every parameter"
 else
   pass "CFN template: no AmazonSSMManagedInstanceCore"
 fi
 for action in ssm:GetParameter ssm:GetParameters ssm:GetParametersByPath ssm:GetParameterHistory \
-              ssm:GetCommandInvocation ssm:ListCommandInvocations; do
+              ssm:GetCommandInvocation ssm:ListCommandInvocations \
+              ec2:GetConsoleOutput ec2:GetConsoleScreenshot; do
   if jq -e --arg a "$action" 'any(.Statement[]; .Effect == "Deny" and .Resource == "*" and (.Action | index($a)))' \
        "${PROFILES_DIR}/account_assistant_deny.json" >/dev/null \
      && sed -n '/^  AccountAssistantDenyPolicy:/,/^  PersonalAssistantPolicy:/p' "$CFN_TEMPLATE" | grep -qx "              - ${action}"; then
