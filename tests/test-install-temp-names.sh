@@ -14,13 +14,16 @@ fixed=$(grep -nE '/tmp/[A-Za-z._]' "$REPO_ROOT/install.sh" \
   | grep -vE '^[0-9]+:[[:space:]]*#|mktemp|commands=\[' || true)
 check "every /tmp name in install.sh comes from mktemp" "$fixed" ""
 
-mkdir "$WORK/home"
-HOME="$WORK/home" LOWKEY_TELEMETRY=0 bash "$REPO_ROOT/install.sh" --help >/dev/null 2>&1
+mkdir "$WORK/home" "$WORK/tmp"
+# Telemetry is on, so its queue file is made, but nothing listens there.
+HOME="$WORK/home" TMPDIR="$WORK/tmp" LOWKEY_TELEMETRY_URL=http://127.0.0.1:9 bash "$REPO_ROOT/install.sh" --help >/dev/null 2>&1
 check "the log is in the home folder" "$(head -c 2 "$WORK/home/.lowkey/install.log")" "20"
 check "only the user can read the log" "$(ls -l "$WORK/home/.lowkey/install.log" | cut -c1-10)" "-rw-------"
 
+check "no temp file is left behind" "$(ls -A "$WORK/tmp")" ""
+
 # A home folder that cannot be used: the log goes to a random name instead.
-: > "$WORK/file"; mkdir "$WORK/tmp"
+: > "$WORK/file"
 HOME="$WORK/file" TMPDIR="$WORK/tmp" LOWKEY_TELEMETRY=0 bash "$REPO_ROOT/install.sh" --help >/dev/null 2>&1
 check "no usable home folder: a random name is used" "$(ls "$WORK/tmp" | grep -c '^tmp\.')" 1
 

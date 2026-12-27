@@ -177,6 +177,7 @@ trap '
       _telem_install_failed "$exit_code" "${_TELEM_CURRENT_STEP:-unknown}" 2>/dev/null || true
     fi
   fi
+  rm -f "${_TELEM_QUEUE:-}" 2>/dev/null || true
 ' EXIT
 
 # Track which step we're in (for failure attribution in telemetry)
