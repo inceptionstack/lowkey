@@ -1759,6 +1759,66 @@ log_stack_failures() {
   _ilog ERROR "failed stack events for ${stack} (${region}):"$'\n'"${events:-<none returned>}"
 }
 
+# clean_remote_text TEXT — text from the machine, safe to show and to log: no
+# control or invisible characters, no links, no secrets. A named secret takes
+# the rest of its line with it. Fails when any step fails: print nothing then.
+# sed runs in the C locale because BSD sed stops at a byte that is not UTF-8.
+clean_remote_text() {
+  local text name="(${_LOG_SECRET_NAME}|[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn])[A-Za-z_-]*"
+  text=$(jq -Rrs '
+      gsub("\u001b\\][^\u0007\u001b]*"; "")
+    | gsub("\u001b\\[[0-?]*[ -/]*[@-~]"; "")
+    | gsub("\r"; "\n") | gsub("\t"; " ")
+    | split("\n") | map(gsub("[\\p{Cc}\\p{Cf}]"; "")) | join("\n")' <<<"$1" 2>/dev/null) || return 1
+  text=$(export LC_ALL=C; _log_redact "$text" 2>/dev/null) || return 1
+  LC_ALL=C sed -E \
+    -e 's#[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]"]*#[link removed]#g' \
+    -e 's#(([A-Za-z0-9-]+\.)+[A-Za-z]{2,}|localhost|([0-9]{1,3}\.){3}[0-9]{1,3})(:[0-9]+)?[/?][^[:space:]"]*#[link removed]#g' \
+    -e "s/(${name}[\"']?[[:space:]]*[:=]|--[A-Za-z-]*${name}[[:space:]]|[Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]).*/\\1 <redacted>/" \
+    -e 's/(ksk_|gh[a-z]_|github_pat_|xox[a-z]-)[A-Za-z0-9_-]{10,}/\1<redacted>/g' \
+    -e 's/[0-9]+:[A-Za-z0-9_-]{25,}/<redacted-bot-token>/g' \
+    -e 's#[A-Za-z0-9+/=_]{40,}#<redacted>#g' <<<"$text" 2>/dev/null
+}
+
+# show_box_failure ENV_NAME REGION SINCE — print the end of the setup log that
+# this install's machine sent to the SSM parameter /loki/setup-log. SINCE is
+# the start of this deploy, in UTC, as 2026-01-31T12:00:00.
+# All installs in the account share the parameter, so take only a version that
+# this install's own instance role wrote after SINCE. The history still has it
+# when another machine wrote later.
+# Prints nothing when there is none, or when it cannot be read or cleaned.
+# Always returns 0: it only adds to a failure that is already known.
+show_box_failure() {
+  local env="$1" region="$2" since="$3" raw text line title
+  raw=$(TZ=UTC0 AWS_MAX_ATTEMPTS=2 command aws --no-cli-pager ssm get-parameter-history \
+      --name /loki/setup-log --region "$region" --output json \
+      --cli-connect-timeout 5 --cli-read-timeout 10 2>/dev/null \
+    | jq -r --arg role ":assumed-role/${env}-role/i-" --arg since "$since" '
+        [.Parameters[]
+          | select(.Type == "String" and (.LastModifiedUser | contains($role)))
+          | select(.LastModifiedDate | type == "string"
+              and test("^[0-9-]{10}T[0-9:]{8}([.][0-9]+)?([+]00:00|Z)$") and .[0:19] >= $since)]
+        | max_by(.Version) | .Value // empty' 2>/dev/null) || return 0
+  # The machine sends the last 4000 bytes, so the first line can be the rest of
+  # a cut token that no pattern knows. Leave that line out.
+  [[ "$raw" == *$'\n'* ]] || return 0
+  text=$(clean_remote_text "${raw#*$'\n'}") || return 0
+  # Without empty lines, rulers and stack traces.
+  text=$(grep -vE '^[[:space:]=-]*$|^[[:space:]]+at ' <<<"$text" | tail -n 10) || return 0
+
+  # Both ways bootstrap.sh fails write one of these lines last.
+  if grep -qE '^\[FAIL\].*(exited unexpectedly|install failed|script not found)' <<<"$text"; then
+    title="Setup failed on the machine. The end of its log, without secrets and links:"
+  else
+    title="The last log lines the machine sent, without secrets and links. They may not show why it failed:"
+  fi
+  echo ""
+  echo -e "  ${BOLD}${title}${NC}"
+  while IFS= read -r line; do printf '    %s\n' "${line:0:300}"; done <<<"$text"
+  echo ""
+  _ilog ERROR "${title}"$'\n'"${text}"
+}
+
 # Run a command, capture output; on failure show full log and exit.
 # Sets _RUN_LOG to the temp file path so caller can grep it.
 run_or_fail() {
@@ -3972,6 +4032,7 @@ deploy_cfn_stack() {
 
   # aws cloudformation deploy is idempotent: it creates a missing stack and
   # updates an existing one. --no-fail-on-empty-changeset makes reruns safe.
+  DEPLOY_STARTED_AT=$(date -u '+%Y-%m-%dT%H:%M:%S')
   # shellcheck disable=SC2046
   cfn_deploy_with_progress "$STACK_NAME" "$DEPLOY_REGION" \
     --template-file "$template" \
@@ -3980,7 +4041,12 @@ deploy_cfn_stack() {
     --capabilities $capabilities \
     --parameter-overrides $(format_cfn_deploy_params) \
     --no-fail-on-empty-changeset \
-    || { log_stack_failures "$STACK_NAME" "$DEPLOY_REGION"; fail "CloudFormation deployment failed"; }
+    || {
+      log_stack_failures "$STACK_NAME" "$DEPLOY_REGION"
+      # bootstrap.sh writes its log to the Bedrock region (bedrock_region_for).
+      show_box_failure "$ENV_NAME" "${BEDROCK_REGION:-$DEPLOY_REGION}" "$DEPLOY_STARTED_AT"
+      fail "CloudFormation deployment failed"
+    }
 
   info "Stack deployment complete"
   report_security_services "$STACK_NAME" "$DEPLOY_REGION" "$ENV_NAME"
@@ -4169,17 +4235,10 @@ wait_for_bootstrap() {
       local fail_step
       fail_step=$(aws ssm get-parameter --name "/loki/setup-step" \
         --region "$DEPLOY_REGION" --query 'Parameter.Value' --output text 2>/dev/null || echo "unknown step")
-      local fail_log
-      fail_log=$(aws ssm get-parameter --name "/loki/setup-log" \
-        --region "$DEPLOY_REGION" --query 'Parameter.Value' --output text 2>/dev/null || echo "")
       echo ""
       echo -e "  ${RED}✗ Bootstrap FAILED${NC}"
       echo -e "  ${BOLD}Step:${NC} ${fail_step}"
-      if [[ -n "$fail_log" ]]; then
-        echo ""
-        echo -e "  ${BOLD}Last log output:${NC}"
-        echo "$fail_log" | tail -20 | sed 's/^/    /'
-      fi
+      show_box_failure "$ENV_NAME" "${BEDROCK_REGION:-$DEPLOY_REGION}" "$DEPLOY_STARTED_AT"
 
       # Auto-fetch full bootstrap log via SSM
       echo ""
@@ -4195,6 +4254,7 @@ wait_for_bootstrap() {
         full_log=$(aws ssm get-command-invocation --command-id "$log_cmd_id" \
           --instance-id "$INSTANCE_ID" --region "$DEPLOY_REGION" \
           --query 'StandardOutputContent' --output text 2>/dev/null || echo "")
+        full_log=$(clean_remote_text "$full_log") || full_log=""
         if [[ -n "$full_log" && "$full_log" != "LOG_NOT_FOUND" ]]; then
           local log_file; log_file=$(mktemp "/tmp/loki-bootstrap-${INSTANCE_ID}.XXXXXX")
           echo "$full_log" > "$log_file"
