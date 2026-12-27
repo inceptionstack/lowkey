@@ -1,6 +1,8 @@
 {
-  "browserName": "chromium",
-  "launchOptions": {
-    "args": ["--no-sandbox"]
+  "browser": {
+    "browserName": "chromium",
+    "launchOptions": {
+      "args": ["--no-sandbox"]
+    }
   }
 }

@@ -4,7 +4,7 @@
 #
 # deploy/bootstrap.sh deletes the pack config when the first install ends. A
 # pack run again by hand (`bash packs/kirocrew/install.sh`) then saw no harness
-# and no region: it moved a Claude Code or Codex box back to Kiro CLI and
+# and no region: it moved a Claude Code or Codex box back to the Kiro agent and
 # pointed it at us-east-1.
 #
 # Now every option not given on this run comes from, in this order:
@@ -14,7 +14,7 @@
 #      and the region deploy/bootstrap.sh wrote for login shells
 #   3. the pack default
 # An option given on this run always wins, so `--harness kiro-cli` still moves
-# a box back to Kiro CLI, and `--harness-model` still changes the model.
+# a box back to the Kiro agent, and `--harness-model` still changes the model.
 # A harness or model changed in Kiro Crew's own settings since the install is
 # kept as well: a run that was not given one does not put the old one back.
 #
@@ -24,7 +24,9 @@
 #   channel, kirocrew-version          when they are the pack's own pin, so a
 #                                      newer pack still upgrades Kiro Crew
 
-KIROCREW_VERSION_DEFAULT="0.15.0"
+# The one place the version is set. manifest.yaml repeats it (test.sh compares
+# them). The ACP adapters in harness.sh go with it.
+KIROCREW_VERSION_DEFAULT="0.17.0"
 KIROCREW_CHANNEL_DEFAULT="stable"
 
 # kirocrew_region_in_effect [FILE...] — the region this box was set up with:
@@ -85,6 +87,19 @@ kirocrew_backend_in_effect() {
   PATH="${HOME}/.local/bin:${PATH}" KIROCREW_HOME="$1" kirocrew config get agent.acp_backend 2>/dev/null | head -1 || true
 }
 
+# kirocrew_python — the Python that runs the installed `kirocrew` command, read
+# from its first line. Its bin directory is Kiro Crew's venv. With a space in
+# the path (or a very long one) pip writes "#!/bin/sh" there: then the python
+# beside the real file.
+kirocrew_python() {
+  local cmd py
+  cmd="$(command -v kirocrew)" || return 1
+  py="$(sed -n '1s/^#![[:space:]]*//p' "${cmd}")"
+  [[ "${py##*/}" == python* ]] || py="$(dirname "$(readlink -f "${cmd}")")/python3"
+  [[ -x "${py}" ]] || return 1
+  printf '%s\n' "${py}"
+}
+
 # kirocrew_options_resolve — fill every PACK_ARG_* that is still empty after
 # PACK_CONFIG and the command line were read. Sets KIROCREW_OPTIONS_KEPT to a
 # short list of what was kept from the box, for the log, and
@@ -132,7 +147,7 @@ kirocrew_options_resolve() {
     [[ -z "${PACK_ARG_FROM_SECRET}" ]] || FROM_SECRET_REMEMBERED=true
   fi
 
-  # Harness: what the box runs now. Empty means Kiro CLI, never moved. The
+  # Harness: what the box runs now. Empty means the Kiro agent, never moved. The
   # marker is asked when nothing else is remembered — also when "kiro-cli" is:
   # a pack from before options were remembered may have moved the box since.
   was_harness="$(pack_option_remembered "${pack}" harness)"

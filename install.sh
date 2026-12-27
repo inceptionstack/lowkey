@@ -1313,7 +1313,7 @@ validate_kirocrew_harness_flags() {
     _kc_flag_fail "--kirocrew-harness-model is not a valid model ID (letters, digits and . _ : / [ ] - only; got: ${KIROCREW_HARNESS_MODEL})"
   fi
   if [[ -n "${KIROCREW_HARNESS_ACCESS}" && ( -z "${KIROCREW_HARNESS}" || "${KIROCREW_HARNESS}" == "kiro-cli" ) ]]; then
-    _kc_flag_fail "--kirocrew-harness-access needs --kirocrew-harness claude-code or codex-cli (Kiro CLI uses Kiro's own inference)"
+    _kc_flag_fail "--kirocrew-harness-access needs --kirocrew-harness claude-code or codex-cli (the Kiro agent uses Kiro's own inference)"
   fi
   if [[ "${KIROCREW_HARNESS}" == "codex-cli" && -n "${KIROCREW_HARNESS_MODEL}" ]]; then
     if [[ "${KIROCREW_HARNESS_ACCESS:-bedrock}" == "bedrock" && "${KIROCREW_HARNESS_MODEL}" != *openai.* ]]; then
@@ -1605,7 +1605,7 @@ animate_spinner() {
 show_ssm_help() {
   local instance_id="$1"
   echo "  Connect manually: $(ssm_connect_cmd "$instance_id")"
-  echo "  Then check: cat /var/log/loki-bootstrap.log"
+  echo "  Then check: sudo cat /var/log/loki-bootstrap.log"
 }
 
 # Copy text to clipboard (tries pbcopy, xclip, xsel)
@@ -3156,12 +3156,12 @@ configure_webui_auth() {
   export WEBUI_ADMIN_EMAIL=""
 
   if [[ "${WEBUI_NO_AUTH:-false}" == true ]]; then
-    warn "WebUI authentication disabled (--webui-no-auth); use SSM/VPN-only access."
+    warn "No Cognito sign-in for the dashboard (--webui-no-auth). The dashboard is reachable at its CloudFront address, guarded by the token link only."
     return 0
   fi
 
   if [[ "${AUTO_YES:-false}" != true ]] && ! confirm "Protect ${pack_name} WebUI with Cognito login? (enterprise-grade)" "default_no"; then
-    warn "WebUI authentication disabled; use SSM/VPN-only access."
+    warn "No Cognito sign-in for the dashboard. The dashboard is reachable at its CloudFront address, guarded by the token link only."
     return 0
   fi
 
@@ -3480,7 +3480,7 @@ pack_default_model() {
   case "$1" in
     codex-cli)                echo "gpt-5.4" ;;
     kiro-cli)                 echo "kiro-cloud" ;;  # Kiro uses its own inference; value is informational only
-    kirocrew)                 echo "kiro-cloud" ;;  # KiroCrew drives kiro-cli over ACP; same inference
+    kirocrew)                 echo "kiro-cloud" ;;  # Kiro Crew's own Kiro engine; same inference
     openclaw)                 echo "us.anthropic.claude-sonnet-4-6" ;;
     claude-code)              echo "us.anthropic.claude-sonnet-4-6" ;;
     troika)                   echo "us.anthropic.claude-sonnet-4-6" ;;
@@ -3587,17 +3587,17 @@ collect_kirocrew_harness() {
       --header "Which code harness should Kiro Crew start chats on?" \
       --selected "Claude Code (default, experimental)" \
       "Claude Code (default, experimental)" \
-      "Kiro CLI" \
+      "Kiro agent" \
       "Codex (experimental)" || _kc_h_choice="Claude Code (default, experimental)"
     case "${_kc_h_choice}" in
-      "Kiro CLI"*) KIROCREW_HARNESS="" ;;
+      "Kiro agent"*) KIROCREW_HARNESS="" ;;
       "Codex"*)    KIROCREW_HARNESS="codex-cli" ;;
       *)           KIROCREW_HARNESS="claude-code" ;;
     esac
   fi
 
   if [[ -z "${KIROCREW_HARNESS}" || "${KIROCREW_HARNESS}" == "kiro-cli" ]]; then
-    ok "Harness: Kiro CLI"
+    ok "Harness: Kiro agent"
     return 0
   fi
   ok "Harness: ${KIROCREW_HARNESS} (Experimental in Kiro Crew)"
@@ -4725,7 +4725,7 @@ run_config_and_review() {
   if [[ "${PACK_NAME:-}" == "kiro-cli" || "${PACK_NAME:-}" == "kirocrew" ]]; then
     if [[ "${PACK_NAME}" == "kirocrew" && -n "${KIROCREW_HARNESS:-}" && "${KIROCREW_HARNESS}" != "kiro-cli" ]]; then
       # Chats run on Claude Code / Codex, so a Kiro API key is optional.
-      [[ -n "${KIRO_FROM_SECRET:-}" ]] || info "No Kiro API key asked: chats start on ${KIROCREW_HARNESS}. (Add one later with --kiro-from-secret to also use Kiro CLI.)"
+      [[ -n "${KIRO_FROM_SECRET:-}" ]] || info "No Kiro API key asked: chats start on ${KIROCREW_HARNESS}. (Add one later with --kiro-from-secret to also use the Kiro agent.)"
     elif [[ -z "${KIRO_FROM_SECRET:-}" && "$AUTO_YES" != true ]]; then
       echo ""
       echo -e "  ${BOLD}Kiro API key is required for headless (no browser login).${NC}"
@@ -4775,7 +4775,8 @@ run_config_and_review() {
         fi
         ok "API key will be stored in Secrets Manager: ${_KIRO_SECRET_NAME}"
       else
-        info "Skipping API key — authenticate after install with: kiro-cli login --use-device-flow"
+        # Kiro Crew has its own Kiro engine and sign-in; it does not use kiro-cli's.
+        info "Skipping API key — authenticate after install with: $([[ "$PACK_NAME" == "kirocrew" ]] && echo "kirocrew kas login" || echo "kiro-cli login --use-device-flow")"
       fi
     fi
   fi

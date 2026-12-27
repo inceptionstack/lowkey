@@ -3,11 +3,12 @@
 # Source this file (after ../common.sh); do not execute it.
 #
 # Kiro Crew picks the harness per new session from `agent.acp_backend`
-# (Settings → Agent Harness). Kiro CLI is the default; every other harness is
-# marked Experimental upstream: https://kiro.dev/docs/crew/features/agent-backends/
+# (Settings → Agent Harness). Its own Kiro engine is the default (this pack calls
+# that choice "kiro-cli", the name from when it ran Kiro CLI); every other
+# harness is marked Experimental upstream: https://kiro.dev/docs/crew/features/agent-backends/
 #
 #   harness      agent.acp_backend   what Crew needs on the box
-#   kiro-cli     ""  (no choice:     kiro-cli                       (pack phase 1)
+#   kiro-cli     ""  (no choice:     Crew's own Kiro engine         (install.sh step 10a)
 #                Crew's default)
 #   claude-code  "claude"            claude CLI + claude-agent-acp adapter
 #   codex-cli    "codex"             codex CLI  + codex-acp adapter, and a sandbox
@@ -20,12 +21,14 @@
 KIROCREW_HARNESSES=(kiro-cli claude-code codex-cli)
 KIROCREW_HARNESS_ACCESSES=(bedrock login)
 
-# ACP adapters, pinned to the versions Kiro Crew 0.15 was tested against.
-# Bump together with the pinned KiroCrew version in install.sh.
+# ACP adapters, pinned to the versions the pinned Kiro Crew (options.sh) was
+# tested against, not to the newest: Kiro Crew names a tested range. Read them
+# from its wheel: CLAUDE_ACP_TESTED_VERSION in acp/client_claude_session.py and
+# the codex-acp pin in agent_sdk/backends_launch.py.
 KIROCREW_CLAUDE_ACP_PKG="@agentclientprotocol/claude-agent-acp"
-KIROCREW_CLAUDE_ACP_VERSION="0.113.0"
+KIROCREW_CLAUDE_ACP_VERSION="0.115.0"
 KIROCREW_CODEX_ACP_PKG="@agentclientprotocol/codex-acp"
-KIROCREW_CODEX_ACP_VERSION="2.12.1"
+KIROCREW_CODEX_ACP_VERSION="2.15.0"
 # Oldest Claude Code the default models (Sonnet 5.5, Opus 5.5, Fable 5.2)
 # accept. An older one installs fine and then fails every chat with
 # "400 ... version 2.1.280 or newer is required". The version itself is
@@ -202,7 +205,7 @@ kirocrew_harness_install() {
 #
 # Uses `kirocrew config set`, so the values land in config.json and stay
 # changeable from Settings → Agent Harness. CFG_DIR/.lowkey-harness records
-# what this pack set, so that only a box this pack moved OFF Kiro CLI is ever
+# what this pack set, so that only a box this pack moved OFF the Kiro agent is ever
 # moved back: a plain kiro-cli install never touches agent.acp_backend.
 kirocrew_harness_apply_config() {
   local cfg_dir="$1" harness="$2" model="$3"

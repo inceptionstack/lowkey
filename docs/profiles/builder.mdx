@@ -50,7 +50,7 @@ mise --version
 
 ## `sudo` in KiroCrew chats
 
-With the `kirocrew` pack on the builder profile, the gateway service runs without `NoNewPrivileges`, so `sudo` works in agent chats on the `kiro-cli` and `claude-code` harnesses. **An agent on a builder KiroCrew machine can become root.** On every other profile the gateway keeps `NoNewPrivileges=true` and `sudo` fails in agent chats.
+With the `kirocrew` pack on the builder profile, the gateway service runs without `NoNewPrivileges`, so `sudo` works in agent chats on the `kiro-cli` and `claude-code` harnesses (since Kiro Crew 0.17 a normal chat asks you first; a chat on Trust does not). **An agent on a builder KiroCrew machine can become root.** On every other profile the gateway keeps `NoNewPrivileges=true` and `sudo` fails in agent chats.
 
 Kiro Crew's scheduled shell jobs (cron `--command`) still run with no-new-privileges, so `sudo` fails there, on builder too. That limit is set by Kiro Crew itself, not by the install.
 
@@ -62,6 +62,42 @@ A machine installed before this change (17 December 2026) still has the flag: ru
 sudo systemctl restart kirocrew-gateway
 systemctl show kirocrew-gateway -p NoNewPrivileges   # prints NoNewPrivileges=no on builder
 ```
+
+## After an upgrade to Kiro Crew 0.17
+
+Three things change after the `kirocrew` pack moves a machine from an older Kiro Crew to 0.17:
+
+1. **Sign in to Kiro again**, if your chats run on the `kiro-cli` harness and you do not use an API key: `kirocrew kas login`. An older `kiro-cli login` does not count.
+2. **A normal chat on Claude Code now asks before a command that changes something**, `sudo` included. Before 0.17 it often ran such commands without asking. A chat you put on Trust runs them without asking, `sudo` included.
+3. **Choose for each scheduled agent job whether it may work without asking.** In such a job, a command that is more than a look-up now waits about three minutes for a yes and is then skipped. This holds for jobs on Claude Code and on Codex. Before 0.17, a job on Claude Code could run it. Scheduled shell jobs (`--command`) and jobs on Trust are not affected.
+
+Check every scheduled agent job after the upgrade, because a job can look healthy while its real work is skipped:
+
+- Nothing in the run was allowed: the job has a red mark and `not approved` in `kirocrew cron list` and on the Schedule page.
+- Something else in the run did work: the job still shows as successful. Only the first line of its result (`kirocrew cron history <job-id>`) names the commands that did not run.
+
+Kiro Crew does not pause a repeating job for this. To let one job work on its own:
+
+```bash
+kirocrew cron update <job-id> --approval-mode trust
+```
+
+**The risk:** on Trust, that job runs every command without asking, and on builder that includes `sudo` and admin rights in your AWS account. On Codex, a command in such a job can also read the file with your OpenAI sign-in, if you have one there; Kiro Crew advises against Trust in Codex chats for that reason. It is your choice for each job; the install does not make it for you.
+
+## What Kiro Crew blocks or asks about
+
+With the `kirocrew` pack on builder, Kiro Crew's built-in rules against dangerous shell commands are **off**. Kiro Crew still always refuses to delete the root or the home folder itself. On the `account_assistant` and `personal_assistant` profiles the pack turns them on (since Kiro Crew 0.17 they ship turned off). Change single rules in the dashboard under **Settings > Security > Denied Commands**.
+
+Kiro Crew 0.17 also has a guard of its own, on every profile: a cloud command that cannot be undone, such as `aws cloudformation delete-stack`, `aws s3 rb` or `aws ec2 terminate-instances`, waits in the chat for your yes. It refuses nothing.
+
+| Where | What happens |
+|---|---|
+| Chat in Normal, Reads or Approve for me mode | Asks each time |
+| Chat in Trust mode | Asks once for each AWS service, then not again in that chat |
+| YOLO mode | Never asks |
+| Scheduled jobs | This guard never asks; the command is written to the security log. The approval of the job itself (above) still applies |
+
+The install leaves this guard as Kiro Crew ships it. To turn it off, open **Settings > Security > Irreversible cloud commands** in the dashboard and press **Turn all off**. You can turn single commands back on there.
 
 ## Instance sizes
 

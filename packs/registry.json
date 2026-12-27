@@ -129,7 +129,7 @@
     },
     "kirocrew": {
       "type": "agent",
-      "description": "KiroCrew — multi-agent crew gateway on Kiro CLI (ACP) with dashboard and semantic memory",
+      "description": "KiroCrew — multi-agent crew gateway on its own Kiro engine, with dashboard and semantic memory",
       "deps": [],
       "instance_type": "t4g.medium",
       "root_volume_gb": 40,
