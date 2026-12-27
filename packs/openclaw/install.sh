@@ -347,7 +347,9 @@ fi
 # --accept-capabilities: both bring skills; aws-core also brings the AWS MCP
 # server (started with uvx, see below).
 step "Installing AWS Agent Toolkit plugins"
-XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user stop openclaw-gateway.service 2>/dev/null || true
+gateway_service() { XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user "$1" openclaw-gateway.service 2>/dev/null || true; }
+trap 'gateway_service start' EXIT   # a run that ends before the start below leaves the box as it was
+gateway_service stop
 for plugin in aws-core aws-agents; do
   if [[ -d "${HOME}/.openclaw/extensions/${plugin}" ]] \
      && openclaw plugins update "${plugin}" --accept-capabilities; then
@@ -394,6 +396,7 @@ systemctl --user enable openclaw-gateway.service
 # Stop first if already running (idempotent restart)
 systemctl --user stop openclaw-gateway.service 2>/dev/null || true
 systemctl --user start openclaw-gateway.service
+trap - EXIT
 
 # Wait for service to settle
 sleep 3

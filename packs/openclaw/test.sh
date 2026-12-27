@@ -519,7 +519,7 @@ plugins() {
   HOME="$h" bash -c 'set -euo pipefail
     step() { :; }; ok() { echo "ok"; }; warn() { echo "warn"; }; systemctl() { echo "$2 gateway"; }
     bad="$2"; openclaw() { echo "$*"; [[ -z "$bad" || "$2" != $bad ]]; }
-    eval "$1"; echo FINISHED' _ "${PLUGINS}" "$1" 2>&1 | tr '\n' ';'
+    eval "$1"; echo FINISHED; [[ "$bad" == die ]] || trap - EXIT' _ "${PLUGINS}" "$1" 2>&1 | tr '\n' ';'
   rm -rf "$h"
 }
 M="--marketplace aws/agent-toolkit-for-aws --force --accept-capabilities"
@@ -531,7 +531,8 @@ A="plugins install aws-agents $M;ok;FINISHED;"
 [[ "$(plugins update aws-core)" == *"plugins update aws-core --accept-capabilities;plugins install aws-core $M;ok;$A" ]] \
   && pass "a half-installed plugin is installed again" || fail "plugins, half-installed: $(plugins update aws-core)"
 [[ "$(plugins '*' "")" == *";warn;"*"FINISHED;" ]] \
-  && pass "a plugin that fails is a warning, and the install goes on" || fail "plugins, failing: $(plugins '*' "")"
+  && [[ "$(plugins die "")" == *"FINISHED;start gateway;" ]] \
+  && pass "a plugin that fails is a warning; a run that ends early starts the gateway again" || fail "plugins, failing: $(plugins '*' "")"
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 header "Summary"
