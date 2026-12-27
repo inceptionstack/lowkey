@@ -18,7 +18,6 @@ The minimal-surface profile. The instance has:
 Best for:
 
 - Running a coding agent against Bedrock without broader AWS exposure
-- NemoClaw (mandatory — NemoClaw's OpenShell sandbox blocks AWS APIs anyway)
 - Personal productivity agents where the only question is "can I invoke the model"
 
 ## Defaults (simple mode)
@@ -40,14 +39,6 @@ The security services are off because they cost money and there's nothing in the
 ## Install examples
 
 <Tabs>
-  <Tab title="NemoClaw (required profile)">
-    ```bash
-    curl -sfL install.lowkey.run | bash -s -- -y \
-      --pack nemoclaw \
-      --profile personal_assistant
-    ```
-    NemoClaw **only** works with personal_assistant. It runs in an OpenShell sandbox.
-  </Tab>
   <Tab title="OpenClaw personal">
     ```bash
     curl -sfL install.lowkey.run | bash -s -- -y \
@@ -68,7 +59,6 @@ The security services are off because they cost money and there's nothing in the
 ## When to use personal assistant
 
 - You want the agent to help you code, but not *touch* your AWS.
-- You're running NemoClaw (it's the only valid profile).
 - You want to minimize cost — security services off means just the EC2 + Bedrock calls.
 
 ## When to NOT use personal assistant

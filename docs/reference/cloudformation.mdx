@@ -30,7 +30,7 @@ You rarely set these by hand — `install.sh` computes them from your pack + pro
 | `InstanceType` | `t4g.xlarge` | EC2 instance type (arm64 Graviton only). Allowed: `t4g.medium`, `t4g.large`, `t4g.xlarge`, `t4g.2xlarge`, `m7g.medium`, `m7g.large`, `m7g.xlarge`, `m7g.2xlarge`, `m7g.4xlarge`, `m7g.8xlarge`, `m7g.12xlarge`, `m7g.16xlarge` (64 vCPU, 256 GiB), `c7g.large`, `c7g.xlarge`. See [builder instance sizes](/profiles/builder#instance-sizes) for monthly costs. |
 | `RootVolumeSize` | `0` | Root disk in GB (encrypted gp3). `0`, the default, picks by profile: 500 for `builder`, 256 for `account_assistant`, 80 for `personal_assistant`; any other value must be 20 or more. `install.sh` passes the number for the profile (500, 256 or 80), so the stack stores it. Do not change it on a stack that already runs, see [growing a disk in place](#growing-a-disk-in-place) |
 | `DataVolumeSize` | `0` | Separate encrypted gp3 data disk in GB, kept when the instance is deleted. `0`, the default, is none: the root disk holds everything, a pack's data folder (`~/.openclaw`) included. `install.sh` passes `0` for every profile and pack. A stack made when the default was 80 keeps 80 and its disk. Do not change it on a stack that already runs |
-| `DefaultModel` | `us.anthropic.claude-opus-4-6-v1` | Per-pack default model (NoEcho: false; value is just an ID) |
+| `DefaultModel` | `us.anthropic.claude-sonnet-4-6` | Per-pack default model (NoEcho: false; value is just an ID) |
 | `ModelMode` | `bedrock` | `bedrock` / `litellm` / `api-key` |
 | `BedrockRegion` | `us-east-1` | Bedrock region (can differ from deploy region) |
 | `LokiWatermark` | `openclaw-1-4521` | Tag applied to every resource |

@@ -41,10 +41,10 @@ Every Lowkey install picks exactly one **profile**. The profile determines:
 
 Most packs work with all three profiles. Exceptions:
 
-- **NemoClaw** requires `personal_assistant` — it runs in an OpenShell sandbox that blocks all AWS API calls.
+- **Troika** and **Roundhouse** require `builder`.
 - Other packs take a warning/note in builder mode but work fine with any profile.
 
-If you pick an incompatible combination, the installer refuses the install and suggests alternatives.
+If you pass an incompatible `--profile`, the installer stops and names the allowed profile. If you pick one in the wizard, the installer switches to the allowed profile and says so. For these packs that is `builder`, which has full admin access.
 
 ## Overriding defaults
 

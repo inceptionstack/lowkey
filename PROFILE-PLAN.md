@@ -5,7 +5,7 @@
 Profiles control the **IAM permissions** and **instance sizing defaults** for a Loki deployment. They are orthogonal to packs — any pack can be combined with any profile.
 
 ```
-Pack   = WHAT agent runtime gets installed (openclaw, claude-code, hermes, pi, ironclaw)
+Pack   = WHAT agent runtime gets installed (openclaw, claude-code, hermes, kiro-cli, codex-cli, roundhouse, troika, kirocrew)
 Profile = WHAT the agent is ALLOWED TO DO on AWS (builder, account_assistant, personal_assistant)
 ```
 

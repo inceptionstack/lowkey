@@ -41,8 +41,8 @@ Options:
   --help    Show this help
 
 Examples:
-  verify-pack ./packs/ironclaw
-  verify-pack ./packs/ironclaw --fix
+  verify-pack ./packs/hermes
+  verify-pack ./packs/hermes --fix
   verify-pack --all
 EOF
   exit 0

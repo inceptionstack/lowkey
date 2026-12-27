@@ -1,4 +1,4 @@
-# LowKey Deployer: Self-Hosted AI Coding Agents on AWS — KiroCrew, OpenClaw, Claude Code, Codex, NemoClaw, Hermes
+# LowKey Deployer: Self-Hosted AI Coding Agents on AWS — KiroCrew, OpenClaw, Claude Code, Codex, Hermes
 [![Lowkey Agent Demo](https://img.youtube.com/vi/dJSk8DYlHvI/maxresdefault.jpg)](https://www.youtube.com/watch?v=dJSk8DYlHvI)
 
 ▶️ [Watch the full walkthrough on YouTube](https://www.youtube.com/watch?v=dJSk8DYlHvI)
@@ -26,8 +26,8 @@
 > # Personal assistant (Bedrock only, no AWS access)
 > curl -sfL install.lowkey.run | bash -s -- -y --pack claude-code --profile personal_assistant
 >
-> # Sandboxed personal assistant (NemoClaw — isolated in OpenShell sandbox)
-> curl -sfL install.lowkey.run | bash -s -- -y --pack nemoclaw --profile personal_assistant
+> # KiroCrew agent (multi-agent gateway with a dashboard — chats run on Claude Code via Bedrock)
+> curl -sfL install.lowkey.run | bash -s -- -y --pack kirocrew --profile builder --kirocrew-harness claude-code
 >
 > # Kiro CLI agent (AWS agentic IDE — requires interactive login after deploy)
 > curl -sfL install.lowkey.run | bash -s -- -y --pack kiro-cli --profile builder
@@ -63,9 +63,12 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 | Flag | Description |
 |------|-------------|
 | `--non-interactive` | Skip all prompts, use defaults (aliases: `--yes`, `-y`) |
-| `--pack <name>` | Agent pack: `openclaw`, `claude-code`, `hermes`, `nemoclaw`, `kiro-cli`, `codex-cli`, `pi`, `ironclaw`, `roundhouse` |
+| `--pack <name>` | Agent pack: `openclaw`, `claude-code`, `hermes`, `kiro-cli`, `codex-cli`, `roundhouse`, `troika`, `kirocrew` |
 | `--profile <name>` | Permission profile: `builder`, `account_assistant`, `personal_assistant` |
 | `--method <method>` | Deploy method: `cfn` (CloudFormation) |
+| `--telegram-bot-token-secret <id\|arn>` | `roundhouse` pack only. Secrets Manager id or arn of the Telegram bot token. With `-y`, this or `--telegram-bot-token` is required |
+| `--telegram-bot-token <token>` | `roundhouse` pack only. The raw bot token. The installer saves it to Secrets Manager, but it stays in your shell history; prefer `--telegram-bot-token-secret` |
+| `--telegram-user <username>` | `roundhouse` pack only. Your Telegram username, without `@`. Required with `-y` |
 | `--kirocrew-harness <name>` | `kirocrew` pack only. Code harness new chats start on: `kiro-cli`, `claude-code`, `codex-cli`. Without the flag, the wizard preselects `claude-code` and a headless `-y` install keeps `kiro-cli`, Kiro Crew's own Kiro agent (sign in with `kirocrew kas login` on the instance) |
 | `--kirocrew-harness-access <type>` | Model access for `claude-code` / `codex-cli`: `bedrock` (default, instance role, no stored key) or `login` (sign in on the instance) |
 | `--kirocrew-harness-model <id>` | Default model of the first agent (a per-harness default is used when omitted). Claude Code on Bedrock defaults to `us.anthropic.claude-sonnet-5-5`; the wizard offers Sonnet 5.5, Opus 5.5 and Fable 5.2. Codex on Bedrock defaults to `openai.gpt-6.2-sol`; the wizard offers GPT-6.2 Sol, GPT-6.3 Astra (most expensive), GPT-6.2 Astra and GPT-6.1 Terra. A `429 Too Many Requests` on a model means the account's Bedrock limit for that model is zero or too low; raise it in Service Quotas under Amazon Bedrock |
@@ -88,12 +91,11 @@ A `builder` machine comes with Docker, `docker compose` and `docker buildx`, for
 | **OpenClaw** (default) | Stateful AI agent with 24/7 gateway, persistent memory, Telegram/Discord/Slack | t4g.xlarge recommended | None (state lives on the root disk) |
 | **Claude Code** | Anthropic's coding agent — native Bedrock support, pinned CLI version, AWS plugins + MCP, full tool access | t4g.large recommended | None needed (set to 0) |
 | **Hermes** *(experimental)* | NousResearch CLI agent — lighter, terminal-focused, self-improving skills | t4g.medium sufficient | None needed (set to 0) |
-| **Pi** *(experimental)* | Minimal terminal coding harness — read, write, edit, bash tools | t4g.medium sufficient | None needed (set to 0) |
-| **IronClaw** *(experimental)* | Rust-based AI agent by NEAR AI — static binary, fast startup | t4g.medium sufficient | None needed (set to 0) |
-| **NemoClaw** *(experimental)* | OpenClaw in NVIDIA OpenShell sandbox — Landlock + seccomp + netns isolation, Bedrock via bedrockify. `personal_assistant` profile only. | t4g.xlarge required | 80GB |
 | **Kiro CLI** *(experimental)* | AWS agentic IDE terminal client with MCP server support. Uses own cloud inference (not Bedrock). Requires interactive SSO login after deploy. | t4g.medium sufficient | None needed (set to 0) |
 | **Codex CLI** *(experimental)* | OpenAI's Codex coding agent — uses OpenAI API directly (no Bedrock). Configured as builder agent (danger-full-access). **After install completes**, SSM into the instance and run `codex login`. | t4g.medium sufficient | None needed (set to 0) |
 | **Troika** *(experimental)* | Three-harness coding machine — OpenClaw/Hermes + Claude Code + Codex CLI, all via Amazon Bedrock. Pick a daily driver to auto-launch on SSM login; switch with `agents driver <name>`. Builder-only. Requires Anthropic + Bedrock Mantle model access. | t4g.xlarge required | None (state lives on the root disk) |
+| **Roundhouse** | AI coding agent with a Telegram channel, on Bedrock. Builder-only. Needs a Telegram bot token and your Telegram username. | t4g.medium sufficient | None needed (set to 0) |
+| **KiroCrew** | Multi-agent gateway with a dashboard and semantic memory. New chats run on its own Kiro agent, Claude Code or Codex (`--kirocrew-harness`). | t4g.medium sufficient | None needed (set to 0) |
 
 The installer discovers packs dynamically and asks which to deploy. Experimental packs are clearly marked.
 
@@ -204,17 +206,15 @@ Lowkey uses a **pack-based architecture** for deploying different AI agent runti
 
 | Pack | Type | Description |
 |------|------|-------------|
-| `bedrockify` | Base (auto-installed) | OpenAI-compatible proxy for Amazon Bedrock. Runs as a systemd daemon on port 8090. Most agent packs depend on this. |
+| `bedrockify` | Base (auto-installed) | OpenAI-compatible proxy for Amazon Bedrock. Runs as a systemd daemon on port 8090. `openclaw`, `hermes` and `troika` depend on this. |
 | `openclaw` | Agent | Full stateful AI agent with 24/7 gateway, persistent memory, multi-channel support (Telegram, Discord, Slack). |
 | `claude-code` | Agent | Anthropic's Claude Code CLI. Native Bedrock support (no bedrockify needed), pinned version (override on the box: `packs/claude-code/install.sh --version latest`), AWS plugins + MCP proxy, full tool permissions. |
 | `hermes` | Agent *(experimental)* | NousResearch Hermes CLI agent. Self-improving skills, learning loop, lightweight. Uses bedrockify for model access. |
-| `pi` | Agent *(experimental)* | Pi Coding Agent. Minimal terminal coding harness with read, write, edit, bash tools. Pure Node.js. |
-| `ironclaw` | Agent *(experimental)* | IronClaw by NEAR AI. Rust-based agent with shell/file tools, MCP support. Single static binary. |
-| `nemoclaw` | Agent *(experimental)* | NemoClaw — OpenClaw inside an [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) sandbox with Landlock, seccomp, and network namespace isolation. Inference routed through bedrockify on the host (no NVIDIA API key needed). **Only compatible with `personal_assistant` profile** — the sandbox blocks all AWS API access. Requires Docker + t4g.xlarge. |
 | `kiro-cli` | Agent *(experimental)* | [Kiro CLI](https://kiro.dev/docs/cli) — AWS agentic IDE terminal client with MCP server support. Uses its own cloud inference (no Bedrock/bedrockify). Pre-installs AWS MCP servers (terraform, ecs, eks, core, docs). **Requires interactive SSO login after deploy:** `kiro-cli login --use-device-flow`. |
 | `codex-cli` | Agent *(experimental)* | [Codex CLI](https://github.com/openai/codex) — OpenAI's coding agent. Connects directly to OpenAI's API (no Bedrock/bedrockify). Configured as builder agent (danger-full-access, never prompts). **Post-install step**: SSM into the instance and run `codex login` (interactive) — auth is intentionally deferred until after deploy. |
 | `troika` | Agent *(experimental)* | Three-harness coding machine: OpenClaw/Hermes + Claude Code + Codex CLI on one instance, all via Bedrock. Pick a **daily driver** that auto-launches on SSM login; switch anytime with `agents driver <name>`. Builder-only. Requires Anthropic model access + Bedrock Mantle access (`openai.gpt-5.5`). |
 | `roundhouse` | Agent | [Roundhouse](https://github.com/inceptionstack/roundhouse) — Pi-based AI coding agent with Telegram channel. Uses native Bedrock SDK (no bedrockify). Requires `TelegramBotTokenSecret` and `TelegramUser` parameters. |
+| `kirocrew` | Agent | Multi-agent gateway with a dashboard and semantic memory, on port 5476. New chats run on its own Kiro agent, Claude Code or Codex (`--kirocrew-harness`). |
 
 ### How It Works
 
@@ -246,9 +246,6 @@ bash packs/hermes/install.sh --region us-east-1 --hermes-model anthropic/claude-
 
 # Or for OpenClaw
 bash packs/openclaw/install.sh --region us-east-1 --model us.anthropic.claude-opus-4-6-v1 --port 3001
-
-# Or for NemoClaw (sandboxed OpenClaw — needs Docker, personal_assistant only)
-bash packs/nemoclaw/install.sh --region us-east-1 --model us.anthropic.claude-sonnet-4-6 --profile personal_assistant
 
 # Or for Kiro CLI (no bedrockify needed, requires interactive login after install)
 bash packs/kiro-cli/install.sh --region us-east-1
@@ -533,7 +530,7 @@ Lowkey is:
 
 Lowkey is fully open source. The deployment templates, brain files, skills, and bootstrap scripts are all available at [github.com/inceptionstack/lowkey](https://github.com/inceptionstack/lowkey).
 
-Built on [OpenClaw](https://github.com/openclaw/openclaw), [Hermes](https://github.com/NousResearch/hermes-agent), [NemoClaw](https://github.com/NVIDIA/NemoClaw), and [Kiro CLI](https://kiro.dev) — choose your agent runtime at deploy time.
+Built on [OpenClaw](https://github.com/openclaw/openclaw), [Hermes](https://github.com/NousResearch/hermes-agent), and [Kiro CLI](https://kiro.dev) — choose your agent runtime at deploy time.
 
 ### InceptionStack Repositories
 

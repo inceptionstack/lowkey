@@ -2,7 +2,7 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "mint",
   "name": "Lowkey",
-  "description": "Self-hosted AI coding agents on AWS — OpenClaw, Claude Code, Codex, Kiro, NemoClaw, Hermes, and more.",
+  "description": "Self-hosted AI coding agents on AWS — OpenClaw, Claude Code, Codex, Kiro, KiroCrew, Hermes, and more.",
   "colors": {
     "primary": "#7C3AED",
     "light": "#A78BFA",
@@ -39,10 +39,8 @@
               "agents/claude-code",
               "agents/codex-cli",
               "agents/kiro-cli",
-              "agents/nemoclaw",
               "agents/hermes",
-              "agents/pi",
-              "agents/ironclaw"
+              "agents/troika"
             ]
           }
         ]
@@ -96,6 +94,20 @@
       ]
     }
   },
+  "redirects": [
+    {
+      "source": "/agents/nemoclaw",
+      "destination": "/agents/overview"
+    },
+    {
+      "source": "/agents/pi",
+      "destination": "/agents/overview"
+    },
+    {
+      "source": "/agents/ironclaw",
+      "destination": "/agents/overview"
+    }
+  ],
   "logo": {
     "light": "https://media.brand.dev/5ffd6ce4-2434-4b4b-920a-f8cacac8b48b.svg",
     "dark": "https://media.brand.dev/5ffd6ce4-2434-4b4b-920a-f8cacac8b48b.svg"
