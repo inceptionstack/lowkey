@@ -62,16 +62,27 @@ require_cmd curl
 
 # ── Install Hermes ─────────────────────────────────────────────────────────────
 # Pin to tested version for reproducibility — update deliberately
-HERMES_VERSION="v2026.7.7.2"
+HERMES_VERSION="v1.0.8"
 # The commit the release tag points at (not the tag object's own id: a raw
 # file URL answers 404 for that).
-HERMES_COMMIT="9de9c25f620ff7f1ce0fd5457d596052d5159596"
+HERMES_COMMIT="a6a705983d77be85fa50121eb5f7768f4f6c321d"
 
 step "Installing Hermes Agent ${HERMES_VERSION}"
 
 if command -v hermes &>/dev/null; then
   HERMES_EXISTING="$(hermes --version 2>/dev/null | head -1 || echo unknown)"
   log "hermes already installed (${HERMES_EXISTING}) — upgrading to ${HERMES_VERSION}"
+fi
+
+# An older pack made a shallow clone. The installer looks for the pinned commit
+# in the history of main and stops when it is not there, so fetch the history.
+HERMES_SRC="${HOME}/.hermes/hermes-agent"
+if [[ "$(git -C "${HERMES_SRC}" rev-parse --is-shallow-repository 2>/dev/null)" == "true" ]]; then
+  log "Fetching the Hermes history (the existing copy is shallow)"
+  # An old Hermes that exits during its own update check leaves this lock behind.
+  pgrep -u "$(id -u)" -x git >/dev/null || rm -f "${HERMES_SRC}/.git/shallow.lock"
+  git -C "${HERMES_SRC}" fetch --quiet --unshallow --filter=blob:none origin main \
+    || fail "could not fetch the Hermes history into ${HERMES_SRC}"
 fi
 
 # The installer script comes from the same commit as the code it installs.
@@ -89,28 +100,6 @@ fi
 
 HERMES_VERSION="$(hermes --version 2>/dev/null | head -1 || echo unknown)"
 ok "Hermes installed: ${HERMES_VERSION}"
-
-# ── Install Bedrock extras ─────────────────────────────────────────────────────
-step "Installing Bedrock provider (boto3)"
-
-HERMES_UV="${HOME}/.hermes/bin/uv"
-HERMES_VENV="${HOME}/.hermes/hermes-agent/venv"
-
-if [[ -x "${HERMES_UV}" && -d "${HOME}/.hermes/hermes-agent" ]]; then
-  cd "${HOME}/.hermes/hermes-agent"
-  "${HERMES_UV}" pip install -e ".[bedrock]" --python "${HERMES_VENV}/bin/python" --quiet 2>&1 \
-    && ok "Bedrock extras installed (boto3)" \
-    || warn "Bedrock extras install failed (non-fatal — boto3 may already be present)"
-else
-  # Fallback: pip install boto3 directly
-  if [[ -x "${HERMES_VENV}/bin/pip" ]]; then
-    "${HERMES_VENV}/bin/pip" install boto3 --quiet 2>&1 \
-      && ok "boto3 installed via pip" \
-      || warn "boto3 install failed — Bedrock provider may not work"
-  else
-    warn "Could not locate hermes venv pip — skipping boto3 install"
-  fi
-fi
 
 # ── Configure Hermes ──────────────────────────────────────────────────────────
 step "Configuring Hermes for native Bedrock"
@@ -140,8 +129,9 @@ ok "Hermes env written: ${HOME}/.hermes/.env"
 # ── Verify end-to-end ─────────────────────────────────────────────────────────
 step "End-to-end verification"
 
+# The first Bedrock call also installs boto3 into Hermes' own environment.
 log "Testing native Bedrock via hermes..."
-REPLY="$(timeout 30 hermes -z "Say OK in exactly 2 words." 2>&1)" || true
+REPLY="$(timeout 180 hermes -z "Say OK in exactly 2 words." 2>&1)" || true
 
 if [[ -n "${REPLY}" && "${REPLY}" != *"error"* && "${REPLY}" != *"Error"* ]]; then
   ok "Bedrock working — model replied: ${REPLY}"
