@@ -69,7 +69,7 @@ Three things change after the `kirocrew` pack moves a machine from an older Kiro
 
 1. **Sign in to Kiro again**, if your chats run on the `kiro-cli` harness and you do not use an API key: `kirocrew kas login`. An older `kiro-cli login` does not count.
 2. **A normal chat on Claude Code now asks before a command that changes something**, `sudo` included. Before 0.17 it often ran such commands without asking. A chat you put on Trust runs them without asking, `sudo` included.
-3. **Choose for each scheduled agent job whether it may work without asking.** In such a job, a command that is more than a look-up now waits about three minutes for a yes and is then skipped. Before 0.17, Claude Code jobs could run it. Scheduled shell jobs (`--command`) and jobs on Trust are not affected.
+3. **Choose for each scheduled agent job whether it may work without asking.** In such a job, a command that is more than a look-up now waits about three minutes for a yes and is then skipped. This holds for jobs on Claude Code and on Codex. Before 0.17, a job on Claude Code could run it. Scheduled shell jobs (`--command`) and jobs on Trust are not affected.
 
 Check every scheduled agent job after the upgrade, because a job can look healthy while its real work is skipped:
 
@@ -82,7 +82,7 @@ Kiro Crew does not pause a repeating job for this. To let one job work on its ow
 kirocrew cron update <job-id> --approval-mode trust
 ```
 
-**The risk:** on Trust, that job runs every command without asking, and on builder that includes `sudo` and admin rights in your AWS account. It is your choice for each job; the install does not make it for you.
+**The risk:** on Trust, that job runs every command without asking, and on builder that includes `sudo` and admin rights in your AWS account. On Codex, a command in such a job can also read the file with your OpenAI sign-in, if you have one there; Kiro Crew advises against Trust in Codex chats for that reason. It is your choice for each job; the install does not make it for you.
 
 ## What Kiro Crew blocks or asks about
 
