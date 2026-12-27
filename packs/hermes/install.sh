@@ -79,6 +79,8 @@ fi
 HERMES_SRC="${HOME}/.hermes/hermes-agent"
 if [[ "$(git -C "${HERMES_SRC}" rev-parse --is-shallow-repository 2>/dev/null)" == "true" ]]; then
   log "Fetching the Hermes history (the existing copy is shallow)"
+  # An old Hermes that exits during its own update check leaves this lock behind.
+  pgrep -u "$(id -u)" -x git >/dev/null || rm -f "${HERMES_SRC}/.git/shallow.lock"
   git -C "${HERMES_SRC}" fetch --quiet --unshallow --filter=blob:none origin main \
     || fail "could not fetch the Hermes history into ${HERMES_SRC}"
 fi
