@@ -8,8 +8,8 @@
 
 # No colors and no control characters: they can split a secret.
 s/\x1b\][^\x07\x1b]*(\x07|\x1b\\)?//g
-s/\x1b\[[0-?]*[ -\/]*[@-~]//g
-s/\x1b[ -\/]+[0-~]//g
+s/\x1b\[[0-?]*[ -.\/]*[@-~]//g
+s/\x1b[ -.\/]+[0-~]//g
 s/\r/ /g
 s/[\x00-\x08\x0b-\x1f\x7f]//g
 
@@ -25,7 +25,7 @@ s/-----BEGIN[^-]*PRIVATE KEY[^-]*-----.*-----END[^-]*-----/***/g
 # "value":, or the next item of a list, N the next line with text.
 G
 /\nL$/{
-  /^\[[A-Z]/!{
+  /^\[[A-Z]|^[A-Za-z]/!{
     /^[[:space:]]*\]|\][] ,;})]*\n/{
       x
       s/.*//
@@ -62,7 +62,7 @@ G
     s/.*/***/
     b
   }
-  /^[[:space:]]*\n|:[[:space:]]*\n|^[[:space:]]*(\[[A-Z]|✗|✓|→|⚠|=====|curl:)|\b([a-z]*(error|exception)|fail(ed|ure|s)?|fatal|denied|(un)?authorized|forbidden|invalid|cannot|could not|unable|not found|no such|timed? ?out|refused|missing|required)\b/I!{
+  /^[[:space:]]*\n|:[[:space:]]*\n|^[[:space:]]*(\[[A-Z]|✗|✓|→|⚠|=====|curl:)|\b([a-z]*(error|exception)|fail(ed|ure|s)?|fatal|denied|(un)?authorized|forbidden|invalid|cannot|could not|unable|not found|no (such|space|match)|timed? ?out|refused|missing|required|killed|exceeded|HTTP [45][0-9]+)\b/I!{
     x
     s/.*//
     x
@@ -119,7 +119,7 @@ s/(max[A-Za-z_]*token)\x02(s)/\1\2/Ig
 s/(unexpected token)\x02/\1/Ig
 s/(secret)\x02([[:space:]]+[A-Za-z0-9_.\/-]+ (was |is )?(not found|does not exist))/\1\2/Ig
 s/(Exception|Error|Providers|ClientTokenId):/\1\x01:/g
-s/\x02([A-Za-z0-9_-]*:[[:space:]]+([a-z]+(exception|error|failure)|(access|permission) ?denied|no (such|space|valid)|(command )?not (found|authorized)|connect(ion)?|timed? ?out|unable|cannot|could not|failed|invalid|expected|must|missing|required|unauthorized|forbidden|curl)\b)/\1/Ig
+s/\x02([A-Za-z0-9_-]*:[[:space:]]+([a-z]+(exception|error|failure)|(access|permission) ?denied|no (such|space|valid)|(command )?not (found|authorized)|connect(ion)?|timed? ?out|unable|cannot|could not|failed|invalid|expected|must|missing|required|unauthorized|forbidden|curl|killed|authentication token\x02? manipulation|read-only|is a directory)\b)/\1/Ig
 
 # A name at the end of a line: remember what is open for the next one.
 /\x02[A-Za-z0-9_\x02-]*[\\"\x27]*[[:space:]]*[:=][[:space:]]*[[(][[:space:]]*$/{
@@ -138,7 +138,7 @@ s/\x02([A-Za-z0-9_-]*:[[:space:]]+([a-z]+(exception|error|failure)|(access|permi
   s/.*/Q/
   x
 }
-/\x02[A-Za-z0-9_\x02-]*[\\"\x27]*[[:space:]]*[:=][[:space:]]*["\x27]?[[:space:]]*$|--[A-Za-z0-9\x02-]*\x02[A-Za-z-]*[[:space:]=]+\\$/{
+/\x02[A-Za-z0-9_\x02-]*[\\"\x27]*[[:space:]]*:[[:space:]]*["\x27]?[[:space:]]*$|--[A-Za-z0-9\x02-]*\x02[A-Za-z-]*[[:space:]=]+\\$/{
   x
   s/.*/N/
   x
@@ -160,11 +160,12 @@ s/(\x02[A-Za-z0-9_\x02-]*\\"[[:space:]]*:[[:space:]]*\\")([^"\\]|\\+[^"\\]|\\\\\
 s/(\x02[A-Za-z0-9_\x02-]*\\\\+"[[:space:]]*:[[:space:]]*\\\\+")([^"\\]|\\+[^"\\])*/\1***/g
 s/(\x02[A-Za-z0-9_\x02-]*["\x27]?[[:space:]]*(=>|[:=]+)[[:space:]]*([A-Za-z]+\(|b)?")([^"\\]|\\.)*/\1***/g
 s/(\x02[A-Za-z0-9_\x02-]*["\x27]?[[:space:]]*(=>|[:=]+)[[:space:]]*([A-Za-z]+\(|b)?\x27)([^\x27\\]|\\.)*/\1***/g
-s/(\x02[A-Za-z0-9_\x02-]*\\*["\x27],[[:space:]]*b?\\*")([^"\\]|\\[^"])*/\1***/g
-s/(\x02[A-Za-z0-9_\x02-]*["\x27],[[:space:]]*b?\x27)([^\x27\\]|\\.)*/\1***/g
+s/(\x02[A-Za-z0-9_\x02-]*\x27,[^{}]*\bvalue\x27?:[[:space:]]*\x27)[^\x27]*/\1***/Ig
+s/(\x02[A-Za-z0-9_\x02-]*\\*["\x27],[[:space:]]*b?\\*")([^"\\]|\\[^"])*(\\*"[[:space:]]*([],})]|$))/\1***\3/g
+s/(\x02[A-Za-z0-9_\x02-]*["\x27],[[:space:]]*b?\x27)([^\x27\\]|\\.)*(\x27[[:space:]]*([],})]|$))/\1***\3/g
 s/(pass(w|phrase)?\x02[A-Za-z0-9_\x02-]*["\x27][[:space:]]*:[[:space:]]*)[0-9]+/\1***/Ig
 # name=value, name: value, name => value. Then --name value.
-s/(\x02[A-Za-z0-9_\x02-]*( provided| supplied| given)?[[:space:]]*([:=]+>?|%3D|->)[[:space:]]*)("[^"]*"|\x27[^\x27]*\x27|["\x27]?[^[:space:]"\x27][^[:space:]"]*)/\1***/Ig
+s/(\x02[A-Za-z0-9_\x02-]*( provided| supplied| given)?[[:space:]]*([:=]+>?|%3D|->)[[:space:]]*)("[^"]*"|\$?\x27[^\x27]*\x27(\\\x27\x27[^\x27]*\x27)*|["\x27]?[^[:space:]"\x27][^[:space:]"]*)/\1***/Ig
 s/((^|[[:space:]"\x27])--([A-Za-z0-9\x02-]*\x02(ord|s|-string|-value)?|pass|value)[[:space:]=]+)("[^"]*"|\x27[^\x27]*\x27|[^-\\[:space:]][^[:space:]]*|-[^-[:space:]][^[:space:]]{5,})/\1***/g
 s/((^|[[:space:]])(-u|--user)[[:space:]=]*)[^[:space:]:]+:[^[:space:]]+/\1***/g
 s/((\blogin\b.*|sshpass)[[:space:]]-p[[:space:]]*)[^[:space:]]+/\1***/g

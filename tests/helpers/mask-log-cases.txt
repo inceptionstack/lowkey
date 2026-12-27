@@ -35,6 +35,14 @@ hide	{"m":"{\"token\":\"ab\\\"LEAKaaaabbbb\"}"}
 hide	{"m":"{\"n\":\"{\\\"token\\\":\\\"LEAKaaaabbbb\\\"}\"}"}
 hide	token\e(B\e[m: LEAKaaaabbbb
 hide	https://discord.com/api/webhooks/1/LEAKaaaabbbb
+hide	\e[KPASSWORD: LEAKaaaabbbb
+hide	API_KEY\e[K=LEAKaaaabbbb
+hide	{ name: 'TELEGRAM_TOKEN', value: 'LEAKaaaabbbb' }
+hide	{'Parameter': {'Name': '/x/token', 'Type': 'String', 'Value': 'LEAKaaaabbbb'}}
+hide	+ TOKEN='it'\''s LEAKaaaabbbb'
+hide	+ TOKEN=$'ab LEAKaaaabbbb'
+hide	tok\ren: x token=LEAKaaaabbbb
+hide	got gsk_LEAKaaaabbbbcccc1111dddd2222
 hide	password: |\n  LEAKone\n  LEAKtwo\n
 hide	  token: >-\n    LEAKone\n\n    LEAKtwo\n
 hide	"tokens": [\n  "LEAKone",\n  "LEAKtwo"\n]
@@ -47,6 +55,14 @@ hide	  "Name": "BOT_TOKEN",\n  "Type": "String",\n  "Value": "LEAKone"
 hide	- name: BOT_TOKEN\n  value: LEAKone
 hide	Token:\n\nLEAKone
 hide	Token:\nLEAKfailone
+keep	{"level":"error","error":{"__type":"ExpiredTokenException","message":"The security token included in the request is expired"}}
+keep	{"level":"error","component":"telegram-token","message":"getMe failed: 401 Unauthorized"}
+keep	{'Error': {'Code': 'ExpiredTokenException', 'Message': 'The security token is expired'}}
+keep	KIRO_API_KEY=\nKilled
+keep	+ TOKEN=\n+ exit 1
+keep	Token:\nNo space left on device
+keep	Token:\nHTTP 403 from the service
+keep	passwd: Authentication token manipulation error
 keep	useradd: cannot open /etc/passwd: Permission denied
 keep	sudo: passwd: command not found
 keep	[FAIL]  05:08:19 Could not set the password: AccessDeniedException: User is not authorized to perform secretsmanager:PutSecretValue

@@ -428,6 +428,15 @@ while IFS=$'\t' read -r want text; do
   assert_eq "our own line stays after it" "$OUR_LINE" "${masked_text##*$'\n'}"
 done < "${REPO_ROOT}/tests/helpers/mask-log-cases.txt"
 
+masked "color codes take no text with them" "${ESC}[2K${ESC}[1GERROR 404 ${ESC}(B${ESC}[mDISK FULL" "ERROR 404 DISK FULL"
+masked "a list ends at ]" $'"tokens": [\n  "a"\n]\nafter' $'"tokens": [\n***\n***\nafter'
+masked "our own line ends an open list" $'"tokens": [\n  "a",\n[INFO] x\n  after' $'"tokens": [\n***\n[INFO] x\n  after'
+masked "an error ends an open list" $'    tokens = [\nTypeError: x' $'    tokens = ***\nTypeError: x'
+masked "a YAML block ends with its indent" $'token: |\n  a\nnext: x\n  after' $'token: ***\n***\nnext: x\n  after'
+masked "a YAML list ends" $'tokens:\n  - a\n  - b\nnext: x\n  - after' $'tokens:\n***\n***\nnext: x\n  - after'
+masked "one item after a name" $'  "x-api-key",\n  "a",\n  "after"' $'  "x-api-key",\n***\n  "after"'
+masked "one line after a name" $'Token:\na\nafter' $'Token:\n***\nafter'
+
 echo 's/broken' > "${WORK}/broken.sed"
 echo '# end of rules' >> "${WORK}/broken.sed"
 head -n 20 "$RULES" > "${WORK}/half.sed"
@@ -466,6 +475,45 @@ assert_eq "a tag" "a  033[2J b [2Jc" "$("$TEST_BASH" "${WORK}/step.sh" screen_li
   printf 'printf "%%b|" "$INSTANCE_ID" "$PUBLIC_IP" "$cf_url"\n'
 } > "${WORK}/outputs.sh"
 assert_eq "stack outputs" "x 033[2J [2J|x 033[2J [2J|x 033[2J [2J|" "$(ESC="$ESC" "$TEST_BASH" "${WORK}/outputs.sh")"
+# The WebUI outputs, read by the real lines.
+{
+  printf 'stack_outputs=$(cat)\n'
+  sed -n '/^    stack_outputs=\$(printf/,/|| echo/p' "$INSTALL_SH"
+  printf 'printf "%%s" "$stack_outputs" | jq -r ".[0].OutputValue"\n'
+} > "${WORK}/webui.sh"
+assert_eq "WebUI outputs" "x 033[2J [2J" \
+  "$(jq -n '{Stacks: [{Outputs: [{OutputKey: "k", OutputValue: "x\\033[2J\u001b[2J"}]}]}' | "$TEST_BASH" "${WORK}/webui.sh")"
+# The whole wait, on a machine that fails in its third step.
+{
+  sed '$d' "${WORK}/step.sh"; printf "RED=''; BLUE=''; YELLOW=''\n"
+  sed -n '/^box_log_command() {/,/^}/p; /^wait_for_bootstrap() {/,/^}/p' "$INSTALL_SH"
+  cat <<'TAIL'
+step() { :; }; info() { echo -e "$1"; }; ok() { echo -e "$1"; }; warn() { echo -e "$1"; }
+sleep() { :; }; elapsed_fmt() { echo "$1s"; }; show_ssm_help() { :; }; show_box_failure() { :; }
+INSTANCE_ID=i-1; PUBLIC_IP=1.2.3.4; DEPLOY_REGION=r; ENV_NAME=e; DEPLOY_STARTED_AT=x; CLONE_DIR="$1"
+aws() {
+  local n; n=$(cat "$WORK/polls")
+  case "$*" in
+    *get-parameter*setup-status*) echo $((n + 1)) > "$WORK/polls"; [[ "$n" -lt 2 ]] && echo IN_PROGRESS || echo FAILED ;;
+    *get-parameter*setup-step*) printf '%s\n' "$n/3 a\\033[2J"$'\033[2Jb' ;;
+    *send-command*) printf '%s\n' "$*" >> "$WORK/sent-commands"; echo cmd-1 ;;
+    *get-command-invocation*) echo WAITING ;;
+  esac
+}
+wait_for_bootstrap
+TAIL
+} > "${WORK}/wait.sh"
+echo 0 > "${WORK}/polls"; : > "${WORK}/sent-commands"
+OUT=$(cd "$WORK" && "$TEST_BASH" "${WORK}/wait.sh" "$REPO_ROOT" 2>&1) || true
+assert_contains "the wait prints a finished step" "✓ 1/3 a 033[2Jb" "$OUT"
+assert_contains "the wait prints the failed step" "Step: 3/3 a 033[2Jb" "$OUT"
+assert_not_contains "no escape on the screen during the wait" "$ESC" "$OUT"
+assert_eq "one command reads the log, with the rules" "1" \
+  "$(grep 'loki-bootstrap.log' "${WORK}/sent-commands" | grep -c 'LC_ALL=C sed -E .*# end of rules')"
+: > "${WORK}/sent-commands"; echo 0 > "${WORK}/polls"
+(cd "$WORK" && "$TEST_BASH" "${WORK}/wait.sh" /nonexistent >/dev/null 2>&1) || true
+assert_not_contains "no rules: the log is not asked for" "loki-bootstrap.log" "$(cat "${WORK}/sent-commands")"
+rm -f /tmp/loki-bootstrap-i-1.*
 # All real step texts of the packs come through whole.
 steps=$(grep -hoE '^ *step "[^"$]*"' "$BOOTSTRAP_SH" "$REPO_ROOT"/packs/*/install.sh | sed 's/^ *step "//; s/"$//')
 assert_eq "real step texts do not change" "$steps" \
