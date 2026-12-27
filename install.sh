@@ -1818,7 +1818,12 @@ show_box_failure() {
           | select(.Type == "String" and (.LastModifiedUser | contains($role)))
           | select(.LastModifiedDate | type == "string"
               and test("^[0-9-]{10}T[0-9:]{8}([.][0-9]+)?([+]00:00|Z)$") and .[0:19] >= $since)]
-        | max_by(.Version) | .Value // empty' 2>/dev/null) || return 0
+        | max_by(.Version) | .Value // empty
+        # A tool can log its error as one long JSON line: keep only the messages.
+        | split("\n") | map(. as $line | [try (fromjson | objects
+            | (if .level == "error" then "error: " else "" end) as $level
+            | [.. | objects | .message? | strings | gsub("\\s+"; " ")] | select(. != [])
+            | $level + join(": ")) catch empty] | .[0] // $line) | join("\n")' 2>/dev/null) || return 0
   [[ -n "$raw" ]] || return 0
   text=$(clean_remote_text "$raw") || return 0
   # Only lines that name a failure: any other line can hold a secret that no

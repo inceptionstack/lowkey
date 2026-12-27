@@ -235,6 +235,12 @@ run_deploy 0 "$(version 7 "$OWN" "$OLD" "$REASON")"; quiet "older run of the sam
 run_deploy 0 "$(version 7 "$OTHER" "$NEW" "$REASON")"; quiet "another install only"
 run_deploy 0 "$(version 7 "x$OWN" "$NEW" "$REASON")"; quiet "a name that ends the same"
 run_deploy 254; quiet "missing parameter or no permission"
+# As a real machine sent it: roundhouse logs JSON, with the reason behind 300 other characters.
+JSON='{"ts":"2026-12-27T06:52:33.002Z","level":"error","event":"setup.failed","diagnostics":{"node":"v26.15.1","platform":"linux","arch":"arm64","cwd":"/","roundhouseDir":"/home/ec2-user/.roundhouse","configExists":false,"envExists":true,"pairingStatus":"not found","serviceState":"unknown","error":{"name":"Error","message":"Telegram API getMe failed: Unauthorized (token: 1234...st00)","stack":"Error: Telegram API\\n    at telegramApi (telegram.ts:45:11)"}}}'
+run_deploy 0 "$(version 7 "$OWN" "$NEW" '{"level":"info","message":"Preflight passed"}'$'\n'"$JSON"$'\n'"$LAST")"
+assert_contains "a reason in a long JSON line" "error: Telegram API getMe failed: Unauthorized" "$OUT"
+assert_not_contains "only the message of a JSON line" "telegram.ts" "$OUT"
+assert_not_contains "a JSON line: no part of the token" "st00" "$OUT"
 run_deploy 0 "$(version 7 "$OWN" "$NEW" "$LAST")"; assert_contains "a log of one line is shown" "install failed" "$OUT"
 run_deploy 0 "$(version 7 "$OWN" "$NEW" $'x\n[INFO] Installing pack')"; quiet "no line names a failure"
 # A tool that prints its input and then fails: nothing of the log may be shown.
