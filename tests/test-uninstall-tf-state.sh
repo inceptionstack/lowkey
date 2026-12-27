@@ -12,16 +12,20 @@ check() { if [[ "$2" == "$3" ]]; then echo "  ok: $1"; PASS=$((PASS + 1)); else 
 source <(sed -n '/^# The bucket name can come from a VPC tag/,/^# Phase: Banner/p' "$REPO_ROOT/uninstall.sh")
 
 _TF_BUCKET=b ACCOUNT_ID=123456789012; SCAN_REGION=us-east-1; _TF_KEY=lowkey/terraform.tfstate
-OWNER=123456789012; STATE=""
+OWNER=123456789012; STATE=""; NEXT_STATE=""
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 aws() {
   case "$1 $2" in
     "s3api head-bucket"|"s3api head-object") [[ " $* " == *" --expected-bucket-owner ${OWNER} "* ]] ;;
-    "s3 cp") printf '%s' "$STATE" ;;
+    "s3api get-object")
+      # The last argument is the file to write. A second read gets another state.
+      [[ " $* " == *" --expected-bucket-owner ${OWNER} "* ]] || return 1
+      printf '%s' "$STATE" > "${!#}"; STATE="$NEXT_STATE" ;;
     *) return 1 ;;
   esac
 }
 exists() { _TF_BUCKET="$1"; tf_state_exists && echo yes || echo no; }
-providers() { STATE="$1"; tf_state_providers_ok && echo yes || echo no; }
+providers() { printf '%s' "$1" > "$WORK/state"; tf_state_providers_ok "$WORK/state" && echo yes || echo no; }
 P='provider[\"registry.terraform.io/hashicorp/aws\"]'
 
 echo "terraform state checks"
@@ -45,23 +49,55 @@ for c in ' #.' ' //.' '\n'; do
   check "a good name after '$c' does not hide a bad one" "$(providers "{\"version\":4,\"resources\":[{\"provider\":\"$E$c$P\"}]}")" no
   check "a bad name after '$c' is refused" "$(providers "{\"version\":4,\"resources\":[{\"provider\":\"$P$c$E\"}]}")" no
 done
+vpc() { printf '%s' "$1" > "$WORK/state"; tf_state_is_of_vpc "$WORK/state" vpc-one && echo yes || echo no; }
+check "the state of this VPC is used" "$(vpc '{"outputs":{"vpc_id":{"value":"vpc-one"}}}')" yes
+check "the state of another VPC is not used" "$(vpc '{"outputs":{"vpc_id":{"value":"vpc-two"}}}')" no
+check "a state that names no VPC is not used" "$(vpc '{"outputs":{}}')" no
 check "resources in another letter case are refused" "$(providers '{"version":4,"resources":[],"Resources":[{"provider":"x"}]}')" no
 
-# The check comes before terraform and before the clone.
+# The check comes before terraform and before the clone, and terraform gets the
+# file that was checked, not a second download.
 # shellcheck disable=SC1090
 source <(sed -n '/^try_terraform_destroy() {/,/^# Strategy 3/p' "$REPO_ROOT/uninstall.sh")
-RAN="$(mktemp)"; trap 'rm -f "$RAN"' EXIT
-terraform() { echo terraform >> "$RAN"; }
-git() { echo git >> "$RAN"; return 1; }
+RAN="$WORK/ran"; : > "$RAN"
+export TMPDIR="$WORK/tmp"; mkdir "$TMPDIR"
+RED="" GREEN="" NC="" TF_RC=0
+terraform() {
+  echo "terraform $1" >> "$RAN"
+  [[ "$1" != destroy ]] || echo "$* ${TF_WORKSPACE:-}" > "$WORK/args"
+  [[ "$1" != destroy ]] || cp terraform.tfstate "$WORK/used"
+  ls ./*.tf >> "$RAN" 2>/dev/null
+  return "$TF_RC"
+}
+git() { echo git >> "$RAN"; mkdir -p "${!#}/deploy/terraform"; }
 warn() { :; }; info() { :; }
 resolve_tf_state() { :; }
 REPO_URL=x
-STATE='{"version":4,"resources":[{"provider":"provider[\"registry.terraform.io/evil/aws\"]"}]}'
-try_terraform_destroy 0; rc=$?
+BAD='{"version":4,"resources":[{"provider":"provider[\"registry.terraform.io/evil/aws\"]"}]}'
+GOOD='{"version":4,"outputs":{"vpc_id":{"value":"vpc-one"}},"resources":[]}'
+VPC_IDS=(vpc-one)
+
+STATE='{"version":4,"outputs":{"vpc_id":{"value":"vpc-other"}},"resources":[]}'
+(try_terraform_destroy 0 && exit; exit 1); rc=$?
+check "the state of something else runs nothing" "$rc:$(cat "$RAN"):$(ls -A "$TMPDIR")" "1::"
+
+STATE="$BAD"
+(try_terraform_destroy 0 && exit; exit 1); rc=$?
 check "a refused state runs nothing" "$rc:$(cat "$RAN")" "1:"
-STATE='{"version":4,"resources":[]}'
-try_terraform_destroy 0 >/dev/null 2>&1
-check "a good state goes on to the clone" "$(cat "$RAN")" git
+check "a refused state leaves no file behind" "$(ls -A "$TMPDIR")" ""
+
+STATE="$GOOD"; NEXT_STATE="$BAD"; export TF_WORKSPACE=prod
+(try_terraform_destroy 0 && exit; exit 1) >/dev/null 2>&1; rc=$?
+check "a good state is destroyed, with no backend file" "$rc:$(tr '\n' ' ' < "$RAN")" "0:git terraform init terraform destroy "
+check "terraform asks no question and uses this region and the default workspace" "$(cat "$WORK/args")" \
+  "destroy -input=false -auto-approve -var aws_region=us-east-1 -var profile_name=personal_assistant "
+check "terraform gets the state that was checked" "$(cat "$WORK/used" 2>/dev/null)" "$GOOD"
+check "no state is left behind" "$(ls -A "$TMPDIR")" ""
+
+STATE="$GOOD"; TF_RC=1
+(try_terraform_destroy 0 && exit; exit 1) >/dev/null 2>&1; rc=$?
+check "a failed terraform run is reported" "$rc" 1
+check "a failed terraform run leaves no state behind" "$(ls -A "$TMPDIR")" ""
 
 echo "passed: $PASS, failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]

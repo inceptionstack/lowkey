@@ -63,13 +63,14 @@ require_cmd() { command -v "$1" &>/dev/null || fail "$2"; }
 # ============================================================================
 
 verify_aws_credentials() {
-  local sts_output sts_rc
-  sts_output=$(aws sts get-caller-identity 2>&1)
-  sts_rc=$?
+  local sts_output sts_rc=0
+  # "|| sts_rc=$?": without it set -e ends the script here, before the error
+  # and the hint below are shown.
+  sts_output=$(aws sts get-caller-identity 2>&1) || sts_rc=$?
   if [[ $sts_rc -ne 0 ]]; then
     warn "aws sts get-caller-identity failed:"
     warn "$sts_output"
-    if aws configure list 2>/dev/null | grep -q '<not set>'; then
+    if aws configure list 2>/dev/null | grep -q 'access_key.*<not set>'; then
       fail "AWS credentials not configured. Run 'aws configure' first."
     else
       fail "Credentials configured (profile: ${AWS_PROFILE:-default}) but auth failed. Refresh session or check credential process."
@@ -120,12 +121,37 @@ tf_state_exists() {
     && aws s3api head-object --bucket "$_TF_BUCKET" --key "$_TF_KEY" --expected-bucket-owner "$ACCOUNT_ID" --region "$SCAN_REGION" &>/dev/null
 }
 
-# Terraform downloads and runs every provider that the state names. lowkey only
-# ever used HashiCorp's own. An unknown state version fails the check, and
-# so does a key such as "Provider": Terraform reads it, jq does not.
+# Download the state to file $1. This is the only read of its content: the file
+# that is checked is the file that terraform gets.
+fetch_tf_state() {
+  aws s3api get-object --bucket "$_TF_BUCKET" --key "$_TF_KEY" --expected-bucket-owner "$ACCOUNT_ID" \
+    --region "$SCAN_REGION" "$1" &>/dev/null
+}
+
+# Terraform downloads and runs every provider that the state in file $1 names.
+# lowkey only ever used HashiCorp's own. An unknown state version fails the
+# check, and so does a key such as "Provider": Terraform reads it, jq does not.
 tf_state_providers_ok() {
-  aws s3 cp "s3://${_TF_BUCKET}/${_TF_KEY}" - --region "$SCAN_REGION" 2>/dev/null \
-    | jq -e 'all((., .resources[]) | keys[]; test("^[a-z_]+$")) and .version == 4 and all(.resources[]?.provider; test("^(module\\.[A-Za-z0-9_-]+\\.)*provider\\[\"registry\\.terraform\\.io/hashicorp/[a-z0-9-]+\"\\](\\.[A-Za-z0-9_-]+)?$"))' &>/dev/null
+  jq -e 'all((., .resources[]) | keys[]; test("^[a-z_]+$")) and .version == 4 and all(.resources[]?.provider; test("^(module\\.[A-Za-z0-9_-]+\\.)*provider\\[\"registry\\.terraform\\.io/hashicorp/[a-z0-9-]+\"\\](\\.[A-Za-z0-9_-]+)?$"))' "$1" &>/dev/null
+}
+
+# The bucket and the key come from VPC tags, so they may name the state of
+# something else in the account. lowkey's config has the VPC as an output:
+# use the state in file $1 only when it is the VPC $2 that is being removed.
+tf_state_is_of_vpc() {
+  jq -e --arg vpc "$2" '.outputs.vpc_id.value == $vpc' "$1" &>/dev/null
+}
+
+# A bucket can be offered for deletion only when lowkey alone used it: this
+# account owns it, and every object, old versions included, is under a key
+# prefix that the installer writes. A name proves little: it is built from a
+# VPC tag, and the installer also uses a bucket that already had the name.
+bucket_is_only_lowkeys() {
+  local others q="?!(starts_with(Key, 'lowkey/') || starts_with(Key, 'loki-agent/'))"
+  own_bucket_exists "$1" || return 1
+  others=$(aws s3api list-object-versions --bucket "$1" --expected-bucket-owner "$ACCOUNT_ID" --region "$SCAN_REGION" \
+    --query "[Versions[${q}].VersionId || \`[]\`, DeleteMarkers[${q}].VersionId || \`[]\`][]" --output text 2>/dev/null) || return 1
+  [[ -z "${others//[[:space:]]/}" ]]
 }
 
 # ============================================================================
@@ -456,6 +482,9 @@ print_teardown_plan() {
 # ============================================================================
 # Removal: orchestrator
 # ============================================================================
+# State buckets whose resources terraform did not remove: they are kept.
+TF_NOT_DESTROYED=""
+
 remove_deployment() {
   local idx="$1"
   local vpc_id="${VPC_IDS[$idx]}" watermark="${WATERMARKS[$idx]}" method="${METHODS[$idx]}"
@@ -482,6 +511,9 @@ remove_deployment() {
   # Strategy 2: terraform destroy (Terraform deploys with state)
   if [[ "$method" == "terraform" ]] && try_terraform_destroy "$idx"; then
     ok "Deployment ${watermark} removed via terraform destroy"; return
+  fi
+  if [[ "$method" == "terraform" ]]; then
+    resolve_tf_state "$idx"; TF_NOT_DESTROYED+=" ${_TF_BUCKET} "
   fi
 
   # Strategy 3: manual resource-by-resource cleanup
@@ -549,11 +581,23 @@ try_terraform_destroy() {
   resolve_tf_state "$idx"
   tf_state_exists || { warn "TF state not found at s3://${_TF_BUCKET}/${_TF_KEY}"; return 1; }
 
-  tf_state_providers_ok || { warn "TF state cannot be read (needs jq), or names a provider that lowkey does not use. Not running terraform on it."; return 1; }
+  # In a private folder, and removed however the script ends: a state can hold
+  # secrets.
+  _TF_WORK="$(mktemp -d)" || return 1
+  trap 'rm -rf "$_TF_WORK"' EXIT
+  local state="$_TF_WORK/checked.tfstate"
+  if ! fetch_tf_state "$state" || ! tf_state_providers_ok "$state"; then
+    warn "TF state cannot be read (needs jq), or names a provider that lowkey does not use. Not running terraform on it."
+    rm -rf "$_TF_WORK"; return 1
+  fi
+  if ! tf_state_is_of_vpc "$state" "${VPC_IDS[$idx]}"; then
+    warn "The TF state at s3://${_TF_BUCKET}/${_TF_KEY} is not the state of ${VPC_IDS[$idx]}. Not running terraform on it."
+    rm -rf "$_TF_WORK"; return 1
+  fi
 
   info "Using terraform destroy (state: s3://${_TF_BUCKET}/${_TF_KEY})"
 
-  local tf_dir; tf_dir="$(mktemp -d)/lowkey"
+  local tf_dir="$_TF_WORK/lowkey"
   # deploy/terraform/ was removed from main (CloudFormation is the only deploy
   # method now). Clone the pinned legacy tag that still contains the Terraform
   # config so teardown of old Terraform-based deployments keeps working.
@@ -561,33 +605,34 @@ try_terraform_destroy() {
   info "Cloning lowkey (ref: ${tf_ref}) for Terraform config..."
   if ! git clone --depth 1 --branch "$tf_ref" "$REPO_URL" "$tf_dir" 2>&1 | tail -1; then
     warn "Could not clone legacy Terraform ref '${tf_ref}'"
-    rm -rf "$tf_dir"; return 1
+    rm -rf "$_TF_WORK"; return 1
   fi
   if ! cd "$tf_dir/deploy/terraform" 2>/dev/null; then
     warn "Legacy ref '${tf_ref}' has no deploy/terraform directory"
-    rm -rf "$tf_dir"; return 1
+    rm -rf "$_TF_WORK"; return 1
   fi
 
-  cat > backend.tf <<EOF
-terraform {
-  backend "s3" {
-    bucket         = "${_TF_BUCKET}"
-    key            = "${_TF_KEY}"
-    region         = "${SCAN_REGION}"
-    use_lockfile   = true
-    encrypt        = true
-  }
-}
-EOF
+  # The config has no backend block, so terraform reads terraform.tfstate here.
+  # The state in the bucket is left as it was. These variables would make
+  # terraform look for the state in another place and destroy nothing.
+  unset TF_WORKSPACE TF_DATA_DIR
+  if ! mv "$state" terraform.tfstate; then
+    warn "Could not hand the TF state to terraform"; cd /; rm -rf "$_TF_WORK"; return 1
+  fi
 
   info "Initializing Terraform..."
   if ! terraform init -input=false -reconfigure >/dev/null 2>&1; then
-    warn "Terraform init failed"; cd /; rm -rf "$tf_dir"; return 1
+    warn "Terraform init failed"; cd /; rm -rf "$_TF_WORK"; return 1
   fi
 
   info "Running terraform destroy (this may take several minutes)..."
-  local log; log=$(mktemp)
-  set +e; terraform destroy -auto-approve > "$log" 2>&1; local rc=$?; set -e
+  local log="$_TF_WORK/destroy.log"
+  # profile_name has no default. Any valid value does: destroy follows the state.
+  set +e
+  terraform destroy -input=false -auto-approve -var "aws_region=${SCAN_REGION}" \
+    -var profile_name=personal_assistant > "$log" 2>&1
+  local rc=$?
+  set -e
 
   grep -E 'Destroying\.\.\.|Destruction complete|Destroy complete' "$log" | while IFS= read -r line; do
     if   [[ "$line" == *"Destroying..."* ]];        then echo -e "  ${RED}-${NC} ${line##*] }"
@@ -599,7 +644,7 @@ EOF
   if [[ $rc -ne 0 ]]; then
     warn "Terraform destroy failed:"; cat "$log"
   fi
-  rm -f "$log"; cd /; rm -rf "$tf_dir"
+  cd /; rm -rf "$_TF_WORK"
   [[ $rc -eq 0 ]]
 }
 
@@ -792,29 +837,51 @@ delete_user_access_keys() {
 # ============================================================================
 # Post-removal: optional state resource cleanup
 # ============================================================================
+# True when a deployment that stays has the watermark $1, so it uses the same
+# buckets.
+watermark_stays() {
+  local j
+  for ((j = 0; j < DEPLOY_COUNT; j++)); do
+    [[ "${WATERMARKS[$j]}" == "$1" && " ${TARGETS[*]} " != *" $j "* ]] && return 0
+  done
+  return 1
+}
+
+# Print why a bucket must stay, or nothing when it can be offered for deletion.
+# $1 = bucket, $2 = the name the installer gives, $3 = watermark.
+why_keep_bucket() {
+  if [[ "$1" != "$2" ]]; then echo "it does not have lowkey's usual name"
+  elif watermark_stays "$3"; then echo "another deployment uses it"
+  elif [[ "$TF_NOT_DESTROYED" == *" $1 "* ]]; then echo "terraform destroy did not complete; look at the bucket before you delete it yourself"
+  elif ! bucket_is_only_lowkeys "$1"; then echo "it holds other files, or its files cannot be listed"
+  fi
+}
+
 offer_state_cleanup() {
   echo ""
   info "Checking for leftover state resources..."
 
   local -a buckets=()
-  local found=false
+  local found=false i wm b label why seen=" "
 
   for i in "${TARGETS[@]}"; do
-    local wm="${WATERMARKS[$i]}"
-
-    # TF state bucket (tagged or conventional)
+    wm="${WATERMARKS[$i]}"
     resolve_tf_state "$i"
-    if own_bucket_exists "$_TF_BUCKET"; then
-      found=true; buckets+=("$_TF_BUCKET")
-      echo -e "    Terraform state bucket: ${YELLOW}${_TF_BUCKET}${NC}"
-    fi
-
-    # CFN template bucket
-    local cfn_bucket="${wm}-cfn-templates-${ACCOUNT_ID}"
-    if aws s3api head-bucket --bucket "$cfn_bucket" --region "$SCAN_REGION" &>/dev/null; then
-      found=true; buckets+=("$cfn_bucket")
-      echo -e "    CFN template bucket:    ${YELLOW}${cfn_bucket}${NC}"
-    fi
+    for label in "Terraform state bucket:" "CFN template bucket:   "; do
+      if [[ "$label" == Terraform* ]]; then
+        b="$_TF_BUCKET"; why=$(why_keep_bucket "$b" "${wm}-tfstate-${ACCOUNT_ID}" "$wm")
+      else
+        b="${wm}-cfn-templates-${ACCOUNT_ID}"; why=$(why_keep_bucket "$b" "$b" "$wm")
+      fi
+      [[ "$seen" != *" $b "* ]] && own_bucket_exists "$b" || continue
+      seen+="$b "
+      if [[ -n "$why" ]]; then
+        info "Not offered for deletion: ${b} (${why})"
+      else
+        found=true; buckets+=("$b")
+        echo -e "    ${label} ${YELLOW}${b}${NC}"
+      fi
+    done
   done
 
   $found || { ok "No leftover state resources found"; return; }
