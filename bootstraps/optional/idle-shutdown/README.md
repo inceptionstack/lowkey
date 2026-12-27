@@ -58,7 +58,7 @@ Both write to the same SSM key `/openclaw/wake-token`. Path B only rotates the t
 ## How it works
 
 1. **Systemd timer** fires every 5 minutes
-2. **idle-check.sh** calls **idle-check.py** to scan OpenClaw session JSONL files for the last real user message
+2. **idle-check.sh** calls **idle-check.py** to scan the OpenClaw sessions (its SQLite database, and the JSONL files of versions before 2026.12) for the last real user message
 3. Activity detection is a **blocklist**: every `role=user` message counts, unless it starts with a known automated prefix (heartbeat poll, `System:`, memory flush). Messages from every chat surface — Telegram, TUI, web, Slack, Discord — are treated uniformly. See **Supported surfaces** below.
 4. If idle > threshold and the scan is clean (no file errors, no parse failures): generates a one-time UUID token → stores in SSM → sends Telegram alert → waits one more cycle → stops instance
 5. **Wake Lambda** validates the token, starts the instance, *then* deletes the token. If start fails, the token is preserved.
