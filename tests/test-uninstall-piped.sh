@@ -166,7 +166,7 @@ for result in ok fails; do
     assert_equals "own state, destroy ok: the bucket is deleted" 1 "$(calls '^s3 rb s3://target-tfstate-123456789012')"
   else
     assert_equals "own state, destroy fails: the bucket is kept" 0 "$(calls '^s3 rb s3://target-tfstate-123456789012')"
-    assert_contains "own state, destroy fails: says why" "terraform did not remove everything" "$output"
+    assert_contains "own state, destroy fails: says why" "terraform destroy did not complete" "$output"
   fi
 done
 

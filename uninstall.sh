@@ -852,7 +852,7 @@ watermark_stays() {
 why_keep_bucket() {
   if [[ "$1" != "$2" ]]; then echo "it does not have lowkey's usual name"
   elif watermark_stays "$3"; then echo "another deployment uses it"
-  elif [[ "$TF_NOT_DESTROYED" == *" $1 "* ]]; then echo "terraform did not remove everything; the state in it says what there was"
+  elif [[ "$TF_NOT_DESTROYED" == *" $1 "* ]]; then echo "terraform destroy did not complete; look at the bucket before you delete it yourself"
   elif ! bucket_is_only_lowkeys "$1"; then echo "it holds other files, or its files cannot be listed"
   fi
 }
