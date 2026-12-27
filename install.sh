@@ -3940,7 +3940,8 @@ _cfn_print_new_events() {
 cfn_deploy_with_progress() {
   local stack="$1" region="$2"; shift 2
   local tmp_dir state stop poller rc=0
-  tmp_dir=$(mktemp -d); state="${tmp_dir}/seen"; stop="${tmp_dir}/stop"
+  tmp_dir=$(mktemp -d) || fail "Could not create a temp folder."
+  state="${tmp_dir}/seen"; stop="${tmp_dir}/stop"
   printf '?' > "$state"
   # Baseline, prints nothing. Retried so that a throttled call does not leave
   # it to the first poll, which would skip the events recorded before it.
