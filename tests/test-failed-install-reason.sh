@@ -241,6 +241,10 @@ run_deploy 0 "$(version 7 "$OWN" "$NEW" '{"level":"info","message":"Preflight pa
 assert_contains "a reason in a long JSON line" "error: Telegram API getMe failed: Unauthorized" "$OUT"
 assert_not_contains "only the message of a JSON line" "telegram.ts" "$OUT"
 assert_not_contains "a JSON line: no part of the token" "st00" "$OUT"
+for line in '{"level":"fatal","message":"disk is full"}' '{"level":50,"message":"disk is full"}' '{"severity":"ERROR","message":"disk is full"}' \
+  '{"event":"setup.failed","message":"disk is full"}' '{"level":"error","message":"","error":"disk is full"}' '{"level":"error","message":"stopped","error":"disk is full"}'; do
+  run_deploy 0 "$(version 7 "$OWN" "$NEW" "$line"$'\n'"$LAST")"; assert_contains "a failure in JSON: $line" "disk is full" "$OUT"
+done
 run_deploy 0 "$(version 7 "$OWN" "$NEW" "$LAST")"; assert_contains "a log of one line is shown" "install failed" "$OUT"
 run_deploy 0 "$(version 7 "$OWN" "$NEW" $'x\n[INFO] Installing pack')"; quiet "no line names a failure"
 # A tool that prints its input and then fails: nothing of the log may be shown.

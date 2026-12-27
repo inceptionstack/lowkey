@@ -1821,8 +1821,8 @@ show_box_failure() {
         | max_by(.Version) | .Value // empty
         # A tool can log its error as one long JSON line: keep only the messages.
         | split("\n") | map(. as $line | [try (fromjson | objects
-            | (if .level == "error" then "error: " else "" end) as $level
-            | [.. | objects | .message? | strings | gsub("\\s+"; " ")] | select(. != [])
+            | (if [.level, .severity, .event] | tostring | test("error|fatal|critical|fail|\\b[56]0\\b"; "i") then "error: " else "" end) as $level
+            | [.. | objects | (.message?, .error?) | strings | select(test("\\S")) | gsub("\\s+"; " ")] | select(. != [])
             | $level + join(": ")) catch empty] | .[0] // $line) | join("\n")' 2>/dev/null) || return 0
   [[ -n "$raw" ]] || return 0
   text=$(clean_remote_text "$raw") || return 0
