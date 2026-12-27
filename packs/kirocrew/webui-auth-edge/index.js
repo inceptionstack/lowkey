@@ -7,7 +7,7 @@
  *
  * Lambda@Edge constraints:
  *   - No environment variables (config baked in below OR fetched from Secrets Manager)
- *   - Node.js 22.x runtime
+ *   - Node.js 24.x runtime
  *   - Must be deployed in us-east-1 (enforced by CFN Rule WebUIEdgeRequiresUsEast1)
  *
  * Only CONFIG_SECRET_NAME is substituted at build time. All other config
