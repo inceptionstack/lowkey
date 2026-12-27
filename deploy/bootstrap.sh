@@ -21,6 +21,20 @@ LOGFILE="${LOGFILE:-/var/log/loki-bootstrap.log}"
 install -m 600 /dev/null "$LOGFILE" 2>/dev/null || true
 exec > >(tee "$LOGFILE") 2>&1
 
+# Copy the end of the log, tokens and signed links masked, to the parameter that
+# the installer reads. Everyone with read access to the account can read it.
+# The stack's region: there the installer reads, and only there the role may
+# write (--region is the Bedrock region). The first line can be cut in the
+# middle of a token or a character, so it is left out.
+# Never fails, and gives up after 15 seconds.
+publish_setup_log() {
+  timeout 15 aws ssm put-parameter --name "/loki/setup-log" \
+    --value "$(sed -E \
+      -e 's/(token|password|X-Amz-Signature|X-Amz-Credential)("[[:space:]]*:[[:space:]]*"|=|%3D)[^[:space:]&"]+/\1\2***/Ig' \
+      -e 's/[0-9]{6,}:[A-Za-z0-9_-]{25,}/***/g' "${LOGFILE}" | tail -c 4000 | tail -n +2)" \
+    --type String --overwrite --region "${STACK_REGION:-${REGION:-us-east-1}}" >/dev/null 2>&1 || true
+}
+
 # Trap for unexpected exits — clean up SSM publisher and signal CFN failure
 trap '
   echo "[FAIL] Bootstrap exited unexpectedly at line $LINENO" >&2
@@ -31,6 +45,9 @@ trap '
     --value "FAILED at line $LINENO" \
     --type String --overwrite --region "${REGION:-us-east-1}" >/dev/null 2>&1 || true
   touch /tmp/loki-bootstrap-done
+  # Before the signal: the rollback it starts removes this machine in seconds.
+  sleep 1   # tee writes the last lines
+  publish_setup_log
   if [[ -n "${STACK_NAME:-}" ]]; then
     if [[ -x /opt/aws/bin/cfn-signal ]]; then
       /opt/aws/bin/cfn-signal -e 1 --stack "${STACK_NAME}" --resource Instance --region "${REGION:-us-east-1}" 2>/dev/null || true
@@ -350,7 +367,9 @@ fi
 # ── Write pack config JSON ────────────────────────────────────────────────────
 # It can hold tokens: closed from the start, and removed however bootstrap ends.
 PACK_CONFIG="/tmp/loki-pack-config.json"
-trap 'rm -f "${PACK_CONFIG}"' EXIT
+# `exit 1` (a failed or unknown pack) fires no ERR trap: the template's user data
+# then signals the failure. Send the log before that.
+trap '_exit_rc=$?; rm -f "${PACK_CONFIG}"; [[ $_exit_rc -eq 0 ]] || { sleep 1; publish_setup_log; }' EXIT
 install -m 600 /dev/null "${PACK_CONFIG}"
 jq -n \
   --arg pack "$PACK_NAME" \
@@ -513,17 +532,13 @@ systemctl is-active amazon-ssm-agent >/dev/null 2>&1 && ok "SSM agent running" |
 # ---- SSM log publisher (background) ----
 (
   while [ ! -f /tmp/loki-bootstrap-done ]; do
-    aws ssm put-parameter --name "/loki/setup-log" \
-      --value "$(sed -E 's/token=[A-Za-z0-9_.-]+/token=***/g' "${LOGFILE}" | tail -c 4000)" \
-      --type String --overwrite --region "${REGION}" >/dev/null 2>&1 || true
+    publish_setup_log
     aws ssm put-parameter --name "/loki/setup-status" \
       --value "IN_PROGRESS" \
       --type String --overwrite --region "${REGION}" >/dev/null 2>&1 || true
     sleep 30
   done
-  aws ssm put-parameter --name "/loki/setup-log" \
-    --value "$(sed -E 's/token=[A-Za-z0-9_.-]+/token=***/g' "${LOGFILE}" | tail -c 4000)" \
-    --type String --overwrite --region "${REGION}" >/dev/null 2>&1 || true
+  publish_setup_log
   aws ssm put-parameter --name "/loki/setup-status" \
     --value "COMPLETE" \
     --type String --overwrite --region "${REGION}" >/dev/null 2>&1 || true

@@ -122,7 +122,7 @@ aws ssm get-parameter --name /loki/setup-step --query Parameter.Value
 aws ssm get-parameter --name /loki/setup-status --query Parameter.Value
 ```
 
-Bootstrap publishes `/loki/setup-status` = `IN_PROGRESS|COMPLETE|FAILED` and `/loki/setup-step` = human-readable current step.
+Bootstrap publishes `/loki/setup-status` = `IN_PROGRESS|COMPLETE|FAILED` and `/loki/setup-step` = human-readable current step. The end of its log is in `/loki/setup-log`; when setup fails, `install.sh` shows the lines of it that name a failure, at most 5, with known secrets and links removed.
 
 ## Growing a disk in place
 

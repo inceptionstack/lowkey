@@ -1759,6 +1759,91 @@ log_stack_failures() {
   _ilog ERROR "failed stack events for ${stack} (${region}):"$'\n'"${events:-<none returned>}"
 }
 
+# clean_remote_text TEXT — text from the machine without control or invisible
+# characters, links and known kinds of secrets. A named secret takes the rest of
+# its line with it, and the next line when its value is there. Patterns cannot
+# know every secret, so show few lines. Fails when any step fails: print
+# nothing then. sed runs in the C locale: BSD sed stops at bytes that are not UTF-8.
+clean_remote_text() {
+  local text
+  text=$(jq -Rrs '
+      gsub("\u001b\\][^\u0007\u001b\n]*(?:\u0007|\u001b\\\\)?"; "")
+    | gsub("\u001b\\[[0-?]*[ -/]*[@-~]"; "") | gsub("\u001b[ -/]+[0-~]"; "")
+    | gsub("\r"; "\n") | gsub("[\t\\p{Zs}]"; " ")
+    | split("\n") | map(gsub("[\\p{Cc}\\p{Cf}]"; "")) | join("\n")
+    | gsub("(?<c>[-= ])\\k<c>{99,}"; .c * 3)   # rulers: slow in the rules below
+    | gsub("\\\\+(?<q>[\"\u0027])"; .q)' <<<"$1" 2>/dev/null) || return 1
+  text=$(export LC_ALL=C; _log_redact "$text" 2>/dev/null) || return 1
+  jq -Rrs '
+      ("(?<k>(?:(?:api|access|private)[ _-]*key|passw|passphrase|(?<![a-z])pwd|credential|session|cookie"
+       + "|authorization|bearer|x-amz-|secret(?!smanager:[a-z]+\\b)|token)[\\w-]*(?: provided)?[\"\u0027]?") as $name
+    | "[link removed]" as $link
+    # Not a secret: max_tokens with a number. Hidden from the rules, put back last.
+    | gsub("max_tokens(?<v>[\"\u0027]? *[:=] *[0-9]+\\b)"; "\u0001" + .v)
+    | gsub("-----BEGIN[^\n]*PRIVATE KEY-----[\\s\\S]*?(?:-----END[^\n]*|\\z)"; "<redacted>")
+    # Links: with a scheme, user:password@host, host:port/, a query, host/path.
+    | gsub("[a-z][a-z0-9+.-]*://\\S*"; $link; "i")
+    | gsub("(?<!\\S)[^\\s:]+:[^\\s@]+@\\S+"; $link)
+    | gsub("(?<![\\w.-])[\\w.:\\[\\]-]*:[0-9]{2,5}/\\S*"; $link)
+    | gsub("(?<!\\S)\\S*[?#&]\\S*(?:=|%3D)\\S*"; $link; "i")
+    | gsub("(?<![\\w/.-])(?://)?(?:(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}|localhost|(?:[0-9]{1,3}\\.){3}[0-9]{1,3})/\\S*"; $link)
+    # Secrets by shape.
+    | gsub("(?<![A-Za-z0-9])(?:ksk_|gh[a-z]_|github_pat_|glpat-|xox[a-z]-|hf_|[rs]k_(?:live|test)_|sk-|AIza)[\\w-]{6,}"; "<redacted>")
+    | gsub("[0-9]{6,}:(?:AA[\\w-]*|[\\w-]{25,})"; "<redacted>")
+    | gsub("(?=[\\w-]*[0-9])[\\w-]{32,}"; "<redacted>")
+    | gsub("(?=[\\w+/=-]*[0-9])(?=[\\w+/=-]*[A-Z])(?=[\\w+/=-]*[a-z])[\\w+/=-]{40,}"; "<redacted>")
+    # Secrets by name.
+    | gsub($name + "(?: *(?:[:=]|%3D)| +is +(?!(?:required|missing|invalid|empty|expired|wrong|not)(?:[ .,\n]|\\z))))"
+        + "(?:[ \"\u0027|>{\\[-]*\n(?!\\s*(?:\\[FAIL\\]|✗))\\s*[^\n]*|[^\n]*)"; .k + " <redacted>"; "i")
+    | gsub($name + " +)(?=\\S*[0-9])\\S{6,}"; .k + "<redacted>"; "i")
+    | gsub("(?<k>--[\\w-]*(?:key|token|secret|passw|credential)[\\w-]* +|bearer +|\\bkey +(?=\\S*[0-9])(?=\\S{12})|(?<!\\S)-[up] +(?![/~.$]))\\S{4,}"; .k + "<redacted>"; "i")
+    | gsub("\u0001"; "max_tokens")' <<<"$text" 2>/dev/null
+}
+
+# show_box_failure ENV_NAME REGION SINCE — print the failure lines, at most 10,
+# of the setup log that this install's machine sent to the SSM parameter
+# /loki/setup-log. SINCE is the start of this deploy, UTC, as 2026-01-31T12:00:00.
+# All installs in the account share the parameter, so take only a version that
+# this install's own instance role wrote after SINCE. The history still has it
+# when another machine wrote later.
+# Prints nothing when there is none, or when it cannot be read or cleaned.
+# Always returns 0: it only adds to a failure that is already known.
+show_box_failure() {
+  local env="$1" region="$2" since="$3" raw text line title
+  raw=$(TZ=UTC0 AWS_MAX_ATTEMPTS=2 command aws --no-cli-pager ssm get-parameter-history \
+      --name /loki/setup-log --region "$region" --output json \
+      --cli-connect-timeout 5 --cli-read-timeout 10 2>/dev/null \
+    | jq -r --arg role ":assumed-role/${env}-role/i-" --arg since "$since" '
+        [.Parameters[]
+          | select(.Type == "String" and (.LastModifiedUser | contains($role)))
+          | select(.LastModifiedDate | type == "string"
+              and test("^[0-9-]{10}T[0-9:]{8}([.][0-9]+)?([+]00:00|Z)$") and .[0:19] >= $since)]
+        | max_by(.Version) | .Value // empty
+        # A tool can log its error as one long JSON line: keep only the messages.
+        | split("\n") | map(. as $line | [try (fromjson | objects
+            | (if [.level, .severity, .event] | tostring | test("error|fatal|critical|fail|\\b[56]0\\b"; "i") then "error: " else "" end) as $level
+            | [.. | objects | (.message?, .error?) | strings | select(test("\\S")) | gsub("\\s+"; " ")] | select(. != [])
+            | $level + join(": ")) catch empty] | .[0] // $line) | join("\n")' 2>/dev/null) || return 0
+  [[ -n "$raw" ]] || return 0
+  text=$(clean_remote_text "$raw") || return 0
+  # Only lines that name a failure: any other line can hold a secret that no
+  # pattern knows, and does not help.
+  text=$(grep -iE '^ *(✗|\[FAIL\])|error|fatal|fail|denied|unauthorized|forbidden|refused|invalid|not (found|authorized|allowed)|no such|unable|cannot|could not|timed? ?out|exception|killed|no space' \
+    <<<"$text" | tail -n 10) || return 0
+
+  # bootstrap.sh writes one of these lines last when it fails.
+  if grep -qE '^\[FAIL\].*(exited unexpectedly|install failed|not found)' <<<"$text"; then
+    title="Setup failed on the machine. From its log (known secrets and links removed):"
+  else
+    title="From the last log the machine sent (known secrets and links removed). It may not show why setup failed:"
+  fi
+  echo ""
+  echo -e "  ${BOLD}${title}${NC}"
+  while IFS= read -r line; do printf '    %s\n' "${line:0:300}"; done <<<"$text"
+  echo ""
+  _ilog ERROR "${title}"$'\n'"${text}"
+}
+
 # Run a command, capture output; on failure show full log and exit.
 # Sets _RUN_LOG to the temp file path so caller can grep it.
 run_or_fail() {
@@ -3972,6 +4057,7 @@ deploy_cfn_stack() {
 
   # aws cloudformation deploy is idempotent: it creates a missing stack and
   # updates an existing one. --no-fail-on-empty-changeset makes reruns safe.
+  DEPLOY_STARTED_AT=$(date -u '+%Y-%m-%dT%H:%M:%S')
   # shellcheck disable=SC2046
   cfn_deploy_with_progress "$STACK_NAME" "$DEPLOY_REGION" \
     --template-file "$template" \
@@ -3980,7 +4066,11 @@ deploy_cfn_stack() {
     --capabilities $capabilities \
     --parameter-overrides $(format_cfn_deploy_params) \
     --no-fail-on-empty-changeset \
-    || { log_stack_failures "$STACK_NAME" "$DEPLOY_REGION"; fail "CloudFormation deployment failed"; }
+    || {
+      log_stack_failures "$STACK_NAME" "$DEPLOY_REGION"
+      show_box_failure "$ENV_NAME" "$DEPLOY_REGION" "$DEPLOY_STARTED_AT"
+      fail "CloudFormation deployment failed"
+    }
 
   info "Stack deployment complete"
   report_security_services "$STACK_NAME" "$DEPLOY_REGION" "$ENV_NAME"
@@ -4153,7 +4243,8 @@ wait_for_bootstrap() {
   # Clear stale SSM params from previous deploys to avoid false failure detection
   aws ssm delete-parameter --name "/loki/setup-status" --region "$DEPLOY_REGION" 2>/dev/null || true
   aws ssm delete-parameter --name "/loki/setup-step" --region "$DEPLOY_REGION" 2>/dev/null || true
-  aws ssm delete-parameter --name "/loki/setup-log" --region "$DEPLOY_REGION" 2>/dev/null || true
+  # Not /loki/setup-log: its history can hold the log of another install that
+  # just failed, and show_box_failure takes only this install's own versions.
 
   local boot_start=$SECONDS
   local current_step="" last_step=""
@@ -4169,25 +4260,19 @@ wait_for_bootstrap() {
       local fail_step
       fail_step=$(aws ssm get-parameter --name "/loki/setup-step" \
         --region "$DEPLOY_REGION" --query 'Parameter.Value' --output text 2>/dev/null || echo "unknown step")
-      local fail_log
-      fail_log=$(aws ssm get-parameter --name "/loki/setup-log" \
-        --region "$DEPLOY_REGION" --query 'Parameter.Value' --output text 2>/dev/null || echo "")
       echo ""
       echo -e "  ${RED}✗ Bootstrap FAILED${NC}"
-      echo -e "  ${BOLD}Step:${NC} ${fail_step}"
-      if [[ -n "$fail_log" ]]; then
-        echo ""
-        echo -e "  ${BOLD}Last log output:${NC}"
-        echo "$fail_log" | tail -20 | sed 's/^/    /'
-      fi
+      fail_step=$(clean_remote_text "$fail_step") || fail_step="unknown step"
+      printf '  %b %s\n' "${BOLD}Step:${NC}" "$fail_step"
+      show_box_failure "$ENV_NAME" "$DEPLOY_REGION" "$DEPLOY_STARTED_AT"
 
-      # Auto-fetch full bootstrap log via SSM
+      # Auto-fetch the end of the bootstrap log via SSM, which returns the first 24000 characters
       echo ""
-      info "Fetching full bootstrap log from instance..."
+      info "Fetching the end of the bootstrap log from the instance..."
       local log_cmd_id
       log_cmd_id=$(aws ssm send-command --instance-ids "$INSTANCE_ID" \
         --document-name AWS-RunShellScript \
-        --parameters 'commands=["sed -E \"s/token=[A-Za-z0-9_.-]+/token=***/g\" /var/log/loki-bootstrap.log 2>/dev/null || echo LOG_NOT_FOUND"]' \
+        --parameters 'commands=["sed -E \"s/token=[A-Za-z0-9_.-]+/token=***/g\" /var/log/loki-bootstrap.log 2>/dev/null | tail -c 20000 | tail -n +2 | grep . || echo LOG_NOT_FOUND"]' \
         --region "$DEPLOY_REGION" --output text --query 'Command.CommandId' 2>/dev/null || echo "")
       if [[ -n "$log_cmd_id" ]]; then
         sleep 8
@@ -4195,13 +4280,11 @@ wait_for_bootstrap() {
         full_log=$(aws ssm get-command-invocation --command-id "$log_cmd_id" \
           --instance-id "$INSTANCE_ID" --region "$DEPLOY_REGION" \
           --query 'StandardOutputContent' --output text 2>/dev/null || echo "")
+        full_log=$(clean_remote_text "$full_log") || full_log=""
         if [[ -n "$full_log" && "$full_log" != "LOG_NOT_FOUND" ]]; then
           local log_file; log_file=$(mktemp "/tmp/loki-bootstrap-${INSTANCE_ID}.XXXXXX")
           echo "$full_log" > "$log_file"
-          ok "Full bootstrap log saved to: ${log_file}"
-          echo ""
-          echo -e "  ${BOLD}Last 30 lines:${NC}"
-          echo "$full_log" | tail -30 | sed 's/^/    /'
+          ok "End of the bootstrap log saved to: ${log_file} (known secrets and links removed)"
         else
           warn "Could not retrieve bootstrap log via SSM"
           show_ssm_help "$INSTANCE_ID"
