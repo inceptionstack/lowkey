@@ -125,7 +125,7 @@ tf_state_exists() {
 # that is checked is the file that terraform gets.
 fetch_tf_state() {
   aws s3api get-object --bucket "$_TF_BUCKET" --key "$_TF_KEY" --expected-bucket-owner "$ACCOUNT_ID" \
-    --region "$SCAN_REGION" "$1" &>/dev/null
+    --region "$SCAN_REGION" "$1" &>/dev/null && [[ -s "$1" ]]   # jq before 1.7 passes an empty file
 }
 
 # Terraform downloads and runs every provider that the state in file $1 names.
@@ -140,6 +140,18 @@ tf_state_providers_ok() {
 # use the state in file $1 only when it is the VPC $2 that is being removed.
 tf_state_is_of_vpc() {
   jq -e --arg vpc "$2" '.outputs.vpc_id.value == $vpc' "$1" &>/dev/null
+}
+
+# Terraform destroys everything the state in file $1 lists, whatever the config
+# says. Use it only when it lists nothing but the kinds of resources that
+# lowkey's Terraform config ever made. Data sources are only read. (No IN():
+# jq 1.5 does not have it.)
+tf_state_types_ok() {
+  jq -e 'all(.resources[] | select(.mode != "data") | .type;
+    . as $t | any(("aws_ebs_volume", "aws_iam_access_key", "aws_iam_instance_profile", "aws_iam_role", "aws_iam_role_policy",
+      "aws_iam_role_policy_attachment", "aws_iam_user", "aws_iam_user_policy_attachment", "aws_instance",
+      "aws_internet_gateway", "aws_lambda_function", "aws_route_table", "aws_route_table_association",
+      "aws_security_group", "aws_subnet", "aws_volume_attachment", "aws_vpc", "null_resource", "terraform_data"); . == $t))' "$1" &>/dev/null
 }
 
 # A bucket can be offered for deletion only when lowkey alone used it: this
@@ -592,6 +604,10 @@ try_terraform_destroy() {
   fi
   if ! tf_state_is_of_vpc "$state" "${VPC_IDS[$idx]}"; then
     warn "The TF state at s3://${_TF_BUCKET}/${_TF_KEY} is not the state of ${VPC_IDS[$idx]}. Not running terraform on it."
+    rm -rf "$_TF_WORK"; return 1
+  fi
+  if ! tf_state_types_ok "$state"; then
+    warn "The TF state at s3://${_TF_BUCKET}/${_TF_KEY} lists resources that lowkey never made. Not running terraform on it."
     rm -rf "$_TF_WORK"; return 1
   fi
 

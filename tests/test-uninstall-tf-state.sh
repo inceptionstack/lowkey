@@ -41,7 +41,8 @@ check "another registry is refused" "$(providers '{"version":4,"resources":[{"pr
 check "a resource with no provider is refused" "$(providers '{"version":4,"resources":[{"type":"x"}]}')" no
 check "an old state version is refused" "$(providers '{"version":3,"modules":[]}')" no
 check "a file that is not JSON is refused" "$(providers 'not json')" no
-check "an empty download is refused" "$(providers '')" no
+STATE=""; check "an empty download is refused" "$(fetch_tf_state "$WORK/state" && echo yes || echo no)" no
+STATE="x"; check "a download that is not empty is used" "$(fetch_tf_state "$WORK/state" && echo yes || echo no)" yes
 
 check "a key that Terraform reads in any letter case is refused" "$(providers "{\"version\":4,\"resources\":[{\"provider\":\"$P\",\"Provider\":\"provider[\\\"registry.terraform.io/evil/x\\\"]\"}]}")" no
 E='provider[\\\"registry.terraform.io/evil/x\\\"]'
@@ -54,6 +55,12 @@ check "the state of this VPC is used" "$(vpc '{"outputs":{"vpc_id":{"value":"vpc
 check "the state of another VPC is not used" "$(vpc '{"outputs":{"vpc_id":{"value":"vpc-two"}}}')" no
 check "a state that names no VPC is not used" "$(vpc '{"outputs":{}}')" no
 check "resources in another letter case are refused" "$(providers '{"version":4,"resources":[],"Resources":[{"provider":"x"}]}')" no
+types() { printf '%s' "$1" > "$WORK/state"; tf_state_types_ok "$WORK/state" && echo yes || echo no; }
+check "resources that lowkey made pass" "$(types '{"resources":[{"mode":"managed","type":"aws_vpc"},{"mode":"managed","type":"aws_instance"}]}')" yes
+check "a data source of another kind passes" "$(types '{"resources":[{"mode":"data","type":"aws_ami"}]}')" yes
+check "a resource that lowkey never made is refused" "$(types '{"resources":[{"mode":"managed","type":"aws_vpc"},{"mode":"managed","type":"aws_s3_bucket"}]}')" no
+check "a resource with no mode is refused" "$(types '{"resources":[{"type":"aws_s3_bucket"}]}')" no
+check "a resource with no type is refused" "$(types '{"resources":[{"mode":"managed"}]}')" no
 
 # The check comes before terraform and before the clone, and terraform gets the
 # file that was checked, not a second download.
@@ -80,6 +87,10 @@ VPC_IDS=(vpc-one)
 STATE='{"version":4,"outputs":{"vpc_id":{"value":"vpc-other"}},"resources":[]}'
 (try_terraform_destroy 0 && exit; exit 1); rc=$?
 check "the state of something else runs nothing" "$rc:$(cat "$RAN"):$(ls -A "$TMPDIR")" "1::"
+
+STATE='{"version":4,"outputs":{"vpc_id":{"value":"vpc-one"}},"resources":[{"mode":"managed","type":"aws_s3_bucket","provider":"provider[\"registry.terraform.io/hashicorp/aws\"]"}]}'
+(try_terraform_destroy 0 && exit; exit 1); rc=$?
+check "a state with a resource that lowkey never made runs nothing" "$rc:$(cat "$RAN"):$(ls -A "$TMPDIR")" "1::"
 
 STATE="$BAD"
 (try_terraform_destroy 0 && exit; exit 1); rc=$?
