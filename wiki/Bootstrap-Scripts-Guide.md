@@ -65,7 +65,7 @@ Adds a GitHub Action that runs Claude Code for automatic code review on PRs and 
 Tips for reducing system prompt size when hitting context limits. Covers workspace file pruning, memory consolidation, and skill management.
 
 ### BOOTSTRAP-SKILLS.md — Skills Library (Manual / Recovery)
-The `openclaw` pack pre-installs the loki-skills library automatically during EC2 bootstrap, so this is usually a no-op. Run it manually only as a recovery path — `git` was missing on first boot, the clone failed, the existing skills checkout has a different origin, or you're on another pack (hermes, kiro-cli, codex-cli, roundhouse, claude-code, troika, kirocrew) and its own skills install failed.
+The `openclaw` pack pre-installs the loki-skills library automatically during EC2 bootstrap, so this is usually a no-op. Run it manually only as a recovery path — `git` was missing on first boot, the clone failed, or the existing skills checkout has a different origin. On another pack, re-run that pack's `packs/<pack>/install.sh` with the options you installed it with instead (on troika, the one of the agent that lacks its skills), because this script clones into OpenClaw's folder.
 
 ## Telegram Bootstraps
 

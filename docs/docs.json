@@ -94,6 +94,20 @@
       ]
     }
   },
+  "redirects": [
+    {
+      "source": "/agents/nemoclaw",
+      "destination": "/agents/overview"
+    },
+    {
+      "source": "/agents/pi",
+      "destination": "/agents/overview"
+    },
+    {
+      "source": "/agents/ironclaw",
+      "destination": "/agents/overview"
+    }
+  ],
   "logo": {
     "light": "https://media.brand.dev/5ffd6ce4-2434-4b4b-920a-f8cacac8b48b.svg",
     "dark": "https://media.brand.dev/5ffd6ce4-2434-4b4b-920a-f8cacac8b48b.svg"

@@ -66,6 +66,9 @@ Run `curl -sfL install.lowkey.run | bash` — the installer walks you through **
 | `--pack <name>` | Agent pack: `openclaw`, `claude-code`, `hermes`, `kiro-cli`, `codex-cli`, `roundhouse`, `troika`, `kirocrew` |
 | `--profile <name>` | Permission profile: `builder`, `account_assistant`, `personal_assistant` |
 | `--method <method>` | Deploy method: `cfn` (CloudFormation) |
+| `--telegram-bot-token-secret <id\|arn>` | `roundhouse` pack only. Secrets Manager id or arn of the Telegram bot token. With `-y`, this or `--telegram-bot-token` is required |
+| `--telegram-bot-token <token>` | `roundhouse` pack only. The raw bot token. The installer saves it to Secrets Manager, but it stays in your shell history; prefer `--telegram-bot-token-secret` |
+| `--telegram-user <username>` | `roundhouse` pack only. Your Telegram username, without `@`. Required with `-y` |
 | `--kirocrew-harness <name>` | `kirocrew` pack only. Code harness new chats start on: `kiro-cli`, `claude-code`, `codex-cli`. Without the flag, the wizard preselects `claude-code` and a headless `-y` install keeps `kiro-cli`, Kiro Crew's own Kiro agent (sign in with `kirocrew kas login` on the instance) |
 | `--kirocrew-harness-access <type>` | Model access for `claude-code` / `codex-cli`: `bedrock` (default, instance role, no stored key) or `login` (sign in on the instance) |
 | `--kirocrew-harness-model <id>` | Default model of the first agent (a per-harness default is used when omitted). Claude Code on Bedrock defaults to `us.anthropic.claude-sonnet-5-5`; the wizard offers Sonnet 5.5, Opus 5.5 and Fable 5.2. Codex on Bedrock defaults to `openai.gpt-6.2-sol`; the wizard offers GPT-6.2 Sol, GPT-6.3 Astra (most expensive), GPT-6.2 Astra and GPT-6.1 Terra. A `429 Too Many Requests` on a model means the account's Bedrock limit for that model is zero or too low; raise it in Service Quotas under Amazon Bedrock |
@@ -203,7 +206,7 @@ Lowkey uses a **pack-based architecture** for deploying different AI agent runti
 
 | Pack | Type | Description |
 |------|------|-------------|
-| `bedrockify` | Base (auto-installed) | OpenAI-compatible proxy for Amazon Bedrock. Runs as a systemd daemon on port 8090. Most agent packs depend on this. |
+| `bedrockify` | Base (auto-installed) | OpenAI-compatible proxy for Amazon Bedrock. Runs as a systemd daemon on port 8090. `openclaw`, `hermes` and `troika` depend on this. |
 | `openclaw` | Agent | Full stateful AI agent with 24/7 gateway, persistent memory, multi-channel support (Telegram, Discord, Slack). |
 | `claude-code` | Agent | Anthropic's Claude Code CLI. Native Bedrock support (no bedrockify needed), pinned version (override on the box: `packs/claude-code/install.sh --version latest`), AWS plugins + MCP proxy, full tool permissions. |
 | `hermes` | Agent *(experimental)* | NousResearch Hermes CLI agent. Self-improving skills, learning loop, lightweight. Uses bedrockify for model access. |
