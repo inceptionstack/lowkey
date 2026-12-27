@@ -141,9 +141,10 @@ else
   [[ -z "${CLAUDE_EXISTING}" ]] || log "claude ${CLAUDE_EXISTING} installed, wanted ${CC_VERSION} — replacing"
   # Use the official Claude Code native installer with a pinned version.
   # Download first, then execute — avoids partial-download execution race.
-  curl -fsSL https://claude.ai/install.sh -o /tmp/claude-code-install.sh
-  bash /tmp/claude-code-install.sh "${CC_VERSION}"
-  rm -f /tmp/claude-code-install.sh
+  CC_INSTALLER="$(mktemp /tmp/claude-code-install.XXXXXX)"
+  curl -fsSL https://claude.ai/install.sh -o "${CC_INSTALLER}"
+  bash "${CC_INSTALLER}" "${CC_VERSION}"
+  rm -f "${CC_INSTALLER}"
 fi
 
 if ! command -v claude &>/dev/null; then
