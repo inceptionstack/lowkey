@@ -483,7 +483,7 @@ else
 fi
 
 # Pinned version is passed to the native installer
-if grep -q 'claude-code-install.sh "${CC_VERSION}"' "${INSTALL}"; then
+if grep -q 'bash "${CC_INSTALLER}" "${CC_VERSION}"' "${INSTALL}"; then
   pass "install.sh passes pinned version to native installer"
 else
   fail "install.sh does not pass version to native installer"

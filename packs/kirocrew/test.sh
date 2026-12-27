@@ -1087,13 +1087,13 @@ box_run() {
     eval "${HARNESS_PICK}"
     eval "${STEP14B}"
     # Service step: sudo, systemctl and sleep stubbed; the unit lands in BOX_UNIT.
-    # test, grep, cmp and cp on the installed unit act on BOX_UNIT; the rest is a no-op.
+    # test, grep, cmp and tee on the installed unit act on BOX_UNIT; the rest is a no-op.
     sudo() {
       local a=() x
       for x in "$@"; do [[ "${x}" != "/etc/systemd/system/kirocrew-gateway.service" ]] || x="${BOX_UNIT}"; a+=("${x}"); done
       case "$1" in
         test|grep|cmp) "${a[@]}" ;;
-        cp) [[ "${a[2]}" != "${BOX_UNIT}" ]] || cp "${a[1]}" "${BOX_UNIT}" ;;
+        tee) [[ "${a[1]}" != "${BOX_UNIT}" ]] || cat > "${BOX_UNIT}" ;;
       esac
     }
     log() { [[ "$1" != *"unit file changed"* ]] || echo "restart-hint" >> "${CALLS}"; }

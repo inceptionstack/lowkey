@@ -676,20 +676,21 @@ else
   log "Running: curl -fsSL ${KIROCREW_INSTALLER_URL} | sh -s -- ${KIROCREW_INSTALLER_ARGS[*]}"
 
   # Download to temp file first (avoid truncated-script execution on network failure)
-  curl -fsSL "${KIROCREW_INSTALLER_URL}" -o /tmp/install-kirocrew.sh || {
+  KIROCREW_INSTALLER="$(mktemp /tmp/install-kirocrew.XXXXXX)"
+  curl -fsSL "${KIROCREW_INSTALLER_URL}" -o "${KIROCREW_INSTALLER}" || {
     fail "Failed to download KiroCrew installer. Possible causes:
   - Network: check DNS/proxy/firewall for download.crew.kiro.dev
   - CDN: the installer URL may be temporarily unavailable"
   }
 
-  if ! sh /tmp/install-kirocrew.sh "${KIROCREW_INSTALLER_ARGS[@]}"; then
-    rm -f /tmp/install-kirocrew.sh
+  if ! sh "${KIROCREW_INSTALLER}" "${KIROCREW_INSTALLER_ARGS[@]}"; then
+    rm -f "${KIROCREW_INSTALLER}"
     fail "KiroCrew installer failed. Possible causes:
   - Python: KiroCrew requires 3.12+; the official installer provisions managed CPython 3.12 by default, or use a supported system interpreter
   - OpenSSL: required for signature verification
   - Channel: '${CHANNEL}' may not have a published release yet"
   fi
-  rm -f /tmp/install-kirocrew.sh
+  rm -f "${KIROCREW_INSTALLER}"
 fi
 
 # Refresh PATH
@@ -1117,14 +1118,14 @@ if [[ "${START_GATEWAY}" == "true" ]]; then
       unit_builder=true
     fi
     [[ "${unit_builder}" != "true" ]] || unit_sed+=(-e '/^# Hardening/d' -e '/^NoNewPrivileges=/d')
-    sed "${unit_sed[@]}" "${SERVICE_SRC}" > /tmp/kirocrew-gateway.service
+    # Not through a file: another process could change it before root copies it.
+    unit_text="$(sed "${unit_sed[@]}" "${SERVICE_SRC}")"
 
     # A running gateway keeps the unit it was started with. A first install
     # has no unit yet, so nothing changed under anything.
     unit_changed=false
-    [[ "${unit_existed}" != "true" ]] || sudo cmp -s /tmp/kirocrew-gateway.service "${SERVICE_DST}" || unit_changed=true
-    sudo cp /tmp/kirocrew-gateway.service "${SERVICE_DST}"
-    rm -f /tmp/kirocrew-gateway.service
+    [[ "${unit_existed}" != "true" ]] || sudo cmp -s - "${SERVICE_DST}" <<<"${unit_text}" || unit_changed=true
+    sudo tee "${SERVICE_DST}" <<<"${unit_text}" >/dev/null
 
     # Install the Playwright drop-in: PLAYWRIGHT_BROWSERS_PATH so the CLI's
     # daemon dir + browser payloads live under a stable writable path.
