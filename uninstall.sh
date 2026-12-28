@@ -558,7 +558,7 @@ remove_deployment() {
     manual_vpc_cleanup "$vpc_id"
     cleanup_iam_resources "$watermark" "${NAMES[$idx]}"
   else
-    warn "VPC ${vpc_id} has instances of another Lowkey deployment, or they could not be listed. No manual cleanup: remove the other deployment first, then run this again."
+    warn "VPC ${vpc_id} has instances of another Lowkey deployment, or they could not be listed. No manual cleanup. Remove the other deployment first (one that uses a VPC of another is not in the list here: delete its stack in the CloudFormation console), then run this again."
   fi
   finish_removal "$idx" manual ""
 }
@@ -566,7 +566,7 @@ remove_deployment() {
 # True when every Lowkey instance in VPC $1 is of the deployment being removed:
 # of its stack, or, without a stack, with its watermark $2 and not of a stack.
 vpc_is_only_ours() {
-  local rows instance_id watermark method stack
+  local rows instance_id watermark method stack machines=0
   if [[ -n "$STACK_NAME" ]]; then
     local rc=0
     vpc_has_other_lowkey_deployment "$1" || rc=$?
@@ -581,6 +581,9 @@ vpc_is_only_ours() {
     [[ -n "$instance_id" ]] || continue
     [[ "$watermark" == "$2" && "${stack:-None}" == None ]] || return 1
     [[ "$method" != cloudformation && "$method" != sam ]] || return 1
+    # A deployment has one machine. A second one can have the same tags.
+    [[ "$machines" -eq 0 ]] || return 1
+    machines=1
   done <<< "$rows"
 }
 
@@ -601,7 +604,7 @@ finish_removal() {
 # not be checked. Two kinds are printed but do not count: the edge role, whose
 # stack stays on purpose (see show_done), and a name that is another deployment's.
 name_leftovers() {
-  local idx="$1" how="$2" prefixes="" names="" edges="" p kind name state left=0 err
+  local idx="$1" how="$2" prefixes="" names="" edges="" p kind name maybe state left=0 err
   if [[ -n "$STACK_NAME" ]]; then
     # The stack's own names. Its environment name is in the name of its profile.
     names="$STACK_IAM"
@@ -626,12 +629,17 @@ name_leftovers() {
   fi
   for p in $prefixes; do edges+="role ${p}-webui-edge-role"$'\n'; done
 
-  while read -r kind name; do
+  while read -r kind name maybe; do
     [[ -n "$name" ]] || continue
     state=$(iam_state "$kind" "$name")
     case "$state" in
       there)
-        if [[ -z "$STACK_NAME" ]] && iam_is_anothers "$kind" "$name" "${WATERMARKS[$idx]}"; then
+        if [[ -n "$maybe" ]]; then
+          info "Could not tell whose: IAM ${kind} ${name}. The stack failed to make it, so it can be of another deployment."; continue
+        fi
+        # When a stack made this one too, such tags do not tell the two apart.
+        if [[ -z "$STACK_NAME" && "${METHODS[$idx]}" != cloudformation && "${METHODS[$idx]}" != sam ]] \
+          && iam_is_anothers "$kind" "$name" "${WATERMARKS[$idx]}"; then
           info "Not touched: IAM ${kind} ${name}. Its tags say that it is of another deployment."; continue
         fi
         left=1
@@ -689,16 +697,16 @@ try_delete_cfn_stack() {
   fi
   [[ "$stack_vpc" == *"$vpc_id"* ]] || return 1
 
-  # Read now: a deleted stack no longer tells them. What an earlier try deleted,
-  # or what could not be made, is not in the list: that name can be another
-  # deployment's.
+  # Read now: a deleted stack no longer tells them. What an earlier try deleted
+  # is not in the list: that name can be another deployment's by now. So can one
+  # that the stack failed to make: it gets the word "maybe", and is only named.
   STACK_NAME="$stack_name"
   STACK_IAM=$(aws cloudformation describe-stack-resources \
     --stack-name "$stack_name" --region "$SCAN_REGION" \
-    --query "StackResources[?ResourceStatus!='DELETE_COMPLETE' && ResourceStatus!='CREATE_FAILED' && (ResourceType=='AWS::IAM::Role' || ResourceType=='AWS::IAM::User' || ResourceType=='AWS::IAM::InstanceProfile')].[ResourceType,PhysicalResourceId]" \
+    --query "StackResources[?ResourceStatus!='DELETE_COMPLETE' && (ResourceType=='AWS::IAM::Role' || ResourceType=='AWS::IAM::User' || ResourceType=='AWS::IAM::InstanceProfile')].[ResourceType,PhysicalResourceId,ResourceStatus]" \
     --output text 2>/dev/null \
     | awk -F'\t' 'BEGIN { k["AWS::IAM::Role"] = "role"; k["AWS::IAM::User"] = "user"; k["AWS::IAM::InstanceProfile"] = "instance-profile" }
-        ($1 in k) && $2 != "" && $2 != "None" { print k[$1], $2 }') || STACK_IAM="unreadable"
+        ($1 in k) && $2 != "" && $2 != "None" { print k[$1] " " $2 ($3 == "CREATE_FAILED" ? " maybe" : "") }') || STACK_IAM="unreadable"
 
   info "Found CloudFormation stack: ${stack_name}"
   info "Deleting stack (this takes 5-10 minutes)..."
@@ -939,7 +947,7 @@ iam_state() {
 # region, and a watermark can be used twice: so without a stack only when the
 # VPC's name $2 has the watermark in it too.
 cleanup_iam_resources() {
-  local watermark="$1" names kind name
+  local watermark="$1" names kind name maybe
   if [[ -n "$STACK_NAME" ]]; then
     names="$STACK_IAM"
   # The watermark is a VPC tag, which others in the account can set.
@@ -952,7 +960,8 @@ cleanup_iam_resources() {
   else
     names=$(iam_names "$watermark")
   fi
-  while read -r kind name; do
+  while read -r kind name maybe; do
+    [[ -z "$maybe" ]] || continue
     case "$kind" in
       role) cleanup_iam_role "$name" "$watermark" "$names" ;;
       user) cleanup_iam_user "$name" "$watermark" ;;

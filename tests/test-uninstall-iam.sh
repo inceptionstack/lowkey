@@ -134,7 +134,7 @@ has "the role is in another's profile too: named" "Left: IAM role one-role"
 account livesthere; one_deployment one one-vpc; role one-role one; printf 'i-1\tone\ni-2\ttwo\n' > "$A/instances"; run
 check "its machine is in the VPC: no machine is terminated" "$(cat "$A/terminated" 2>/dev/null)" ""
 has "its machine is in the VPC: says so" "has instances of another Lowkey deployment"; hasnt "its machine is in the VPC: not removed" "Deployment one removed"
-for theirs in $'one\tcloudformation\tNone' $'one\tsam\tNone' $'one\tterraform\ttheir-stack'; do
+for theirs in $'one\tcloudformation\tNone' $'one\tsam\tNone' $'one\tterraform\ttheir-stack' $'one\tterraform\tNone'; do
   account "samemark-${theirs//$'\t'/-}"; one_deployment one one-vpc terraform; printf 'i-1\tone\tterraform\tNone\ni-2\t%s\n' "$theirs" > "$A/instances"; run
   check "its machine has the same watermark (${theirs//$'\t'/, }): not terminated" "$(cat "$A/terminated" 2>/dev/null)" ""
 done
@@ -170,6 +170,14 @@ has "delete fails: the stack is named" "Left: CloudFormation stack box-stack"; h
 hasnt "delete fails: another's role is not called left" "lowkey-role"
 stack_account oldstack; echo $'Name\tx' > "$A/role/box-security-enable-role"; run
 has "a stack from before the tags: its role is named" "Left: IAM role box-security-enable-role"
+for ok in yes no; do
+  stack_account "notmade-$ok"; role one-role lowkey; [[ "$ok" == no ]] || touch "$A/stack-ok"
+  printf 'AWS::IAM::Role\tone-role\tCREATE_FAILED\n' >> "$A/stack-iam"; run
+  has "a role that the stack failed to make (stack deleted: ${ok}): named" "Could not tell whose: IAM role one-role"
+  check "a role that the stack failed to make (stack deleted: ${ok}): stays" "$(names_in role)" "lowkey-role one-role "
+done
+account keptvpc; one_deployment one one-vpc cloudformation; printf '%sone\nloki:deploy-method\tcloudformation\n' "$TAGS" > "$A/role/one-role"; run
+has "its own old stack is gone, its role is not: named" "Left: IAM role one-role"; hasnt "its own old stack is gone, its role is not: not removed" "Deployment one removed"
 stack_account unreadable; touch "$A/stack-iam-fails"; run
 has "the stack's names cannot be read: says so" "Could not read which IAM roles stack box-stack had"
 check "the stack's names cannot be read: nothing is deleted" "$(names_in role)" "box-role box-security-enable-role lowkey-role "
