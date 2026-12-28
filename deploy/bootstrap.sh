@@ -48,7 +48,8 @@ trap '
   aws ssm put-parameter --name "/loki/setup-step" \
     --value "FAILED at line $LINENO" \
     --type String --overwrite --region "${REGION:-us-east-1}" >/dev/null 2>&1 || true
-  touch /tmp/loki-bootstrap-done
+  # A word, not "touch": after an earlier good run COMPLETE can still be in it.
+  { echo FAILED > /tmp/loki-bootstrap-done; } 2>/dev/null || true
   # Before the signal: the rollback it starts removes this machine in seconds.
   sleep 1   # tee writes the last lines
   publish_setup_log
@@ -374,7 +375,7 @@ PACK_CONFIG="/tmp/loki-pack-config.json"
 # `exit 1` (a failed or unknown pack) fires no ERR trap: the template's user data
 # then writes FAILED and signals it. Stop the publisher and send the log before that.
 # shellcheck disable=SC2154   # _exit_rc is set at the start of the trap
-trap '_exit_rc=$?; rm -f "${PACK_CONFIG}"; [[ $_exit_rc -eq 0 ]] || { [[ -z "${SSM_PUB_PID:-}" ]] || kill -- "-${SSM_PUB_PID}" 2>/dev/null || true; sleep 1; publish_setup_log; }' EXIT
+trap '_exit_rc=$?; rm -f "${PACK_CONFIG}"; [[ $_exit_rc -eq 0 ]] || { [[ -z "${SSM_PUB_PID:-}" ]] || kill -- "-${SSM_PUB_PID}" 2>/dev/null || true; { echo FAILED > /tmp/loki-bootstrap-done; } 2>/dev/null || true; sleep 1; publish_setup_log; }' EXIT
 install -m 600 /dev/null "${PACK_CONFIG}"
 jq -n \
   --arg pack "$PACK_NAME" \
@@ -539,7 +540,7 @@ systemctl is-active amazon-ssm-agent >/dev/null 2>&1 && ok "SSM agent running" |
 # template's user data. COMPLETE is written only when the file holds that word,
 # and only the last line of this script puts it there.
 rm -f /tmp/loki-bootstrap-done   # from an earlier run by hand
-set -m   # its own process group, so that a failure can stop all of it
+set -m   # its own process group: a failure stops it with its call for the status
 (
   while [ ! -f /tmp/loki-bootstrap-done ]; do
     publish_setup_log

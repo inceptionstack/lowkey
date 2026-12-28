@@ -275,7 +275,7 @@ esac
 STUB
 {
   printf 'set -euo pipefail\nLOGFILE="$WORK/box.log"; REGION=us-east-1; STACK_NAME=s; PACK_CONFIG="$WORK/config"\n'
-  printf 'exec > >(tee "$LOGFILE") 2>&1\nget_instance_id() { echo i-1; }\ntouch() { :; }\n'
+  printf 'exec > >(tee "$LOGFILE") 2>&1\nget_instance_id() { echo i-1; }\n'
   printf 'fail() { echo "[FAIL] $1"; }; info() { echo "$1"; }\n'
   # The real line, with this repo's file in place of the one beside box.sh.
   grep '^MASK_RULES=' "$BOOTSTRAP_SH" | sed 's#\$(dirname "\${BASH_SOURCE\[0\]}")/mask-log.sed#$RULES#'
@@ -286,7 +286,7 @@ STUB
   printf 'PACK_NAME=nope; REGISTRY="$WORK/registry"; echo "  other:" > "$REGISTRY"\n'
   sed -n '/^if ! grep -q "^  ${PACK_NAME}:"/,/^fi/p' "$BOOTSTRAP_SH"
   printf ';; esac\n'
-} > "${WORK}/box.sh"
+} | sed "s#/tmp/loki-bootstrap-done#${WORK}/done#g" > "${WORK}/box.sh"
 : > "${WORK}/lines"
 # run_box <err|exit|pack|ok>: then user data signals, as the template does.
 run_box() {
@@ -339,35 +339,47 @@ chmod +x "${WORK}/status-bin/aws"
   sed -n '/^publish_setup_log() {/,/^}/p' "$BOOTSTRAP_SH"
   sed -n "/^trap '\$/,/^' ERR/p" "$BOOTSTRAP_SH"
   grep "^trap '_exit_rc=" "$BOOTSTRAP_SH"
+  printf 'case "$1" in early-err) false ;; early-exit) exit 3 ;; esac\n'
   sed -n '/^# ---- SSM log publisher/,/^set +m/p' "$BOOTSTRAP_SH"
-  printf 'sleep "$2"\ncase "$1" in err) false ;; exit) exit 3 ;; kill) kill -9 $$ ;; esac\n'
+  printf 'until [[ -s "$WORK/status" ]]; do sleep 0.02; done; sleep "$2"\n'
+  printf 'case "$1" in err) false ;; exit) exit 3 ;; kill) kill -9 $$ ;; esac\n'
   tail -n 1 "$BOOTSTRAP_SH"
 } | sed -e "s#/tmp/loki-bootstrap-done#${WORK}/done#g" -e 's/sleep 30/sleep 0.1/; s/sleep 1 /sleep 0.1 /' > "${WORK}/status.sh"
-# last_status <err|exit|kill|ok> <seconds until then>: the status that stays,
-# after user data did its part too. The done file of an earlier run is there.
+# last_status <how it ends> <seconds after the first status>: OWN_STATUS is what
+# stays after bootstrap alone, LAST_STATUS after user data did its part too. The
+# done file of an earlier good run is there.
 last_status() {
-  rm -f "${WORK}/status"; echo COMPLETE > "${WORK}/done"
-  if ! PATH="${WORK}/status-bin:${PATH}" bash "${WORK}/status.sh" "$1" "$2" >/dev/null 2>&1; then
-    echo FAILED >> "${WORK}/status"; touch "${WORK}/done"
-  fi
+  : > "${WORK}/status"; echo COMPLETE > "${WORK}/done"
+  local rc=0
+  PATH="${WORK}/status-bin:${PATH}" bash "${WORK}/status.sh" "$1" "$2" >/dev/null 2>&1 || rc=$?
+  # The error trap wrote FAILED itself: see that nothing comes over it.
+  [[ "$1" != err ]] || sleep 0.6
+  OWN_STATUS=$(tail -n 1 "${WORK}/status"); DONE_WORD=$(cat "${WORK}/done" 2>/dev/null || true)
+  if [[ "$rc" -ne 0 ]]; then echo FAILED >> "${WORK}/status"; touch "${WORK}/done"; fi
   sleep 0.8
   STATUSES=$(sort -u "${WORK}/status" | tr '\n' ' ')
   LAST_STATUS=$(tail -n 1 "${WORK}/status")
 }
-for after in 0.3 0.4 0.5; do
+for after in 0 0.12 0.15; do
   for how in err exit; do
     last_status "$how" "$after"
     assert_eq "${how} after ${after}s: the status stays FAILED" "FAILED" "$LAST_STATUS"
     assert_eq "${how} after ${after}s: it never was COMPLETE" "FAILED IN_PROGRESS " "$STATUSES"
+    [[ "$how" != err ]] || assert_eq "err after ${after}s: also before user data" "FAILED" "$OWN_STATUS"
   done
 done
-last_status kill 0.4
+# The publisher of an earlier good run can still wait to read the done file.
+for how in early-err early-exit; do
+  last_status "$how" 0
+  assert_eq "${how}: COMPLETE of the earlier run is gone from the done file" "FAILED" "$DONE_WORD"
+done
+last_status kill 0.1
 assert_not_contains "bootstrap is killed: never COMPLETE" "COMPLETE" "$STATUSES"
-last_status ok 0.4
+last_status ok 0.1
 assert_eq "a good setup: COMPLETE" "COMPLETE" "$LAST_STATUS"
 assert_eq "a good setup: never FAILED" "COMPLETE IN_PROGRESS " "$STATUSES"
 assert_eq "only the last line reports success" "$(wc -l < "$BOOTSTRAP_SH" | tr -d ' ')" \
-  "$(grep -n '^[^#]*echo COMPLETE\|^[^#]*touch /tmp/loki-bootstrap-done$' "$BOOTSTRAP_SH" | grep -v ':  touch' | cut -d: -f1)"
+  "$(grep -n '^[^#]*echo COMPLETE' "$BOOTSTRAP_SH" | cut -d: -f1)"
 
 printf '── the setup log does not go to the console output ──\n'
 # The template's own call, with a stand-in that logs as bootstrap.sh does.
