@@ -12,6 +12,17 @@ set -euo pipefail
 DEPLOY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BOOTSTRAP="${DEPLOY_DIR}/bootstrap.sh"
 
+# bootstrap.sh reports its steps and the end of its log to AWS. `aws` is a stub
+# here, and the log is a file of our own: on a machine with AWS access, or on a
+# Lowkey box, a run must send nothing. `curl` too: it asks for the machine's id.
+# No STACK_NAME: a failure is signalled to it.
+STUBS="$(mktemp -d)"
+trap 'rm -rf "$STUBS"' EXIT
+printf '#!/bin/sh\nexit 0\n' | tee "${STUBS}/aws" > "${STUBS}/curl"
+chmod +x "${STUBS}/aws" "${STUBS}/curl"
+export PATH="${STUBS}:${PATH}" LOGFILE="${STUBS}/bootstrap.log"
+unset STACK_NAME
+
 PASS=0
 FAIL=0
 

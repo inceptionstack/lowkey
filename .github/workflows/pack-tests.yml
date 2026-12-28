@@ -42,8 +42,8 @@ jobs:
       - name: Discover test scripts
         id: find
         run: |
-          # Find all test.sh files in packs/ and tests/ by naming convention
-          tests=$(find packs/*/test.sh tests/test-*.sh -type f 2>/dev/null | jq -Rsc 'split("\n") | map(select(length > 0))')
+          # Find all test scripts in packs/, tests/ and deploy/ by naming convention
+          tests=$(find packs/*/test.sh packs/test-packs.sh tests/test-*.sh deploy/test-*.sh -type f 2>/dev/null | jq -Rsc 'split("\n") | map(select(length > 0))')
           echo "tests=${tests}" >> "$GITHUB_OUTPUT"
           if [[ "$tests" == "[]" ]]; then
             echo "has_tests=false" >> "$GITHUB_OUTPUT"
@@ -69,10 +69,26 @@ jobs:
       - name: Install test prereqs
         run: python3 -m pip install --quiet pyyaml==6.0.5
 
+      # A test must bring its own stub: on a machine with AWS access the real
+      # `aws` would change the account. Here each one is replaced by a recorder,
+      # also /usr/bin/aws for the tests that set their own PATH.
+      - name: Replace the real aws with a recorder
+        run: |
+          printf '#!/bin/sh\necho "aws $*" >> /tmp/real-aws-calls\nexit 1\n' > /tmp/aws-recorder
+          for aws in $(type -ap aws) /usr/local/bin/aws /usr/bin/aws; do
+            sudo rm -f "$aws"
+            sudo install -m 755 /tmp/aws-recorder "$aws"
+          done
+
       - name: Run ${{ matrix.test }}
         run: |
           chmod +x "$TEST"
           bash "$TEST"
+          if [[ -s /tmp/real-aws-calls ]]; then
+            echo "This test called the real aws. Give it a stub:"
+            cat /tmp/real-aws-calls
+            exit 1
+          fi
         env:
           CI: "true"
           TEST: ${{ matrix.test }}

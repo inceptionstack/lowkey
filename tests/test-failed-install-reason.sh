@@ -325,6 +325,50 @@ assert_eq "success: pack config removed" "no" "$([[ -e "${WORK}/config" ]] && ec
 assert_contains "sending the log is bounded" "timeout 15 aws ssm put-parameter" \
   "$(sed -n '/^publish_setup_log() {/,/^}/p' "$BOOTSTRAP_SH")"
 
+printf '── a failed setup is never reported as COMPLETE ──\n'
+# The real traps, publisher and last line; the done file is in $WORK and the
+# waits are short. A status counts when the call ends, 0.2 seconds after its start.
+mkdir -p "${WORK}/status-bin"
+cat > "${WORK}/status-bin/aws" <<'STUB'
+#!/usr/bin/env bash
+case " $* " in *" /loki/setup-status "*) sleep 0.2; for v in FAILED IN_PROGRESS COMPLETE; do [[ " $* " != *" $v "* ]] || echo "$v" >> "$WORK/status"; done ;; esac
+STUB
+chmod +x "${WORK}/status-bin/aws"
+{
+  printf 'set -euo pipefail\nREGION=us-east-1; PACK_CONFIG="$WORK/config"; LOGFILE=/dev/null; MASK_RULES=""; ok() { :; }\n'
+  sed -n '/^publish_setup_log() {/,/^}/p' "$BOOTSTRAP_SH"
+  sed -n "/^trap '\$/,/^' ERR/p" "$BOOTSTRAP_SH"
+  grep "^trap '_exit_rc=" "$BOOTSTRAP_SH"
+  sed -n '/^# ---- SSM log publisher/,/^set +m/p' "$BOOTSTRAP_SH"
+  printf 'sleep "$2"\ncase "$1" in err) false ;; exit) exit 3 ;; kill) kill -9 $$ ;; esac\n'
+  tail -n 1 "$BOOTSTRAP_SH"
+} | sed -e "s#/tmp/loki-bootstrap-done#${WORK}/done#g" -e 's/sleep 30/sleep 0.1/; s/sleep 1 /sleep 0.1 /' > "${WORK}/status.sh"
+# last_status <err|exit|kill|ok> <seconds until then>: the status that stays,
+# after user data did its part too. The done file of an earlier run is there.
+last_status() {
+  rm -f "${WORK}/status"; echo COMPLETE > "${WORK}/done"
+  if ! PATH="${WORK}/status-bin:${PATH}" bash "${WORK}/status.sh" "$1" "$2" >/dev/null 2>&1; then
+    echo FAILED >> "${WORK}/status"; touch "${WORK}/done"
+  fi
+  sleep 0.8
+  STATUSES=$(sort -u "${WORK}/status" | tr '\n' ' ')
+  LAST_STATUS=$(tail -n 1 "${WORK}/status")
+}
+for after in 0.3 0.4 0.5; do
+  for how in err exit; do
+    last_status "$how" "$after"
+    assert_eq "${how} after ${after}s: the status stays FAILED" "FAILED" "$LAST_STATUS"
+    assert_eq "${how} after ${after}s: it never was COMPLETE" "FAILED IN_PROGRESS " "$STATUSES"
+  done
+done
+last_status kill 0.4
+assert_not_contains "bootstrap is killed: never COMPLETE" "COMPLETE" "$STATUSES"
+last_status ok 0.4
+assert_eq "a good setup: COMPLETE" "COMPLETE" "$LAST_STATUS"
+assert_eq "a good setup: never FAILED" "COMPLETE IN_PROGRESS " "$STATUSES"
+assert_eq "only the last line reports success" "$(wc -l < "$BOOTSTRAP_SH" | tr -d ' ')" \
+  "$(grep -n '^[^#]*echo COMPLETE\|^[^#]*touch /tmp/loki-bootstrap-done$' "$BOOTSTRAP_SH" | grep -v ':  touch' | cut -d: -f1)"
+
 printf '── the setup log does not go to the console output ──\n'
 # The template's own call, with a stand-in that logs as bootstrap.sh does.
 {

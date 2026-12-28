@@ -40,6 +40,8 @@ publish_setup_log() {
 # Trap for unexpected exits — clean up SSM publisher and signal CFN failure
 trap '
   echo "[FAIL] Bootstrap exited unexpectedly at line $LINENO" >&2
+  # Stop the publisher first: it must not write IN_PROGRESS over FAILED.
+  [[ -z "${SSM_PUB_PID:-}" ]] || kill -- "-${SSM_PUB_PID}" 2>/dev/null || true
   aws ssm put-parameter --name "/loki/setup-status" \
     --value "FAILED" \
     --type String --overwrite --region "${REGION:-us-east-1}" >/dev/null 2>&1 || true
@@ -370,8 +372,8 @@ fi
 # It can hold tokens: closed from the start, and removed however bootstrap ends.
 PACK_CONFIG="/tmp/loki-pack-config.json"
 # `exit 1` (a failed or unknown pack) fires no ERR trap: the template's user data
-# then signals the failure. Send the log before that.
-trap '_exit_rc=$?; rm -f "${PACK_CONFIG}"; [[ $_exit_rc -eq 0 ]] || { sleep 1; publish_setup_log; }' EXIT
+# then writes FAILED and signals it. Stop the publisher and send the log before that.
+trap '_exit_rc=$?; rm -f "${PACK_CONFIG}"; [[ $_exit_rc -eq 0 ]] || { [[ -z "${SSM_PUB_PID:-}" ]] || kill -- "-${SSM_PUB_PID}" 2>/dev/null || true; sleep 1; publish_setup_log; }' EXIT
 install -m 600 /dev/null "${PACK_CONFIG}"
 jq -n \
   --arg pack "$PACK_NAME" \
@@ -532,6 +534,11 @@ systemctl enable amazon-ssm-agent && systemctl start amazon-ssm-agent
 systemctl is-active amazon-ssm-agent >/dev/null 2>&1 && ok "SSM agent running" || fail "SSM agent not running"
 
 # ---- SSM log publisher (background) ----
+# The done file says only that setup ended: a failure makes it too, also in the
+# template's user data. COMPLETE is written only when the file holds that word,
+# and only the last line of this script puts it there.
+rm -f /tmp/loki-bootstrap-done   # from an earlier run by hand
+set -m   # its own process group, so that a failure can stop all of it
 (
   while [ ! -f /tmp/loki-bootstrap-done ]; do
     publish_setup_log
@@ -541,11 +548,14 @@ systemctl is-active amazon-ssm-agent >/dev/null 2>&1 && ok "SSM agent running" |
     sleep 30
   done
   publish_setup_log
-  aws ssm put-parameter --name "/loki/setup-status" \
-    --value "COMPLETE" \
-    --type String --overwrite --region "${REGION}" >/dev/null 2>&1 || true
+  if grep -qx COMPLETE /tmp/loki-bootstrap-done; then
+    aws ssm put-parameter --name "/loki/setup-status" \
+      --value "COMPLETE" \
+      --type String --overwrite --region "${REGION}" >/dev/null 2>&1 || true
+  fi
 ) &
 SSM_PUB_PID=$!
+set +m
 ok "SSM log publisher running (pid=$SSM_PUB_PID)"
 
 # ---- System updates ----
@@ -1036,7 +1046,6 @@ rm -f "${PACK_CONFIG}"
 info "Pack config cleaned up"
 
 step "Bootstrap Complete"
-touch /tmp/loki-bootstrap-done
 ok "Pack '${PACK_NAME}' bootstrap complete at $(date -u)"
 
 # ---- cfn-signal ----
@@ -1060,3 +1069,6 @@ if [[ -n "${STACK_NAME}" ]]; then
       || fail "cfn-signal via CLI failed"
   fi
 fi
+
+# Keep this the last line: nothing after it can fail (see the log publisher).
+echo COMPLETE > /tmp/loki-bootstrap-done
