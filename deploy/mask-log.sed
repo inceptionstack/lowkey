@@ -175,6 +175,7 @@ s/((^|[^A-Za-z])key["\x27]?[[:space:]]*[:=][[:space:]]*["\x27]?)[A-Za-z0-9_+\/=-
 
 # user:password@host with no scheme. After the names: in "Error:password=a@b" the
 # password is not "password=a".
+s/(Exception|Error|Providers|ClientTokenId)\x01:/\1:/g
 s/(^|[[:space:]"\x27(=])[^[:space:]"\x27(=:\/@\x01]+:[^[:space:]"\x27\/@]+@([A-Za-z]|([0-9]+\.){3}[0-9])/\1***@\2/g
 
 s/[\x01\x02]//g

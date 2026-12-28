@@ -85,3 +85,6 @@ keep	No space left on device
 hide	Error:password=ab@LEAKaaaabbbb
 hide	config:TOKEN=ab@LEAKaaaabbbb
 hide	DB_PASSWORD:Xy1@LEAKaaaabbbb
+hide	db.OperationalError:admin:LEAKaaaabbbb@db.internal
+hide	Error:LEAKaaaabbbb@db.internal
+hide	Exception: admin:LEAKaaaabbbb@db.internal
