@@ -58,7 +58,7 @@ case "$1:${2:-}" in
     # The row of this VPC, and the lines that a line break in its tags adds.
     awk -F'\t' -v id="$id" \
       '!on && $1 == id { on = 1; print; next } on && /^[|]/ { print substr($0, 2); next } { if (on) exit }' "$FAKE_STATE/vpcs" ;;
-  ec2:describe-instances) [[ "$*" == *loki:watermark* ]] || echo "1" ;;
+  ec2:describe-instances) [[ "$*" == *IamInstanceProfile* ]] || echo "1" ;;
   ec2:describe-tags)
     if [[ "$*" == *tf-state-bucket* ]]; then cat "$FAKE_STATE/tf-bucket"; exit; fi
     if [[ "$*" == *tf-state-key* ]]; then echo None; exit; fi

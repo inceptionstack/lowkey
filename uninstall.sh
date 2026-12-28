@@ -553,20 +553,22 @@ remove_deployment() {
 
   # Strategy 3: manual resource-by-resource cleanup
   # It deletes everything in the VPC, so not when another deployment lives there.
-  if vpc_is_only_ours "$vpc_id" "$watermark"; then
+  if vpc_is_only_ours "$vpc_id" "${NAMES[$idx]}"; then
     info "Falling back to manual resource cleanup..."
     manual_vpc_cleanup "$vpc_id"
     cleanup_iam_resources "$watermark" "${NAMES[$idx]}"
   else
-    warn "VPC ${vpc_id} has instances of another Lowkey deployment, or they could not be listed. No manual cleanup. Remove the other deployment first (one that uses a VPC of another is not in the list here: delete its stack in the CloudFormation console), then run this again."
+    warn "VPC ${vpc_id} has instances of another Lowkey deployment, or it is not certain whose they are. No manual cleanup. Remove the other deployment first, then run this again. One that uses the VPC of another is not in the list here: delete its stack in the CloudFormation console, or run terraform destroy for it."
   fi
   finish_removal "$idx" manual ""
 }
 
 # True when every Lowkey instance in VPC $1 is of the deployment being removed:
-# of its stack, or, without a stack, with its watermark $2 and not of a stack.
+# of its stack. Without a stack: the VPC is named <name>-vpc ($2), and the machine
+# runs with <name>-profile. Tags do not tell: two deployments can have the same.
+# An account has each profile name only once.
 vpc_is_only_ours() {
-  local rows instance_id watermark method stack machines=0
+  local rows instance_id profile
   if [[ -n "$STACK_NAME" ]]; then
     local rc=0
     vpc_has_other_lowkey_deployment "$1" || rc=$?
@@ -575,15 +577,11 @@ vpc_is_only_ours() {
   rows=$(aws ec2 describe-instances \
     --filters "Name=vpc-id,Values=$1" "Name=tag:loki:managed,Values=true" \
     --region "$SCAN_REGION" \
-    --query 'Reservations[].Instances[?State.Name!=`terminated`].[InstanceId, Tags[?Key==`loki:watermark`].Value|[0], Tags[?Key==`loki:deploy-method`].Value|[0], Tags[?Key==`aws:cloudformation:stack-name`].Value|[0]]' \
+    --query 'Reservations[].Instances[?State.Name!=`terminated`].[InstanceId, IamInstanceProfile.Arn]' \
     --output text 2>/dev/null) || return 1
-  while IFS=$'\t' read -r instance_id watermark method stack; do
+  while IFS=$'\t' read -r instance_id profile; do
     [[ -n "$instance_id" ]] || continue
-    [[ "$watermark" == "$2" && "${stack:-None}" == None ]] || return 1
-    [[ "$method" != cloudformation && "$method" != sam ]] || return 1
-    # A deployment has one machine. A second one can have the same tags.
-    [[ "$machines" -eq 0 ]] || return 1
-    machines=1
+    [[ "$2" == *-vpc && "${profile##*/}" == "${2%-vpc}-profile" ]] || return 1
   done <<< "$rows"
 }
 

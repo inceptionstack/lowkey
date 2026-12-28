@@ -25,7 +25,7 @@ no_such() { echo "An error occurred (NoSuchEntity)" >&2; return 254; }
 # The account in $A: role/<name> and user/<name> hold the tags ("key<tab>value"),
 # profile/<name> the role in it, login/<name> says that the user has a password.
 # Other files: vpc, vpc-stays, stack (its name), stack-iam, stack-ok (the stack
-# can be deleted), instances ("id<tab>watermark"), denied (get-* is refused).
+# can be deleted), instances ("id<tab>watermark, or the ARN of its profile"), denied (get-* is refused).
 aws() {
   local all="$*" name="" kind profile f
   profile="${all#*--instance-profile-name }"; profile="${profile%% *}"
@@ -47,7 +47,7 @@ aws() {
     iam:list-attached-role-policies) echo arn:p ;;
     iam:list-*) ;;
     ec2:describe-tags) cat "$A/stack" 2>/dev/null || echo None ;;
-    ec2:describe-instances) if [[ "$all" == *loki:watermark* ]]; then cat "$A/instances" 2>/dev/null; else cut -f1 "$A/instances" 2>/dev/null; fi; return 0 ;;
+    ec2:describe-instances) if [[ "$all" == *loki:watermark* || "$all" == *IamInstanceProfile* ]]; then cat "$A/instances" 2>/dev/null; else cut -f1 "$A/instances" 2>/dev/null; fi; return 0 ;;
     ec2:terminate-instances) echo "$all" >> "$A/terminated" ;;
     ec2:describe-vpcs) [[ -e "$A/vpc" ]] || { echo "An error occurred (InvalidVpcID.NotFound)" >&2; return 254; } ;;
     ec2:delete-vpc) [[ ! -e "$A/vpc-stays" ]] && rm "$A/vpc" ;;
@@ -131,15 +131,18 @@ check "both are removed: the role goes" "$(names_in role)" ""
 account shared; one_deployment one one-vpc; role one-role one; echo one-role > "$A/profile/one-profile"; echo one-role > "$A/profile/other-profile"; run
 check "the role is in another's profile too: nothing is changed" "$(names_in role)$(names_in profile)$(cat "$A/stripped" 2>/dev/null)" "one-role one-profile other-profile "
 has "the role is in another's profile too: named" "Left: IAM role one-role"
-account livesthere; one_deployment one one-vpc; role one-role one; printf 'i-1\tone\ni-2\ttwo\n' > "$A/instances"; run
+account livesthere; one_deployment one one-vpc; role one-role one; printf 'i-1\tx/one-profile\ni-2\tx/two-profile\n' > "$A/instances"; run
 check "its machine is in the VPC: no machine is terminated" "$(cat "$A/terminated" 2>/dev/null)" ""
 has "its machine is in the VPC: says so" "has instances of another Lowkey deployment"; hasnt "its machine is in the VPC: not removed" "Deployment one removed"
-for theirs in $'one\tcloudformation\tNone' $'one\tsam\tNone' $'one\tterraform\ttheir-stack' $'one\tterraform\tNone'; do
-  account "samemark-${theirs//$'\t'/-}"; one_deployment one one-vpc terraform; printf 'i-1\tone\tterraform\tNone\ni-2\t%s\n' "$theirs" > "$A/instances"; run
-  check "its machine has the same watermark (${theirs//$'\t'/, }): not terminated" "$(cat "$A/terminated" 2>/dev/null)" ""
+PROFILES=arn:aws:iam::123456789012:instance-profile
+for theirs in "$PROFILES/two-profile" "$PROFILES/x-one-profile" None; do
+  account "alone-${theirs##*/}"; one_deployment one one-vpc terraform; printf 'i-2\t%s\n' "$theirs" > "$A/instances"; run
+  check "only its machine is left in the VPC (${theirs##*/}): not terminated" "$(cat "$A/terminated" 2>/dev/null)" ""
 done
-account ownmachine; one_deployment one one-vpc terraform; printf 'i-1\tone\tterraform\tNone\n' > "$A/instances"; run
+account ownmachine; one_deployment one one-vpc terraform; printf 'i-1\t%s/one-profile\n' "$PROFILES" > "$A/instances"; run
 check "only its own machine: terminated" "$(grep -c i-1 "$A/terminated")" 1
+account renamed; one_deployment one "my vpc" terraform; printf 'i-1\t%s/one-profile\n' "$PROFILES" > "$A/instances"; run
+check "the VPC has another kind of name: not terminated" "$(cat "$A/terminated" 2>/dev/null)" ""; has "the VPC has another kind of name: says so" "not certain whose they are"
 # A deployment in another region is named lowkey; this one has lowkey only as
 # its watermark.
 for method in terraform sam cloudformation; do
