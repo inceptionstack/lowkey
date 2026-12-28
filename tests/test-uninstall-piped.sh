@@ -53,11 +53,11 @@ case "$1:${2:-}" in
   ec2:describe-vpcs)
     [[ ! -e "$FAKE_STATE/vpcs-fail" || "$*" != *"$(cat "$FAKE_STATE/vpcs-fail")"* ]] || exit 254
     if [[ "$*" == *"Vpcs[].VpcId "* ]]; then cat "$FAKE_STATE/vpc-ids" 2>/dev/null || cut -f1 "$FAKE_STATE/vpcs"; exit; fi
-    if [[ "$*" != *"--vpc-ids "* ]]; then cat "$FAKE_STATE/vpcs"; exit; fi
+    if [[ "$*" != *"--vpc-ids "* ]]; then sed 's/^|//' "$FAKE_STATE/vpcs"; exit; fi
     id=$(sed -n 's/.*--vpc-ids \([^ ]*\).*/\1/p' <<< "$*")
     # The row of this VPC, and the lines that a line break in its tags adds.
     awk -F'\t' -v id="$id" \
-      '!on && $1 == id { on = 1; print; next } on && /^\\|/ { print substr($0, 2); next } { if (on) exit }' "$FAKE_STATE/vpcs" ;;
+      '!on && $1 == id { on = 1; print; next } on && /^[|]/ { print substr($0, 2); next } { if (on) exit }' "$FAKE_STATE/vpcs" ;;
   ec2:describe-instances) echo "1" ;;
   ec2:describe-tags)
     if [[ "$*" == *tf-state-bucket* ]]; then cat "$FAKE_STATE/tf-bucket"; exit; fi
