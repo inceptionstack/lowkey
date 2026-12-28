@@ -331,6 +331,7 @@ printf '── a failed setup is never reported as COMPLETE ──\n'
 mkdir -p "${WORK}/status-bin"
 cat > "${WORK}/status-bin/aws" <<'STUB'
 #!/usr/bin/env bash
+[[ " $* " != *" FAILED "* ]] || ! grep -qx COMPLETE "$WORK/done" 2>/dev/null || echo yes > "$WORK/stale"
 case " $* " in *" /loki/setup-status "*) sleep 0.2; for v in FAILED IN_PROGRESS COMPLETE; do [[ " $* " != *" $v "* ]] || echo "$v" >> "$WORK/status"; done ;; esac
 STUB
 chmod +x "${WORK}/status-bin/aws"
@@ -370,7 +371,9 @@ for after in 0 0.12 0.15; do
 done
 # The publisher of an earlier good run can still wait to read the done file.
 for how in early-err early-exit; do
+  rm -f "${WORK}/stale"
   last_status "$how" 0
+  assert_eq "${how}: that COMPLETE goes before FAILED is sent" "no" "$([[ -e "${WORK}/stale" ]] && echo yes || echo no)"
   assert_eq "${how}: COMPLETE of the earlier run is gone from the done file" "FAILED" "$DONE_WORD"
   assert_eq "${how}: the status is FAILED, also without user data" "FAILED" "$OWN_STATUS"
 done

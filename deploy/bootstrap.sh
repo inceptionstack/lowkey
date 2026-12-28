@@ -42,14 +42,15 @@ trap '
   echo "[FAIL] Bootstrap exited unexpectedly at line $LINENO" >&2
   # Stop the publisher first: it must not write IN_PROGRESS over FAILED.
   [[ -z "${SSM_PUB_PID:-}" ]] || kill -- "-${SSM_PUB_PID}" 2>/dev/null || true
+  # The publisher of an earlier good run can still wait to read COMPLETE there.
+  { [[ ! -f /tmp/loki-bootstrap-done ]] || echo FAILED > /tmp/loki-bootstrap-done; } 2>/dev/null || true
   aws ssm put-parameter --name "/loki/setup-status" \
     --value "FAILED" \
     --type String --overwrite --region "${REGION:-us-east-1}" >/dev/null 2>&1 || true
   aws ssm put-parameter --name "/loki/setup-step" \
     --value "FAILED at line $LINENO" \
     --type String --overwrite --region "${REGION:-us-east-1}" >/dev/null 2>&1 || true
-  # A word, not "touch": after an earlier good run COMPLETE can still be in it.
-  { echo FAILED > /tmp/loki-bootstrap-done; } 2>/dev/null || true
+  touch /tmp/loki-bootstrap-done
   # Before the signal: the rollback it starts removes this machine in seconds.
   sleep 1   # tee writes the last lines
   publish_setup_log
@@ -378,7 +379,7 @@ PACK_CONFIG="/tmp/loki-pack-config.json"
 # A done file of an earlier good run loses its COMPLETE. A new one is not made: the
 # installer takes it for the end, and user data makes it after FAILED is written.
 # shellcheck disable=SC2154   # _exit_rc is set at the start of the trap
-trap '_exit_rc=$?; rm -f "${PACK_CONFIG}"; [[ $_exit_rc -eq 0 ]] || { [[ -z "${SSM_PUB_PID:-}" ]] || kill -- "-${SSM_PUB_PID}" 2>/dev/null || true; aws ssm put-parameter --name "/loki/setup-status" --value "FAILED" --type String --overwrite --region "${REGION:-us-east-1}" >/dev/null 2>&1 || true; { [[ ! -f /tmp/loki-bootstrap-done ]] || echo FAILED > /tmp/loki-bootstrap-done; } 2>/dev/null || true; sleep 1; publish_setup_log; }' EXIT
+trap '_exit_rc=$?; rm -f "${PACK_CONFIG}"; [[ $_exit_rc -eq 0 ]] || { [[ -z "${SSM_PUB_PID:-}" ]] || kill -- "-${SSM_PUB_PID}" 2>/dev/null || true; { [[ ! -f /tmp/loki-bootstrap-done ]] || echo FAILED > /tmp/loki-bootstrap-done; } 2>/dev/null || true; timeout 15 aws ssm put-parameter --name "/loki/setup-status" --value "FAILED" --type String --overwrite --region "${REGION:-us-east-1}" >/dev/null 2>&1 || true; sleep 1; publish_setup_log; }' EXIT
 install -m 600 /dev/null "${PACK_CONFIG}"
 jq -n \
   --arg pack "$PACK_NAME" \
