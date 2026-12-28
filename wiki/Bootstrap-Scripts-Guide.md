@@ -27,9 +27,6 @@ Enables GuardDuty, Security Hub, Inspector, and Access Analyzer monitoring. Sets
 ### BOOTSTRAP-MCPORTER.md — MCP Server Tooling
 Sets up MCPorter for managing MCP (Model Context Protocol) servers. Configures the AWS MCP servers for documentation search, API access, and CloudFormation schema lookups.
 
-### BOOTSTRAP-MEMORY-SEARCH.md — Semantic Memory Search
-Enables vector-based memory search using Bedrock embeddings (Cohere Embed v4). Lets Loki search its own memory files semantically instead of just by keyword.
-
 ### BOOTSTRAP-CODING-GUIDELINES.md — Coding Standards
 Establishes coding conventions: all code through version control, IaC-first infrastructure, naming standards, and project structure guidelines.
 

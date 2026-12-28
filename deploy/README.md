@@ -19,9 +19,9 @@ Deploy a fully configured [Loki](https://github.com/inceptionstack/lowkey) (powe
 The stack creates the following architecture:
 
 - **VPC** — isolated VPC with public subnet, internet gateway, route table
-- **EC2 Instance** — ARM64 Graviton (AL2023), root + data EBS volumes (gp3, encrypted)
-- **IAM** — instance role (AdministratorAccess + SSM)
-- **Security Services** — SecurityHub, GuardDuty, Inspector, Access Analyzer, Config (individually toggleable via parameters, all enabled by default)
+- **EC2 Instance** — ARM64 Graviton (AL2023), one encrypted root EBS volume (gp3), no separate data volume by default
+- **IAM** — instance role (permissions follow `ProfileName`, plus SSM)
+- **Security Services** — SecurityHub, GuardDuty, Inspector, Access Analyzer, Config (individually toggleable via parameters, on by default; never turned on for `personal_assistant`)
 - **Bedrock** — use case form auto-submitted, optional quota increase requests
 - **OpenClaw** — installed via bootstrap script, systemd gateway service, brain workspace files
 
@@ -76,7 +76,7 @@ Once Loki is running and you've connected via SSM, point your agent at the boots
 Tell your Loki agent:
 > "Read the files in the `essential/` folder one by one and execute each bootstrap."
 
-These set up security baselines, coding guidelines, MCP tools, memory search, and more. Each bootstrap is idempotent — safe to re-run.
+These set up security baselines, coding guidelines, MCP tools, and more. Each bootstrap is idempotent — safe to re-run.
 
 | Bootstrap | What It Does |
 |-----------|-------------|
@@ -95,12 +95,12 @@ Browse the `optional/` folder for additional capabilities:
 
 | Bootstrap | What It Does |
 |-----------|-------------|
-| `BOOTSTRAP-TELEGRAM.md` | Connect Loki to Telegram |
 | `BOOTSTRAP-WEB-UI.md` | Expose control UI via CloudFront + Cognito |
 | `BOOTSTRAP-PIPELINE-NOTIFICATIONS.md` | CI/CD pipeline alerts to Telegram |
-| `BOOTSTRAP-OUTLINE-NOTES.md` | Self-hosted Outline wiki |
 | `BOOTSTRAP-GITHUBACTION-CODE-REVIEW.md` | Automatic PR code review with Claude |
 | `OPTIMIZE-TOO-LARGE-CONTEXT.md` | Context window optimization tips |
+
+To connect Loki to Telegram, use `BOOTSTRAP-TELEGRAM.md` in the `telegram/` folder.
 
 Full details: [Bootstrap Scripts Guide](https://github.com/inceptionstack/lowkey/wiki/Bootstrap-Scripts-Guide)
 

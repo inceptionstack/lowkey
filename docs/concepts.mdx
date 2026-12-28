@@ -67,4 +67,4 @@ When you run `curl -sfL install.lowkey.run | bash -s -- -y --pack <pack> --profi
 | Logs | CloudWatch via SSM agent + pack-specific log files |
 | State / memory | Pack-specific (OpenClaw uses `~/.openclaw/`, others vary) |
 
-Lowkey never touches your AWS state except through the stack it creates. Tear down the stack — everything goes with it.
+Almost everything Lowkey makes is in the stack and goes when you delete it. Some things stay: the account-wide [security services](/reference/security-services), if the install turned them on (they keep billing), a separate data volume if the machine has one (also billed), and leftovers such as the template bucket, secrets and log groups.

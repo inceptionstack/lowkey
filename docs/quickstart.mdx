@@ -115,4 +115,6 @@ Once the stack is `CREATE_COMPLETE`, SSM in and run the agent's command — e.g.
 aws cloudformation delete-stack --stack-name <your-stack>
 ```
 
-This removes everything the installer created: VPC, EC2, IAM, security-service subscriptions. Any Bedrock model invocations are billed through your account and stop when the instance terminates.
+This removes the VPC, EC2 instance and IAM roles the stack created. The account-wide security services are **not** turned off: if the install turned them on, they stay on and keep billing. See [Security services](/reference/security-services).
+
+Any Bedrock model invocations are billed through your account and stop when the instance terminates.

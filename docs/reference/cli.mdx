@@ -129,6 +129,10 @@ SSH is intentionally disabled by default (`SSHAllowedCidr=127.0.0.1/32`). To ena
 | `AWS_PROFILE` | Uses the named AWS CLI profile. |
 | `DEBUG_IN_REPO=1` | Same as `--debug-in-repo`. |
 
+## Installer log
+
+The installer writes its log to `~/.lowkey/install.log` and starts it fresh on each run. When it ends, it saves a copy in `~/.lowkey/logs/` and keeps the 20 newest. When it fails, it prints both paths.
+
 ## Exit codes
 
 | Code | Meaning |

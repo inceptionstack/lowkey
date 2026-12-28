@@ -242,9 +242,9 @@ Replace `YOUR-EMAIL@EXAMPLE.COM` with your actual email.
 | EBS volume: one encrypted root disk, 500GB for builder (~$40), 256GB for account_assistant (~$20), 80GB for personal_assistant (~$6). No separate data volume | ~$40, ~$20 or ~$6 |
 | Bedrock (Claude Opus, moderate use) | $30–100 |
 | Bedrock (Claude Opus, heavy use) | $100–500+ |
-| Security services (GuardDuty, etc.) | ~$5 |
-| **Typical total (light use)** | **$60–80** |
-| **Typical total (heavy use)** | **$200–400** |
+| Security services (GuardDuty, etc.), small account | ~$13 |
+| **Typical total (light use)** | **$60–185** |
+| **Typical total (heavy use)** | **$130–650+** |
 
 **Cost-saving tips:**
 - Stop the EC2 instance when not using it (`aws ec2 stop-instances --instance-ids <id>`)
@@ -330,7 +330,7 @@ The disks persist across stop/start. Loki's gateway auto-starts on boot.
 aws cloudformation delete-stack --stack-name my-openclaw --region us-east-1
 ```
 
-This removes all resources, the root volume included. A separate data volume, if the deployment has one (any install made before December 2026), has `DeleteOnTermination: false` — you'll need to delete it manually if you want to remove all data.
+This removes the stack's resources, the root volume included. The account-wide security services (GuardDuty, Security Hub, Inspector, Access Analyzer, Config) stay on and keep billing; turn them off yourself if you do not need them. A separate data volume, if the deployment has one (any install made before December 2026), has `DeleteOnTermination: false` — you'll need to delete it manually if you want to remove all data.
 
 ### Is my data safe?
 - EBS volumes are encrypted at rest
@@ -367,14 +367,14 @@ Common causes:
 
 ### Instance is running but Loki isn't responding
 
-Check the setup log:
+Check the setup log. If the machine's Bedrock region (`BedrockRegion`) is not the stack's region, add `--region`: the status is in the Bedrock region (a `FAILED` status is also in the stack's region), the log in the stack's region.
 ```bash
-aws ssm get-parameter --name /openclaw/setup-status --query Parameter.Value --output text
+aws ssm get-parameter --name /loki/setup-status --query Parameter.Value --output text
 # Should be "COMPLETE"
 
 # If IN_PROGRESS, the bootstrap is still running. Wait a few minutes.
-# If it never reaches COMPLETE, check the full log:
-aws ssm get-parameter --name /openclaw/setup-log --query Parameter.Value --output text
+# If it never reaches COMPLETE, check the end of the log:
+aws ssm get-parameter --name /loki/setup-log --query Parameter.Value --output text
 ```
 
 ### Can't connect via SSM
