@@ -192,7 +192,7 @@ get_template_url() {
   echo "https://raw.githubusercontent.com/inceptionstack/lowkey/${REPO_BRANCH:-main}/deploy/cloudformation/template.yaml"
 }
 SSM_DOC_NAME=""
-INSTALLER_VERSION="0.5.314"
+INSTALLER_VERSION="0.5.315"
 
 # ── Telemetry ────────────────────────────────────────────────────────────
 # Fire-and-forget telemetry. Opt-out: LOWKEY_TELEMETRY=0 / DO_NOT_TRACK=1
