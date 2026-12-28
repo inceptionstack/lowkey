@@ -782,21 +782,30 @@ manual_vpc_cleanup() {
 }
 
 # ============================================================================
-# IAM cleanup (roles + users matching watermark with loki:managed tag)
+# IAM cleanup (roles + user that lowkey names after the watermark, with the
+# loki:managed tag)
 # ============================================================================
 cleanup_iam_resources() {
   local watermark="$1"
+  # The watermark is a VPC tag, which others in the account can set.
+  if [[ ! "$watermark" =~ ^[A-Za-z0-9-]+$ ]]; then
+    warn "The deployment's watermark is not a lowkey name. IAM roles and users were not deleted."; return 0
+  fi
+  if watermark_stays "$watermark"; then
+    warn "Another deployment has the watermark ${watermark}. IAM roles and users were not deleted."; return 0
+  fi
   cleanup_iam_roles "$watermark"
   cleanup_iam_users "$watermark"
 }
 
 # Strip all attachments from an IAM role and delete it
 cleanup_iam_roles() {
-  local watermark="$1"
-  local roles
-  roles=$(aws iam list-roles --query "Roles[?contains(RoleName, '${watermark}')].RoleName" --output text 2>/dev/null || echo "")
-
-  for role in $roles; do
+  local watermark="$1" role
+  # The full names, of old versions too: a part of a name can be another
+  # deployment's.
+  for role in -role -admin-pw-role -bedrock-form-role -security-enable-role \
+    -kirocrew-dashcfg-role -webui-edge-role -webui-user-creation-role; do
+    role="${watermark}${role}"
     is_loki_managed_role "$role" || continue
     info "Cleaning up IAM role: ${role}"
     detach_all_role_policies "$role"
@@ -835,17 +844,12 @@ remove_role_from_profiles() {
 
 # Strip all attachments from an IAM user and delete it
 cleanup_iam_users() {
-  local watermark="$1"
-  local users
-  users=$(aws iam list-users --query "Users[?contains(UserName, '${watermark}')].UserName" --output text 2>/dev/null || echo "")
-
-  for user in $users; do
-    is_loki_managed_user "$user" || continue
-    info "Cleaning up IAM user: ${user}"
-    detach_all_user_policies "$user"
-    delete_user_access_keys "$user"
-    aws iam delete-user --user-name "$user" 2>/dev/null || warn "Could not delete user ${user}"
-  done
+  local user="$1-admin"
+  is_loki_managed_user "$user" || return 0
+  info "Cleaning up IAM user: ${user}"
+  detach_all_user_policies "$user"
+  delete_user_access_keys "$user"
+  aws iam delete-user --user-name "$user" 2>/dev/null || warn "Could not delete user ${user}"
 }
 
 is_loki_managed_user() {
