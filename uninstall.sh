@@ -7,8 +7,9 @@
 set -euo pipefail
 export AWS_PAGER=""
 export PAGER=""
-# Belt-and-suspenders: alias aws to always disable pager
-aws() { command aws --no-cli-pager "$@"; }
+# Belt-and-suspenders: alias aws to always disable pager. "env", not "command":
+# in bash 3.2 (macOS) a failure of "command" ends the script, also before "||".
+aws() { env aws --no-cli-pager "$@"; }
 
 UNINSTALLER_VERSION="0.1.0"
 REPO_URL="https://github.com/inceptionstack/lowkey.git"
@@ -512,11 +513,17 @@ print_teardown_plan() {
 # ============================================================================
 # State buckets whose resources terraform did not remove: they are kept.
 TF_NOT_DESTROYED=""
+NOT_REMOVED=0     # deployments of which something is left
+# The stack that owns the deployment now being removed, and its IAM names, one
+# "kind name" per line. Both are empty when no stack owns it.
+STACK_NAME=""
+STACK_IAM=""
 
 remove_deployment() {
   local idx="$1"
   local vpc_id="${VPC_IDS[$idx]}" watermark="${WATERMARKS[$idx]}" method="${METHODS[$idx]}"
   local cfn_status
+  STACK_NAME=""; STACK_IAM=""
 
   echo ""
   echo -e "${RED}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
@@ -526,7 +533,7 @@ remove_deployment() {
   # Strategy 1: CloudFormation stack delete (CFN/SAM deploys)
   if [[ "$method" != "terraform" ]]; then
     if try_delete_cfn_stack "$vpc_id"; then
-      ok "Deployment ${watermark} removed via CloudFormation"; return
+      finish_removal "$idx" stack " via CloudFormation"; return
     else
       cfn_status=$?
       if [[ "$cfn_status" -eq 2 ]]; then
@@ -538,17 +545,129 @@ remove_deployment() {
 
   # Strategy 2: terraform destroy (Terraform deploys with state)
   if [[ "$method" == "terraform" ]] && try_terraform_destroy "$idx"; then
-    ok "Deployment ${watermark} removed via terraform destroy"; return
+    finish_removal "$idx" terraform " via terraform destroy"; return
   fi
   if [[ "$method" == "terraform" ]]; then
     resolve_tf_state "$idx"; TF_NOT_DESTROYED+=" ${_TF_BUCKET} "
   fi
 
   # Strategy 3: manual resource-by-resource cleanup
-  info "Falling back to manual resource cleanup..."
-  manual_vpc_cleanup "$vpc_id"
-  cleanup_iam_resources "$watermark"
-  ok "Deployment ${watermark} removed"
+  # It deletes everything in the VPC, so not when another deployment lives there.
+  if vpc_is_only_ours "$vpc_id" "${NAMES[$idx]}"; then
+    info "Falling back to manual resource cleanup..."
+    manual_vpc_cleanup "$vpc_id"
+    cleanup_iam_resources "$watermark" "${NAMES[$idx]}"
+  else
+    warn "VPC ${vpc_id} has instances of another Lowkey deployment, or it is not certain whose they are. No manual cleanup. Remove the other deployment first, then run this again. One that uses the VPC of another is not in the list here: delete its stack in the CloudFormation console, or run terraform destroy for it."
+  fi
+  finish_removal "$idx" manual ""
+}
+
+# True when every Lowkey instance in VPC $1 is of the deployment being removed:
+# of its stack. Without a stack: the VPC is named <name>-vpc ($2), and the machine
+# runs with <name>-profile. The watermark does not tell: two deployments can have
+# the same. An account has each profile name only once. A machine that a stack
+# made is never ours here: it is of a later deployment with the same name.
+vpc_is_only_ours() {
+  local rows instance_id profile method stack
+  if [[ -n "$STACK_NAME" ]]; then
+    local rc=0
+    vpc_has_other_lowkey_deployment "$1" || rc=$?
+    [[ "$rc" -eq 1 ]]; return
+  fi
+  rows=$(aws ec2 describe-instances \
+    --filters "Name=vpc-id,Values=$1" "Name=tag:loki:managed,Values=true" \
+    --region "$SCAN_REGION" \
+    --query 'Reservations[].Instances[?State.Name!=`terminated`].[InstanceId, IamInstanceProfile.Arn, Tags[?Key==`loki:deploy-method`].Value|[0], Tags[?Key==`aws:cloudformation:stack-name`].Value|[0]]' \
+    --output text 2>/dev/null) || return 1
+  while IFS=$'\t' read -r instance_id profile method stack; do
+    [[ -n "$instance_id" ]] || continue
+    [[ "$method" != cloudformation && "$method" != sam && "$stack" == None ]] || return 1
+    [[ "$2" == *-vpc && "${profile##*/}" == "${2%-vpc}-profile" ]] || return 1
+  done <<< "$rows"
+}
+
+# Names what is left of deployment $1, and says "removed" only when nothing is.
+# $2 = how it was removed: stack, terraform or manual. $3 = the same in words.
+finish_removal() {
+  local watermark="${WATERMARKS[$1]}"
+  if name_leftovers "$1" "$2"; then
+    ok "Deployment ${watermark} removed$3"
+  else
+    NOT_REMOVED=$((NOT_REMOVED + 1))
+    warn "Deployment ${watermark} is NOT completely removed. The lines above name what is left."
+  fi
+}
+
+# Prints each IAM role, user and instance profile of deployment $1 that is still
+# there, and the VPC and the stack too. Returns 1 when one is, or when that could
+# not be checked. Two kinds are printed but do not count: the edge role, whose
+# stack stays on purpose (see show_done), and a name that is another deployment's.
+name_leftovers() {
+  local idx="$1" how="$2" prefixes="" names="" edges="" p kind name maybe state left=0 err
+  if [[ -n "$STACK_NAME" ]]; then
+    # The stack's own names. Its environment name is in the name of its profile.
+    names="$STACK_IAM"
+    prefixes=$(sed -n 's/^instance-profile \(.*\)-profile$/\1/p' <<< "$STACK_IAM")
+    if [[ "$STACK_IAM" == unreadable ]]; then
+      warn "Could not read which IAM roles stack ${STACK_NAME} had. Look for them in the IAM console."; left=1
+    fi
+    # The stack deleted these a moment ago: iam_state asks again.
+    if [[ "$how" == stack ]]; then IAM_DELETED+="$(tr ' \n' ': ' <<< "$STACK_IAM") "; fi
+  else
+    prefixes="${WATERMARKS[$idx]}"
+  fi
+  # The watermark can differ from the name in front of the IAM names. The VPC is
+  # called <name>-vpc.
+  [[ "${NAMES[$idx]}" != *-vpc ]] || prefixes+=$'\n'"${NAMES[$idx]%-vpc}"
+  prefixes=$(grep -xE '[A-Za-z0-9-]+' <<< "$prefixes" | grep -vxE 'unknown|None' | sort -u || true)
+  if [[ -z "$STACK_NAME" ]]; then
+    if [[ -z "$prefixes" ]]; then
+      warn "The tags of ${VPC_IDS[$idx]} do not tell the deployment's name. Look for its roles in the IAM console."; left=1
+    fi
+    for p in $prefixes; do names+=$(iam_names "$p")$'\n'; done
+  fi
+  for p in $prefixes; do edges+="role ${p}-webui-edge-role"$'\n'; done
+
+  while read -r kind name maybe; do
+    [[ -n "$name" ]] || continue
+    state=$(iam_state "$kind" "$name")
+    case "$state" in
+      there)
+        if [[ -n "$maybe" ]]; then
+          info "Could not tell whose: IAM ${kind} ${name}. The stack failed to make it, so it can be of another deployment."; continue
+        fi
+        # When a stack made this one too, such tags do not tell the two apart.
+        if [[ -z "$STACK_NAME" && "${METHODS[$idx]}" != cloudformation && "${METHODS[$idx]}" != sam ]] \
+          && iam_is_anothers "$kind" "$name" "${WATERMARKS[$idx]}"; then
+          info "Not touched: IAM ${kind} ${name}. Its tags say that it is of another deployment."; continue
+        fi
+        left=1
+        if [[ -n "$STACK_NAME" ]]; then warn "Left: IAM ${kind} ${name}"
+        else warn "Left: IAM ${kind} ${name} (make sure that no other deployment uses it before you delete it)"; fi ;;
+      unknown) left=1; warn "Could not check: IAM ${kind} ${name}" ;;
+    esac
+  done <<< "$names"
+  while read -r kind name; do
+    [[ -n "$name" ]] || continue
+    state=$(iam_state "$kind" "$name")
+    case "$state" in
+      there)   info "Left: IAM ${kind} ${name}. It belongs to the edge stack in us-east-1, which stays." ;;
+      unknown) info "Could not check: IAM ${kind} ${name}, of the edge stack in us-east-1, which stays." ;;
+    esac
+  done <<< "$edges"
+
+  if [[ "$how" != stack ]]; then
+    if err=$(aws ec2 describe-vpcs --vpc-ids "${VPC_IDS[$idx]}" --region "$SCAN_REGION" --query 'Vpcs[].VpcId' --output text 2>&1); then
+      left=1; warn "Left: VPC ${VPC_IDS[$idx]}"
+    elif [[ "$err" != *InvalidVpcID.NotFound* ]]; then
+      left=1; warn "Could not check: VPC ${VPC_IDS[$idx]}"
+    fi
+    if [[ -n "$STACK_NAME" ]]; then
+      left=1; warn "Left: CloudFormation stack ${STACK_NAME}. Delete it again in the console: it still lists what it could not delete."
+    fi
+  fi
+  return "$left"
 }
 
 # ============================================================================
@@ -577,6 +696,17 @@ try_delete_cfn_stack() {
     return 2
   fi
   [[ "$stack_vpc" == *"$vpc_id"* ]] || return 1
+
+  # Read now: a deleted stack no longer tells them. What an earlier try deleted
+  # is not in the list: that name can be another deployment's by now. So can one
+  # that the stack failed to make: it gets the word "maybe", and is only named.
+  STACK_NAME="$stack_name"
+  STACK_IAM=$(aws cloudformation describe-stack-resources \
+    --stack-name "$stack_name" --region "$SCAN_REGION" \
+    --query "StackResources[?ResourceStatus!='DELETE_COMPLETE' && (ResourceType=='AWS::IAM::Role' || ResourceType=='AWS::IAM::User' || ResourceType=='AWS::IAM::InstanceProfile')].[ResourceType,PhysicalResourceId,ResourceStatus]" \
+    --output text 2>/dev/null \
+    | awk -F'\t' 'BEGIN { k["AWS::IAM::Role"] = "role"; k["AWS::IAM::User"] = "user"; k["AWS::IAM::InstanceProfile"] = "instance-profile" }
+        ($1 in k) && $2 != "" && $2 != "None" { print k[$1] " " $2 ($3 == "CREATE_FAILED" ? " maybe" : "") }') || STACK_IAM="unreadable"
 
   info "Found CloudFormation stack: ${stack_name}"
   info "Deleting stack (this takes 5-10 minutes)..."
@@ -698,9 +828,12 @@ manual_vpc_cleanup() {
   if [[ -n "$instances" ]]; then
     info "Waiting for instances to terminate..."
     for iid in $instances; do
-      aws ec2 wait instance-terminated --instance-ids "$iid" --region "$SCAN_REGION" 2>/dev/null || true
+      if aws ec2 wait instance-terminated --instance-ids "$iid" --region "$SCAN_REGION" 2>/dev/null; then
+        ok "Instance terminated: ${iid}"
+      else
+        warn "Left: instance ${iid} is not terminated"
+      fi
     done
-    ok "Instances terminated"
   fi
 
   # 2. Delete ENIs (must happen before SGs)
@@ -777,42 +910,116 @@ manual_vpc_cleanup() {
 }
 
 # ============================================================================
-# IAM cleanup (roles + user that lowkey names after the watermark, with the
-# loki:managed tag)
+# IAM cleanup (the roles, user and instance profile of one deployment)
 # ============================================================================
-cleanup_iam_resources() {
-  local watermark="$1"
-  # The watermark is a VPC tag, which others in the account can set.
-  if [[ ! "$watermark" =~ ^[A-Za-z0-9-]+$ ]]; then
-    warn "The deployment's watermark is not a lowkey name. IAM roles and users were not deleted."; return 0
-  fi
-  if watermark_stays "$watermark"; then
-    warn "Another deployment has the watermark ${watermark}. IAM roles and users were not deleted."; return 0
-  fi
-  cleanup_iam_roles "$watermark"
-  cleanup_iam_users "$watermark"
-}
-
-# Strip all attachments from an IAM role and delete it
-cleanup_iam_roles() {
-  local watermark="$1" role
-  # The full names, of old versions too: a part of a name can be another
-  # deployment's.
+# The IAM names that lowkey gives after the name $1, of old versions too, one
+# "kind name" per line. Full names: a part of a name can be another deployment's.
+iam_names() {
+  local role
   for role in -role -admin-pw-role -bedrock-form-role -security-enable-role \
-    -kirocrew-dashcfg-role -webui-edge-role -webui-user-creation-role; do
-    role="${watermark}${role}"
-    is_loki_managed_role "$role" || continue
-    info "Cleaning up IAM role: ${role}"
-    detach_all_role_policies "$role"
-    remove_role_from_profiles "$role"
-    aws iam delete-role --role-name "$role" 2>/dev/null || warn "Could not delete role ${role}"
+    -kirocrew-dashcfg-role -webui-user-creation-role; do
+    echo "role $1${role}"
   done
+  echo "user $1-admin"
+  echo "instance-profile $1-profile"
 }
 
-is_loki_managed_role() {
-  local val
-  val=$(aws iam list-role-tags --role-name "$1" --query "Tags[?Key=='loki:managed'].Value" --output text 2>/dev/null || echo "")
-  [[ "$val" == "true" ]]
+# Print "there", "gone" or "unknown". IAM can show a name for some seconds after
+# it was deleted, so a name that this script deleted is asked for again.
+IAM_DELETED=" "
+iam_state() {
+  local try err
+  for try in 1 2 3; do
+    if ! err=$(aws iam "get-$1" "--$1-name" "$2" 2>&1 >/dev/null); then
+      # ValidationError: the name is too long, so nothing can have it.
+      if [[ "$err" == *NoSuchEntity* || "$err" == *ValidationError* ]]; then echo gone; else echo unknown; fi
+      return
+    fi
+    [[ "$IAM_DELETED" == *" $1:$2 "* && "$try" -lt 3 ]] || break
+    sleep 5
+  done
+  echo there
+}
+
+# Delete the roles and users of the deployment being removed: of the names in
+# its stack, or, without a stack, of the names that lowkey gives after the
+# watermark $1, those that have lowkey's tag. IAM names are the same in every
+# region, and a watermark can be used twice: so without a stack only when the
+# VPC's name $2 has the watermark in it too.
+cleanup_iam_resources() {
+  local watermark="$1" names kind name maybe
+  if [[ -n "$STACK_NAME" ]]; then
+    names="$STACK_IAM"
+  # The watermark is a VPC tag, which others in the account can set.
+  elif [[ ! "$watermark" =~ ^[A-Za-z0-9-]+$ ]]; then
+    warn "The deployment's watermark is not a lowkey name. IAM roles and users were not deleted."; return 0
+  elif watermark_stays "$watermark"; then
+    warn "Another deployment has the watermark ${watermark}. IAM roles and users were not deleted."; return 0
+  elif [[ "$2" != "${watermark}-vpc" ]]; then
+    warn "The VPC is not named ${watermark}-vpc, so the IAM names of this deployment are not certain. IAM roles and users were not deleted."; return 0
+  else
+    names=$(iam_names "$watermark")
+  fi
+  while read -r kind name maybe; do
+    [[ -z "$maybe" ]] || continue
+    case "$kind" in
+      role) cleanup_iam_role "$name" "$watermark" "$names" ;;
+      user) cleanup_iam_user "$name" "$watermark" ;;
+    esac
+  done <<< "$names"
+}
+
+# True when IAM $1 (role or user) $2 has lowkey's tag. Without a stack to tell
+# whose it is, it must also not be another deployment's than that with watermark $3.
+is_loki_managed() {
+  local tags rc=0
+  tags=$(iam_tags "$1" "$2") || return 1
+  grep -qx 'loki:managed true' <<< "$tags" || return 1
+  [[ -z "$STACK_NAME" ]] || return 0
+  iam_is_anothers "$1" "$2" "$3" || rc=$?
+  [[ "$rc" -eq 1 ]]
+}
+
+# Print the tags of IAM $1 (role or user) $2, one "key value" per line.
+iam_tags() {
+  aws iam "list-$1-tags" "--$1-name" "$2" --query 'Tags[].[Key,Value]' --output text 2>/dev/null | tr '\t' ' '
+}
+
+# For a deployment without a stack: true when the tags of IAM $1 $2 say that a
+# stack made it, or name another watermark than $3. An instance profile has no
+# tags: those of the role with the same name count. 1 = no, 2 = cannot be read.
+iam_is_anothers() {
+  local tags
+  if [[ "$1" == instance-profile ]]; then tags=$(iam_tags role "${2%-profile}-role") || return 2
+  else tags=$(iam_tags "$1" "$2") || return 2; fi
+  if grep -qxE 'loki:deploy-method (cloudformation|sam)' <<< "$tags"; then return 0; fi
+  tags=$(grep '^loki:watermark ' <<< "$tags") || return 1
+  [[ "$tags" != "loki:watermark $3" ]]
+}
+
+# Strip all attachments from IAM role $1 and delete it, and its instance profile.
+# $2 = the watermark, $3 = the names of this deployment.
+cleanup_iam_role() {
+  local role="$1" profiles profile
+  is_loki_managed role "$role" "$2" || return 0
+  # Before anything changes: another machine can run with this role.
+  profiles=$(aws iam list-instance-profiles-for-role --role-name "$role" --query 'InstanceProfiles[].InstanceProfileName' --output text 2>/dev/null) \
+    || { warn "Could not list the instance profiles of role ${role}, so it was not deleted."; return 0; }
+  for profile in $profiles; do
+    [[ "$profile" != None ]] || continue
+    if ! grep -qxF "instance-profile ${profile}" <<< "$3"; then
+      warn "Role ${role} is also in the instance profile ${profile}, which is not of this deployment. Neither was changed."; return 0
+    fi
+  done
+  info "Cleaning up IAM role: ${role}"
+  detach_all_role_policies "$role"
+  for profile in $profiles; do
+    [[ "$profile" != None ]] || continue
+    aws iam remove-role-from-instance-profile --role-name "$role" --instance-profile-name "$profile" 2>/dev/null || true
+    if aws iam delete-instance-profile --instance-profile-name "$profile" 2>/dev/null; then IAM_DELETED+="instance-profile:${profile} "; fi
+  done
+  if aws iam delete-role --role-name "$role" 2>/dev/null; then IAM_DELETED+="role:${role} "
+  else warn "Could not delete role ${role}"; fi
 }
 
 detach_all_role_policies() {
@@ -827,30 +1034,17 @@ detach_all_role_policies() {
   for p in $inline; do aws iam delete-role-policy --role-name "$role" --policy-name "$p" 2>/dev/null || true; done
 }
 
-remove_role_from_profiles() {
-  local role="$1"
-  local profiles
-  profiles=$(aws iam list-instance-profiles-for-role --role-name "$role" --query 'InstanceProfiles[].InstanceProfileName' --output text 2>/dev/null || echo "")
-  for profile in $profiles; do
-    aws iam remove-role-from-instance-profile --role-name "$role" --instance-profile-name "$profile" 2>/dev/null || true
-    aws iam delete-instance-profile --instance-profile-name "$profile" 2>/dev/null || true
-  done
-}
-
-# Strip all attachments from an IAM user and delete it
-cleanup_iam_users() {
-  local user="$1-admin"
-  is_loki_managed_user "$user" || return 0
+# Strip all attachments from IAM user $1 and delete it. $2 = the watermark.
+cleanup_iam_user() {
+  local user="$1"
+  is_loki_managed user "$user" "$2" || return 0
   info "Cleaning up IAM user: ${user}"
+  # A user with a console password cannot be deleted. Many have none: no message.
+  aws iam delete-login-profile --user-name "$user" 2>/dev/null || true
   detach_all_user_policies "$user"
   delete_user_access_keys "$user"
-  aws iam delete-user --user-name "$user" 2>/dev/null || warn "Could not delete user ${user}"
-}
-
-is_loki_managed_user() {
-  local val
-  val=$(aws iam list-user-tags --user-name "$1" --query "Tags[?Key=='loki:managed'].Value" --output text 2>/dev/null || echo "")
-  [[ "$val" == "true" ]]
+  if aws iam delete-user --user-name "$user" 2>/dev/null; then IAM_DELETED+="user:${user} "
+  else warn "Could not delete user ${user}"; fi
 }
 
 detach_all_user_policies() {
@@ -962,11 +1156,16 @@ empty_bucket_versions() {
 # ============================================================================
 show_done() {
   echo ""
-  echo -e "${GREEN}╔══════════════════════════════════════════════╗${NC}"
-  echo -e "${GREEN}║     ✅ Lowkey deployment(s) removed            ║${NC}"
-  echo -e "${GREEN}╚══════════════════════════════════════════════╝${NC}"
-  echo ""
-  echo -e "  Removed ${#TARGETS[@]} deployment(s) from account ${ACCOUNT_ID} in ${SCAN_REGION}"
+  if [[ "$NOT_REMOVED" -eq 0 ]]; then
+    echo -e "${GREEN}╔══════════════════════════════════════════════╗${NC}"
+    echo -e "${GREEN}║     ✅ Lowkey deployment(s) removed            ║${NC}"
+    echo -e "${GREEN}╚══════════════════════════════════════════════╝${NC}"
+    echo ""
+  fi
+  echo -e "  Removed $((${#TARGETS[@]} - NOT_REMOVED)) deployment(s) from account ${ACCOUNT_ID} in ${SCAN_REGION}"
+  if [[ "$NOT_REMOVED" -gt 0 ]]; then
+    warn "${NOT_REMOVED} deployment(s) not completely removed. The lines with \"Left:\" and \"Could not check:\" above name what to look at."
+  fi
   echo ""
   echo -e "  ${BOLD}Note:${NC} Security services (GuardDuty, SecurityHub, Inspector, etc.)"
   echo "  were NOT disabled. Disable them manually if no longer needed:"
