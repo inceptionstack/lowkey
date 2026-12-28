@@ -52,7 +52,7 @@ curl http://127.0.0.1:8089/
 
 ## OpenClaw Configuration
 
-The `openclaw` pack writes `~/.openclaw/openclaw.json` with memory search on Bedrock. To use embedrock instead, change the memory search provider there to an OpenAI-compatible one at `http://127.0.0.1:8089` with the model `cohere.embed-v4:0`. The exact keys are in [OpenClaw's docs](https://docs.openclaw.ai).
+The `openclaw` pack writes `~/.openclaw/openclaw.json` with memory search on Bedrock. To use embedrock instead, change the memory search provider there to an OpenAI-compatible one at `http://127.0.0.1:8089` with the model `cohere.embed-v4:0`. The exact keys are in [OpenClaw's docs](https://docs.openclaw.ai). Running the pack again writes the file anew.
 
 No API key needed — embedrock uses the EC2 instance profile for Bedrock access.
 

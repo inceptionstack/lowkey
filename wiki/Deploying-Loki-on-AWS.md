@@ -367,7 +367,7 @@ Common causes:
 
 ### Instance is running but Loki isn't responding
 
-Check the setup log. If the machine's Bedrock region (`BedrockRegion`) is not the stack's region, add `--region`: the status is in the Bedrock region, the log in the stack's region.
+Check the setup log. If the machine's Bedrock region (`BedrockRegion`) is not the stack's region, add `--region`: the status is in the Bedrock region (a `FAILED` status is also in the stack's region), the log in the stack's region.
 ```bash
 aws ssm get-parameter --name /loki/setup-status --query Parameter.Value --output text
 # Should be "COMPLETE"
