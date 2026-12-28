@@ -52,6 +52,7 @@ aws() {
     ec2:describe-vpcs) [[ -e "$A/vpc" ]] || { echo "An error occurred (InvalidVpcID.NotFound)" >&2; return 254; } ;;
     ec2:delete-vpc) [[ ! -e "$A/vpc-stays" ]] && rm "$A/vpc" ;;
     ec2:*) ;;
+    s3api:head-bucket) return 254 ;;
     cloudformation:describe-stack-resources)
       if [[ "$all" == *AWS::IAM::Role* ]]; then [[ ! -e "$A/stack-iam-fails" ]] && cat "$A/stack-iam"
       elif [[ "$all" == *AWS::EC2::Instance* ]]; then echo i-ours
@@ -84,7 +85,8 @@ check "roles: only full names, with the tag, of no other watermark or stack" "$(
   "my-one-role one-ab12-role one-admin-pw-role one-other-role one-security-enable-role one-webui-edge-role one-webui-user-creation-role two-role "
 check "users: only the full name, also with a console password" "$(names_in user)" "one-ab12-admin "
 check "the instance profile" "$(names_in profile)" ""
-for n in one-webui-user-creation-role one-admin-pw-role one-security-enable-role; do has "names ${n}" "Left: IAM role ${n}"; done
+has "names a role without the tag" "Left: IAM role one-webui-user-creation-role"
+for n in one-admin-pw-role one-security-enable-role; do has "says that ${n} is another's" "Not touched: IAM role ${n}"; done
 has "names the edge role, and why it stays" "Left: IAM role one-webui-edge-role. It belongs to the edge stack"
 hasnt "does not name a deleted role" "Left: IAM role one-role"
 hasnt "does not name another deployment's role" "one-ab12-role"
@@ -132,6 +134,26 @@ has "the role is in another's profile too: named" "Left: IAM role one-role"
 account livesthere; one_deployment one one-vpc; role one-role one; printf 'i-1\tone\ni-2\ttwo\n' > "$A/instances"; run
 check "its machine is in the VPC: no machine is terminated" "$(cat "$A/terminated" 2>/dev/null)" ""
 has "its machine is in the VPC: says so" "has instances of another Lowkey deployment"; hasnt "its machine is in the VPC: not removed" "Deployment one removed"
+for theirs in $'one\tcloudformation\tNone' $'one\tsam\tNone' $'one\tterraform\ttheir-stack'; do
+  account "samemark-${theirs//$'\t'/-}"; one_deployment one one-vpc terraform; printf 'i-1\tone\tterraform\tNone\ni-2\t%s\n' "$theirs" > "$A/instances"; run
+  check "its machine has the same watermark (${theirs//$'\t'/, }): not terminated" "$(cat "$A/terminated" 2>/dev/null)" ""
+done
+account ownmachine; one_deployment one one-vpc terraform; printf 'i-1\tone\tterraform\tNone\n' > "$A/instances"; run
+check "only its own machine: terminated" "$(grep -c i-1 "$A/terminated")" 1
+# A deployment in another region is named lowkey; this one has lowkey only as
+# its watermark.
+for method in terraform sam cloudformation; do
+  account "region-$method"; one_deployment lowkey box-vpc terraform
+  printf '%slowkey\nloki:deploy-method\t%s\n' "$TAGS" "$method" > "$A/role/lowkey-role"; echo lowkey-role > "$A/profile/lowkey-profile"; run
+  check "a role in another region (${method}): stays" "$(names_in role)$(names_in profile)" "lowkey-role lowkey-profile "
+  [[ "$method" == terraform ]] && continue
+  hasnt "a role in another region (${method}): not called left" "Left: IAM"; has "a role in another region (${method}): the deployment is removed" "Deployment lowkey removed"
+done
+account tagsonce; one_deployment one one-vpc; role one-role one
+eval "$(declare -f iam_tags | sed '1s/iam_tags/real_iam_tags/')"
+iam_tags() { if [[ -e "$A/read" ]]; then return 1; fi; touch "$A/read"; real_iam_tags "$@"; }
+run; check "the tags cannot be read again: nothing is deleted" "$(names_in role)" "one-role "
+iam_tags() { real_iam_tags "$@"; }
 
 echo "With a stack"
 stack_account() {

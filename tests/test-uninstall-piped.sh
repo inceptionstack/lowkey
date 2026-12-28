@@ -58,7 +58,7 @@ case "$1:${2:-}" in
     # The row of this VPC, and the lines that a line break in its tags adds.
     awk -F'\t' -v id="$id" \
       '!on && $1 == id { on = 1; print; next } on && /^[|]/ { print substr($0, 2); next } { if (on) exit }' "$FAKE_STATE/vpcs" ;;
-  ec2:describe-instances) echo "1" ;;
+  ec2:describe-instances) [[ "$*" == *loki:watermark* ]] || echo "1" ;;
   ec2:describe-tags)
     if [[ "$*" == *tf-state-bucket* ]]; then cat "$FAKE_STATE/tf-bucket"; exit; fi
     if [[ "$*" == *tf-state-key* ]]; then echo None; exit; fi
@@ -201,7 +201,21 @@ else
   printf -- '- skipped: query check (python3 jmespath not found)\n'
 fi
 
-# --- 3. Wrong typed confirmation --------------------------------------------
+# --- 2c. Cleanup by hand where every delete is refused -----------------------
+# The script must reach its end and name what is left. BASH_UNDER_TEST=/path/to/bash
+# picks another bash: in 3.2 (macOS) a failed call could end the script.
+new_state refused
+printf 'vpc-one\ttarget\tterraform\ttarget-vpc\n' > "$FAKE_STATE/vpcs"
+status=0
+output=$("${BASH_UNDER_TEST:-bash}" "$UNINSTALL" <<< "$ANSWERS" 2>&1) || status=$?
+assert_equals "all refused: exits 0" 0 "$status"
+assert_equals "all refused: it tried to delete the VPC" 1 "$(calls '^ec2 delete-vpc')"
+assert_contains "all refused: the VPC is named" "Left: VPC vpc-one" "$output"
+assert_contains "all refused: a role that cannot be read is named" "Could not check: IAM role target-role" "$output"
+assert_contains "all refused: not counted as removed" "Removed 0 deployment(s)" "$output"
+assert_not_contains "all refused: never says removed" "Deployment target removed" "$output"
+
+# --- 3. Wrong typed confirmation--------------------------------------------
 new_state wrongword
 status=0
 output=$(bash "$UNINSTALL" <<< $'\ny\ny\ndestroy\n' 2>&1) || status=$?
