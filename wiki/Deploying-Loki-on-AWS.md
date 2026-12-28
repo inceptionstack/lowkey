@@ -243,8 +243,8 @@ Replace `YOUR-EMAIL@EXAMPLE.COM` with your actual email.
 | Bedrock (Claude Opus, moderate use) | $30–100 |
 | Bedrock (Claude Opus, heavy use) | $100–500+ |
 | Security services (GuardDuty, etc.), small account | ~$13 |
-| **Typical total (light use)** | **$60–80** |
-| **Typical total (heavy use)** | **$200–400** |
+| **Typical total (light use)** | **$60–185** |
+| **Typical total (heavy use)** | **$130–650+** |
 
 **Cost-saving tips:**
 - Stop the EC2 instance when not using it (`aws ec2 stop-instances --instance-ids <id>`)
@@ -367,7 +367,7 @@ Common causes:
 
 ### Instance is running but Loki isn't responding
 
-Check the setup log:
+Check the setup log. If the machine's Bedrock region (`BedrockRegion`) is not the stack's region, add `--region`: the status is in the Bedrock region, the log in the stack's region.
 ```bash
 aws ssm get-parameter --name /loki/setup-status --query Parameter.Value --output text
 # Should be "COMPLETE"

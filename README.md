@@ -136,7 +136,7 @@ aws ssm start-session --target <instance-id>
 openclaw tui   # or use the alias: loki tui
 ```
 
-Full deployment guide: [Deploying Lowkey on AWS](https://github.com/inceptionstack/lowkey/wiki/Deploying-Lowkey-on-AWS)
+Full deployment guide: [Deploying Lowkey on AWS](https://github.com/inceptionstack/lowkey/wiki/Deploying-Loki-on-AWS)
 
 </details>
 
