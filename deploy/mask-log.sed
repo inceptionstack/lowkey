@@ -91,7 +91,6 @@ s/(:\/\/[^\/[:space:]"\x27@:]+:[0-9]{1,5})\//\1\x01\//g
 s/\bnpm:/npm\x01:/g
 s/(:(\\?\/){2})[^\/[:space:]"\x27@]*:[^[:space:]"\x27\x01]*@/\1***@/g
 s/(:(\\?\/){2})[^\/[:space:]"\x27]*@/\1***@/g
-s/(^|[[:space:]"\x27(=])[^[:space:]"\x27(=:\/@\x01]+:[^[:space:]"\x27\/@]+@([A-Za-z]|([0-9]+\.){3}[0-9])/\1***@\2/g
 s/(:(\\?\/){2}[^[:space:]"\x27<>?#]*\?)[^[:space:]"\x27<>]+/\1***/g
 s/(:(\\?\/){2}[^[:space:]"\x27<>#]*#)[^[:space:]"\x27<>]*(=|%3D)[^[:space:]"\x27<>]*/\1***/Ig
 s/((hooks\.slack\.com\/services|discord(app)?\.com\/api\/webhooks)\/)[^[:space:]"\x27]+/\1***/g
@@ -173,6 +172,11 @@ s/(\bmysql[a-z]*[[:space:]](.*[[:space:]])?-p)[^[:space:]]+/\1***/g
 # No sign between name and value: only a value with a digit in it.
 s/((\x02[A-Za-z0-9_\x02-]*|(^|[^A-Za-z])key)([[:space:]]+(is|was))?[[:space:]]+["\x27]?)([A-Za-z_+=.~-]*[0-9][A-Za-z0-9_+\/=.~-]{7,}|[A-Za-z0-9_+=.~-]{7,}[0-9][A-Za-z0-9_+\/=.~-]*)/\1***/Ig
 s/((^|[^A-Za-z])key["\x27]?[[:space:]]*[:=][[:space:]]*["\x27]?)[A-Za-z0-9_+\/=-]{16,}/\1***/Ig
+
+# user:password@host with no scheme. After the names: in "Error:password=a@b" the
+# password is not "password=a".
+s/(Exception|Error|Providers|ClientTokenId)\x01:/\1:/g
+s/(^|[[:space:]"\x27(=])[^[:space:]"\x27(=:\/@\x01]+:[^[:space:]"\x27\/@]+@([A-Za-z]|([0-9]+\.){3}[0-9])/\1***@\2/g
 
 s/[\x01\x02]//g
 # end of rules

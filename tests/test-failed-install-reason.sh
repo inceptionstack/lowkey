@@ -325,6 +325,20 @@ assert_eq "success: pack config removed" "no" "$([[ -e "${WORK}/config" ]] && ec
 assert_contains "sending the log is bounded" "timeout 15 aws ssm put-parameter" \
   "$(sed -n '/^publish_setup_log() {/,/^}/p' "$BOOTSTRAP_SH")"
 
+printf '── the setup log does not go to the console output ──\n'
+# The template's own call, with a stand-in that logs as bootstrap.sh does.
+{
+  echo 'echo "cannot start" >&2'
+  echo "LOGFILE='${WORK}/console.log'"
+  grep '^exec > >(tee' "$BOOTSTRAP_SH"
+  echo 'echo "a line of the log"; echo "an error in the log" >&2; sleep 0.2'
+} > "${WORK}/stand-in.sh"
+sed -n '/^ *bash \/tmp\/lowkey\/deploy\/bootstrap.sh/,/[^\\]$/p' "${REPO_ROOT}/deploy/cloudformation/template.yaml" \
+  | sed "s#/tmp/lowkey/deploy/bootstrap.sh#${WORK}/stand-in.sh#" > "${WORK}/user-data.sh"
+CONSOLE=$(bash "${WORK}/user-data.sh" 2>&1)
+assert_eq "user data prints only what comes before the log" "cannot start" "$CONSOLE"
+assert_eq "the log file has all of it" $'a line of the log\nan error in the log' "$(cat "${WORK}/console.log")"
+
 printf '── the log is masked and goes to the region of the stack ──\n'
 cat > "${WORK}/lines" <<LINES
 open https://d1.cloudfront.net/?token=${M}+rest/of=token
