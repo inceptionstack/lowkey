@@ -230,13 +230,21 @@ discover_deployments() {
     exit 0
   fi
 
+  # A line break in a tag starts a new line, and what is on it can look like any
+  # VPC. So only ids from a list without tags count, each once.
+  local ids seen=" "
+  ids=$(aws ec2 describe-vpcs --filters "Name=tag:loki:managed,Values=true" \
+    --region "$SCAN_REGION" --query 'Vpcs[].VpcId' --output text 2>/dev/null) \
+    || fail "Could not list the VPCs in ${SCAN_REGION}, so nothing was removed."
+  ids=" ${ids//[[:space:]]/ } "
+
   DEPLOY_COUNT=0
   VPC_IDS=(); WATERMARKS=(); METHODS=(); NAMES=()
   TF_BUCKETS=(); TF_KEYS=()
 
   while IFS=$'\t' read -r vpc_id watermark method name; do
-    # A line break in a tag starts a line that is no VPC.
-    [[ "$vpc_id" =~ ^vpc-[0-9a-z]+$ ]] || continue
+    [[ "$vpc_id" =~ ^vpc-[0-9a-z]+$ && "$ids" == *" $vpc_id "* && "$seen" != *" $vpc_id "* ]] || continue
+    seen+="$vpc_id "
     VPC_IDS+=("$vpc_id")
     WATERMARKS+=("$(plain_text "${watermark:-unknown}")")
     METHODS+=("$(plain_text "${method:-unknown}")")
@@ -251,6 +259,7 @@ discover_deployments() {
     fi
     DEPLOY_COUNT=$((DEPLOY_COUNT + 1))
   done <<< "$raw"
+  [[ "$DEPLOY_COUNT" -gt 0 ]] || fail "Could not read the list of deployments in ${SCAN_REGION}, so nothing was removed."
 
   print_deployments
 }
