@@ -136,12 +136,16 @@ check "its machine is in the VPC: no machine is terminated" "$(cat "$A/terminate
 has "its machine is in the VPC: says so" "has instances of another Lowkey deployment"; hasnt "its machine is in the VPC: not removed" "Deployment one removed"
 PROFILES=arn:aws:iam::123456789012:instance-profile
 for theirs in "$PROFILES/two-profile" "$PROFILES/x-one-profile" None; do
-  account "alone-${theirs##*/}"; one_deployment one one-vpc terraform; printf 'i-2\t%s\n' "$theirs" > "$A/instances"; run
+  account "alone-${theirs##*/}"; one_deployment one one-vpc terraform; printf 'i-2\t%s\tterraform\tNone\n' "$theirs" > "$A/instances"; run
   check "only its machine is left in the VPC (${theirs##*/}): not terminated" "$(cat "$A/terminated" 2>/dev/null)" ""
 done
-account ownmachine; one_deployment one one-vpc terraform; printf 'i-1\t%s/one-profile\n' "$PROFILES" > "$A/instances"; run
+for theirs in $'cloudformation\tNone' $'sam\tNone' $'None\tone-stack'; do
+  account "later-${theirs//$'\t'/-}"; one_deployment one one-vpc terraform; printf 'i-2\t%s/one-profile\t%s\n' "$PROFILES" "$theirs" > "$A/instances"; run
+  check "a later stack with the same name uses the VPC (${theirs//$'\t'/, }): not terminated" "$(cat "$A/terminated" 2>/dev/null)" ""
+done
+account ownmachine; one_deployment one one-vpc terraform; printf 'i-1\t%s/one-profile\tterraform\tNone\n' "$PROFILES" > "$A/instances"; run
 check "only its own machine: terminated" "$(grep -c i-1 "$A/terminated")" 1
-account renamed; one_deployment one "my vpc" terraform; printf 'i-1\t%s/one-profile\n' "$PROFILES" > "$A/instances"; run
+account renamed; one_deployment one "my vpc" terraform; printf 'i-1\t%s/one-profile\tterraform\tNone\n' "$PROFILES" > "$A/instances"; run
 check "the VPC has another kind of name: not terminated" "$(cat "$A/terminated" 2>/dev/null)" ""; has "the VPC has another kind of name: says so" "not certain whose they are"
 # A deployment in another region is named lowkey; this one has lowkey only as
 # its watermark.

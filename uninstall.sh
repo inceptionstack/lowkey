@@ -565,10 +565,11 @@ remove_deployment() {
 
 # True when every Lowkey instance in VPC $1 is of the deployment being removed:
 # of its stack. Without a stack: the VPC is named <name>-vpc ($2), and the machine
-# runs with <name>-profile. Tags do not tell: two deployments can have the same.
-# An account has each profile name only once.
+# runs with <name>-profile. The watermark does not tell: two deployments can have
+# the same. An account has each profile name only once. A machine that a stack
+# made is never ours here: it is of a later deployment with the same name.
 vpc_is_only_ours() {
-  local rows instance_id profile
+  local rows instance_id profile method stack
   if [[ -n "$STACK_NAME" ]]; then
     local rc=0
     vpc_has_other_lowkey_deployment "$1" || rc=$?
@@ -577,10 +578,11 @@ vpc_is_only_ours() {
   rows=$(aws ec2 describe-instances \
     --filters "Name=vpc-id,Values=$1" "Name=tag:loki:managed,Values=true" \
     --region "$SCAN_REGION" \
-    --query 'Reservations[].Instances[?State.Name!=`terminated`].[InstanceId, IamInstanceProfile.Arn]' \
+    --query 'Reservations[].Instances[?State.Name!=`terminated`].[InstanceId, IamInstanceProfile.Arn, Tags[?Key==`loki:deploy-method`].Value|[0], Tags[?Key==`aws:cloudformation:stack-name`].Value|[0]]' \
     --output text 2>/dev/null) || return 1
-  while IFS=$'\t' read -r instance_id profile; do
+  while IFS=$'\t' read -r instance_id profile method stack; do
     [[ -n "$instance_id" ]] || continue
+    [[ "$method" != cloudformation && "$method" != sam && "$stack" == None ]] || return 1
     [[ "$2" == *-vpc && "${profile##*/}" == "${2%-vpc}-profile" ]] || return 1
   done <<< "$rows"
 }
