@@ -365,7 +365,8 @@ for after in 0 0.12 0.15; do
     last_status "$how" "$after"
     assert_eq "${how} after ${after}s: the status stays FAILED" "FAILED" "$LAST_STATUS"
     assert_eq "${how} after ${after}s: it never was COMPLETE" "FAILED IN_PROGRESS " "$STATUSES"
-    [[ "$how" != err ]] || assert_eq "err after ${after}s: also before user data" "FAILED" "$OWN_STATUS"
+    if [[ "$how" == err ]]; then assert_eq "err after ${after}s: also before user data" "FAILED" "$OWN_STATUS"
+    else assert_eq "exit after ${after}s: no done file before user data wrote FAILED" "" "$DONE_WORD"; fi
   done
 done
 # The publisher of an earlier good run can still wait to read the done file.
