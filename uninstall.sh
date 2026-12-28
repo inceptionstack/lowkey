@@ -218,33 +218,29 @@ discover_deployments() {
   echo ""
   info "Scanning for Lowkey deployments in ${SCAN_REGION}..."
 
-  local raw
-  raw=$(aws ec2 describe-vpcs \
+  # First the ids alone, then each VPC by itself: a tag can hold tabs and line
+  # breaks, and in one table it could add a VPC or change the row of another.
+  local ids vpc_id row watermark method name
+  ids=$(aws ec2 describe-vpcs \
     --filters "Name=tag:loki:managed,Values=true" \
-    --region "$SCAN_REGION" \
-    --query 'Vpcs[*].[VpcId, Tags[?Key==`loki:watermark`].Value|[0], Tags[?Key==`loki:deploy-method`].Value|[0], Tags[?Key==`Name`].Value|[0]]' \
-    --output text 2>/dev/null || echo "")
+    --region "$SCAN_REGION" --query 'Vpcs[].VpcId' --output text 2>/dev/null) \
+    || fail "Could not list the VPCs in ${SCAN_REGION}, so nothing was removed."
 
-  if [[ -z "$raw" ]]; then
+  if [[ -z "$ids" ]]; then
     ok "No Lowkey deployments found in ${SCAN_REGION}"
     exit 0
   fi
-
-  # A line break in a tag starts a new line, and what is on it can look like any
-  # VPC. So only ids from a list without tags count, each once.
-  local ids seen=" "
-  ids=$(aws ec2 describe-vpcs --filters "Name=tag:loki:managed,Values=true" \
-    --region "$SCAN_REGION" --query 'Vpcs[].VpcId' --output text 2>/dev/null) \
-    || fail "Could not list the VPCs in ${SCAN_REGION}, so nothing was removed."
-  ids=" ${ids//[[:space:]]/ } "
 
   DEPLOY_COUNT=0
   VPC_IDS=(); WATERMARKS=(); METHODS=(); NAMES=()
   TF_BUCKETS=(); TF_KEYS=()
 
-  while IFS=$'\t' read -r vpc_id watermark method name; do
-    [[ "$vpc_id" =~ ^vpc-[0-9a-z]+$ && "$ids" == *" $vpc_id "* && "$seen" != *" $vpc_id "* ]] || continue
-    seen+="$vpc_id "
+  for vpc_id in $ids; do
+    row=$(aws ec2 describe-vpcs --vpc-ids "$vpc_id" --region "$SCAN_REGION" \
+      --query 'Vpcs[*].[VpcId, Tags[?Key==`loki:watermark`].Value|[0], Tags[?Key==`loki:deploy-method`].Value|[0], Tags[?Key==`Name`].Value|[0]]' \
+      --output text 2>/dev/null) \
+      || fail "Could not read the tags of ${vpc_id}, so nothing was removed."
+    IFS=$'\t' read -r _ watermark method name <<< "$row"
     VPC_IDS+=("$vpc_id")
     WATERMARKS+=("$(plain_text "${watermark:-unknown}")")
     METHODS+=("$(plain_text "${method:-unknown}")")
@@ -258,8 +254,7 @@ discover_deployments() {
       TF_BUCKETS+=(""); TF_KEYS+=("")
     fi
     DEPLOY_COUNT=$((DEPLOY_COUNT + 1))
-  done <<< "$raw"
-  [[ "$DEPLOY_COUNT" -gt 0 ]] || fail "Could not read the list of deployments in ${SCAN_REGION}, so nothing was removed."
+  done
 
   print_deployments
 }

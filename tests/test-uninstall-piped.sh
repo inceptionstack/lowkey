@@ -32,7 +32,9 @@ mkdir -p "$WORK/bin"
 # Fake AWS CLI. State lives in $FAKE_STATE:
 #   calls          every call, one per line
 #   vpcs           what describe-vpcs answers
+#                  (a line that starts with "|" goes on with the tags above it)
 #   vpc-ids        what it answers when asked for ids only (default: from vpcs)
+#   vpcs-fail      a describe-vpcs call that has this text in it fails
 #   versions-left  present while the bucket still holds object versions
 #   bucket-gone    present once the bucket is deleted
 #   rb-fails       present to make the bucket delete fail
@@ -49,8 +51,13 @@ case "$1:${2:-}" in
   sts:*)              if [[ "$*" == *Arn* ]]; then echo "arn:aws:iam::123456789012:user/tester"; else echo "123456789012"; fi ;;
   configure:get)      echo "us-east-1" ;;
   ec2:describe-vpcs)
+    [[ ! -e "$FAKE_STATE/vpcs-fail" || "$*" != *"$(cat "$FAKE_STATE/vpcs-fail")"* ]] || exit 254
     if [[ "$*" == *"Vpcs[].VpcId "* ]]; then cat "$FAKE_STATE/vpc-ids" 2>/dev/null || cut -f1 "$FAKE_STATE/vpcs"; exit; fi
-    cat "$FAKE_STATE/vpcs" ;;
+    if [[ "$*" != *"--vpc-ids "* ]]; then sed 's/^|//' "$FAKE_STATE/vpcs"; exit; fi
+    id=$(sed -n 's/.*--vpc-ids \([^ ]*\).*/\1/p' <<< "$*")
+    # The row of this VPC, and the lines that a line break in its tags adds.
+    awk -F'\t' -v id="$id" \
+      '!on && $1 == id { on = 1; print; next } on && /^[|]/ { print substr($0, 2); next } { if (on) exit }' "$FAKE_STATE/vpcs" ;;
   ec2:describe-instances) echo "1" ;;
   ec2:describe-tags)
     if [[ "$*" == *tf-state-bucket* ]]; then cat "$FAKE_STATE/tf-bucket"; exit; fi
@@ -221,7 +228,7 @@ assert_equals "pick 2: deletes only the second stack" "cloudformation delete-sta
 # --- 4b. Tags are printed as plain text --------------------------------------
 # A real escape byte, the same written out, a line break, and a harmless name.
 new_state tags
-printf 'vpc-one\ttarget\tterraform\tx\033[2Jy\\033[2Jz\\nq\nfake-line\tevil\tterraform\tn\nvpc-other\tevil\tterraform\tn\nvpc-one\tevil\tterraform\tn\nvpc-two\tt[1]\tcloudformation\tmy vpc: a/b_c-d.e@f\n' > "$FAKE_STATE/vpcs"
+printf 'vpc-one\ttarget\tterraform\tx\033[2Jy\\033[2Jz\\nq\n|fake-line\tevil\tterraform\tn\n|vpc-other\tevil\tterraform\tn\n|vpc-two\tevil\tterraform\tn\nvpc-two\tt[1]\tcloudformation\tmy vpc: a/b_c-d.e@f\n' > "$FAKE_STATE/vpcs"
 printf 'vpc-one\tvpc-two\n' > "$FAKE_STATE/vpc-ids"
 printf 'b\033[2J\\033[2J\n' > "$FAKE_STATE/tf-bucket"
 output=$(bash "$UNINSTALL" <<< $'\n1\nn\n' 2>&1) || true
@@ -232,8 +239,19 @@ assert_contains "tags: a normal name stays as it is" "name=my vpc: a/b_c-d.e@f" 
 assert_contains "tags: brackets stay" "t[1]" "$output"
 assert_not_contains "tags: a line break does not add a deployment" "fake-line" "$output"
 assert_not_contains "tags: a line break does not add another VPC" "vpc-other" "$output"
-assert_not_contains "tags: a line break does not list a VPC twice" "watermark=evil" "$(sed 's/\x1b\[[0-9;]*m//g' <<< "$output")"
+assert_not_contains "tags: a line break does not change another VPC's row" "watermark=evil" "$(sed 's/\x1b\[[0-9;]*m//g' <<< "$output")"
 assert_contains "tags: only the VPCs are counted" "Found 2 Lowkey deployment(s)" "$(sed 's/\x1b\[[0-9;]*m//g' <<< "$output")"
+
+for part in "Vpcs[].VpcId" "--vpc-ids vpc-two"; do
+  new_state "vpcs-fail"
+  printf 'vpc-one\ttarget\tcloudformation\tone\nvpc-two\tother\tcloudformation\ttwo\n' > "$FAKE_STATE/vpcs"
+  echo "$part" > "$FAKE_STATE/vpcs-fail"
+  status=0
+  output=$(bash "$UNINSTALL" <<< $'\na\ny\nDESTROY\ny\n' 2>&1) || status=$?
+  assert_equals "list fails (${part}): exits 1" 1 "$status"
+  assert_contains "list fails (${part}): says so" "so nothing was removed" "$output"
+  assert_equals "list fails (${part}): deletes nothing" 0 "$(calls 'delete-')"
+done
 
 # --- 5. Piped (`curl ... | bash`) with no terminal --------------------------
 new_state notty
