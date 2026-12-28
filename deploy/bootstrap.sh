@@ -373,6 +373,7 @@ fi
 PACK_CONFIG="/tmp/loki-pack-config.json"
 # `exit 1` (a failed or unknown pack) fires no ERR trap: the template's user data
 # then writes FAILED and signals it. Stop the publisher and send the log before that.
+# shellcheck disable=SC2154   # _exit_rc is set at the start of the trap
 trap '_exit_rc=$?; rm -f "${PACK_CONFIG}"; [[ $_exit_rc -eq 0 ]] || { [[ -z "${SSM_PUB_PID:-}" ]] || kill -- "-${SSM_PUB_PID}" 2>/dev/null || true; sleep 1; publish_setup_log; }' EXIT
 install -m 600 /dev/null "${PACK_CONFIG}"
 jq -n \
@@ -796,6 +797,7 @@ if [[ -f "$PACK_PROFILE" ]]; then
   PACK_BANNER_NAME="${PACK_NAME}"
   PACK_BANNER_EMOJI="🤖"
   PACK_BANNER_COMMANDS=""
+  # shellcheck disable=SC1090   # a file of the chosen pack
   source "$PACK_PROFILE"
 
   # Write AWS env vars + D-Bus session + aliases to ec2-user .bashrc
@@ -992,6 +994,7 @@ _SSM_BANNER_EMOJI="🤖"
 _SSM_BANNER_NAME="Agent Environment"
 _SSM_BANNER_COMMANDS="  (no commands configured for this pack)"
 if [[ -f "$PACK_PROFILE" ]]; then
+  # shellcheck disable=SC1090   # a file of the chosen pack
   source "$PACK_PROFILE"
   _SSM_BANNER_EMOJI="${PACK_BANNER_EMOJI}"
   _SSM_BANNER_NAME="${PACK_BANNER_NAME}"

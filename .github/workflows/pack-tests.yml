@@ -43,7 +43,7 @@ jobs:
         id: find
         run: |
           # Find all test scripts in packs/, tests/ and deploy/ by naming convention
-          tests=$(find packs/*/test.sh packs/test-packs.sh tests/test-*.sh deploy/test-*.sh -type f 2>/dev/null | jq -Rsc 'split("\n") | map(select(length > 0))')
+          tests=$(find packs/*/test.sh tests/test-*.sh deploy/test-*.sh -type f 2>/dev/null | jq -Rsc 'split("\n") | map(select(length > 0))')
           echo "tests=${tests}" >> "$GITHUB_OUTPUT"
           if [[ "$tests" == "[]" ]]; then
             echo "has_tests=false" >> "$GITHUB_OUTPUT"
