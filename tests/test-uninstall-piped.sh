@@ -215,6 +215,20 @@ assert_equals "pick 2, buckets kept: exits 0" 0 "$status"
 assert_contains "pick 2, buckets kept: reaches the end" "Removed 1 deployment(s)" "$output"
 assert_equals "pick 2: deletes only the second stack" "cloudformation delete-stack --stack-name stack-of-vpc-two --region us-east-1" "$(grep 'delete-stack' "$FAKE_STATE/calls")"
 
+# --- 4b. Tags are printed as plain text --------------------------------------
+# A real escape byte, the same written out, a line break, and a harmless name.
+new_state tags
+printf 'vpc-one\ttarget\tterraform\tx\033[2Jy\\033[2Jz\\nq\nfake-line\tevil\tterraform\tn\nvpc-two\tt[1]\tcloudformation\tmy vpc: a/b_c-d.e@f\n' > "$FAKE_STATE/vpcs"
+printf 'b\033[2J\\033[2J\n' > "$FAKE_STATE/tf-bucket"
+output=$(bash "$UNINSTALL" <<< $'\n1\nn\n' 2>&1) || true
+assert_not_contains "tags: no escape sequence reaches the screen" $'\033[2J' "$output"
+assert_contains "tags: a control character and a backslash are shown as ?" "name=x?[2Jy?033[2Jz?nq" "$output"
+assert_contains "tags: the state bucket too" "s3://b?[2J?033[2J/" "$output"
+assert_contains "tags: a normal name stays as it is" "name=my vpc: a/b_c-d.e@f" "$output"
+assert_contains "tags: brackets stay" "t[1]" "$output"
+assert_not_contains "tags: a line break does not add a deployment" "fake-line" "$output"
+assert_contains "tags: only the VPCs are counted" "Found 2 Lowkey deployment(s)" "$(sed 's/\x1b\[[0-9;]*m//g' <<< "$output")"
+
 # --- 5. Piped (`curl ... | bash`) with no terminal --------------------------
 new_state notty
 nosession=(); command -v setsid >/dev/null && nosession=(setsid)

@@ -58,6 +58,16 @@ confirm() {
 
 require_cmd() { command -v "$1" &>/dev/null || fail "$2"; }
 
+# plain_text TEXT — text from a tag, which others in the account can set, as text
+# that cannot change the screen: every character but plain ASCII becomes "?", and
+# so does a backslash, because the lines above use echo -e. No bucket name or key
+# with a "?" is ever used, so a changed value cannot name another deployment's.
+plain_text() {
+  local LC_ALL=C text="$1"
+  text="${text//[^ -~]/?}"
+  printf '%s' "${text//\\/?}"
+}
+
 # ============================================================================
 # AWS helpers
 # ============================================================================
@@ -86,7 +96,7 @@ get_tag() {
     --filters "Name=resource-id,Values=${resource_id}" "Name=key,Values=${tag_key}" \
     --region "$SCAN_REGION" --query 'Tags[0].Value' --output text 2>/dev/null || echo "")
   [[ "$val" == "None" ]] && val=""
-  echo "$val"
+  plain_text "$val"
 }
 
 # List EC2 resources in a VPC. Usage: list_vpc_resources <vpc_id> <resource_type> <jq_query>
@@ -225,10 +235,12 @@ discover_deployments() {
   TF_BUCKETS=(); TF_KEYS=()
 
   while IFS=$'\t' read -r vpc_id watermark method name; do
+    # A line break in a tag starts a line that is no VPC.
+    [[ "$vpc_id" =~ ^vpc-[0-9a-z]+$ ]] || continue
     VPC_IDS+=("$vpc_id")
-    WATERMARKS+=("${watermark:-unknown}")
-    METHODS+=("${method:-unknown}")
-    NAMES+=("${name:-unnamed}")
+    WATERMARKS+=("$(plain_text "${watermark:-unknown}")")
+    METHODS+=("$(plain_text "${method:-unknown}")")
+    NAMES+=("$(plain_text "${name:-unnamed}")")
 
     # Fetch TF state tags for terraform deploys
     if [[ "${method:-}" == "terraform" ]]; then
