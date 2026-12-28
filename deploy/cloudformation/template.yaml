@@ -1344,6 +1344,13 @@ Resources:
     Condition: RunBedrockForm
     Properties:
       RoleName: !Sub '${EnvironmentName}-bedrock-form-role'
+      Tags:   # on every role here: uninstall.sh deletes only roles with them
+        - Key: loki:managed
+          Value: 'true'
+        - Key: loki:watermark
+          Value: !Ref LokiWatermark
+        - Key: loki:deploy-method
+          Value: cloudformation
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -1494,6 +1501,13 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       RoleName: !Sub '${EnvironmentName}-security-enable-role'
+      Tags:
+        - Key: loki:managed
+          Value: 'true'
+        - Key: loki:watermark
+          Value: !Ref LokiWatermark
+        - Key: loki:deploy-method
+          Value: cloudformation
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -1832,6 +1846,13 @@ Resources:
     Condition: IsKiroCrew
     Properties:
       RoleName: !Sub '${EnvironmentName}-kirocrew-dashcfg-role'
+      Tags:
+        - Key: loki:managed
+          Value: 'true'
+        - Key: loki:watermark
+          Value: !Ref LokiWatermark
+        - Key: loki:deploy-method
+          Value: cloudformation
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -2060,6 +2081,13 @@ Resources:
     Condition: EnableWebUI
     Properties:
       RoleName: !Sub '${EnvironmentName}-webui-user-creation-role'
+      Tags:
+        - Key: loki:managed
+          Value: 'true'
+        - Key: loki:watermark
+          Value: !Ref LokiWatermark
+        - Key: loki:deploy-method
+          Value: cloudformation
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
