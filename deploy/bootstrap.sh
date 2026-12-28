@@ -373,11 +373,12 @@ fi
 # It can hold tokens: closed from the start, and removed however bootstrap ends.
 PACK_CONFIG="/tmp/loki-pack-config.json"
 # `exit 1` (a failed or unknown pack) fires no ERR trap: the template's user data
-# then writes FAILED and signals it. Stop the publisher and send the log before that.
+# then signals the failure. Before that, stop the publisher, write FAILED (a run by
+# hand has no user data to do it) and send the log.
 # A done file of an earlier good run loses its COMPLETE. A new one is not made: the
 # installer takes it for the end, and user data makes it after FAILED is written.
 # shellcheck disable=SC2154   # _exit_rc is set at the start of the trap
-trap '_exit_rc=$?; rm -f "${PACK_CONFIG}"; [[ $_exit_rc -eq 0 ]] || { [[ -z "${SSM_PUB_PID:-}" ]] || kill -- "-${SSM_PUB_PID}" 2>/dev/null || true; { [[ ! -f /tmp/loki-bootstrap-done ]] || echo FAILED > /tmp/loki-bootstrap-done; } 2>/dev/null || true; sleep 1; publish_setup_log; }' EXIT
+trap '_exit_rc=$?; rm -f "${PACK_CONFIG}"; [[ $_exit_rc -eq 0 ]] || { [[ -z "${SSM_PUB_PID:-}" ]] || kill -- "-${SSM_PUB_PID}" 2>/dev/null || true; aws ssm put-parameter --name "/loki/setup-status" --value "FAILED" --type String --overwrite --region "${REGION:-us-east-1}" >/dev/null 2>&1 || true; { [[ ! -f /tmp/loki-bootstrap-done ]] || echo FAILED > /tmp/loki-bootstrap-done; } 2>/dev/null || true; sleep 1; publish_setup_log; }' EXIT
 install -m 600 /dev/null "${PACK_CONFIG}"
 jq -n \
   --arg pack "$PACK_NAME" \

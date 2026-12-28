@@ -352,8 +352,7 @@ last_status() {
   : > "${WORK}/status"; echo COMPLETE > "${WORK}/done"
   local rc=0
   PATH="${WORK}/status-bin:${PATH}" bash "${WORK}/status.sh" "$1" "$2" >/dev/null 2>&1 || rc=$?
-  # The error trap wrote FAILED itself: see that nothing comes over it.
-  [[ "$1" != err ]] || sleep 0.6
+  sleep 0.6   # time for a late status to come over FAILED
   OWN_STATUS=$(tail -n 1 "${WORK}/status"); DONE_WORD=$(cat "${WORK}/done" 2>/dev/null || true)
   if [[ "$rc" -ne 0 ]]; then echo FAILED >> "${WORK}/status"; touch "${WORK}/done"; fi
   sleep 0.8
@@ -365,14 +364,15 @@ for after in 0 0.12 0.15; do
     last_status "$how" "$after"
     assert_eq "${how} after ${after}s: the status stays FAILED" "FAILED" "$LAST_STATUS"
     assert_eq "${how} after ${after}s: it never was COMPLETE" "FAILED IN_PROGRESS " "$STATUSES"
-    if [[ "$how" == err ]]; then assert_eq "err after ${after}s: also before user data" "FAILED" "$OWN_STATUS"
-    else assert_eq "exit after ${after}s: no done file before user data wrote FAILED" "" "$DONE_WORD"; fi
+    assert_eq "${how} after ${after}s: also without user data" "FAILED" "$OWN_STATUS"
+    [[ "$how" == err ]] || assert_eq "exit after ${after}s: no done file before user data" "" "$DONE_WORD"
   done
 done
 # The publisher of an earlier good run can still wait to read the done file.
 for how in early-err early-exit; do
   last_status "$how" 0
   assert_eq "${how}: COMPLETE of the earlier run is gone from the done file" "FAILED" "$DONE_WORD"
+  assert_eq "${how}: the status is FAILED, also without user data" "FAILED" "$OWN_STATUS"
 done
 last_status kill 0.1
 assert_not_contains "bootstrap is killed: never COMPLETE" "COMPLETE" "$STATUSES"
