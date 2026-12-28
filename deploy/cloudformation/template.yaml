@@ -2453,6 +2453,8 @@ Resources:
             echo "FATAL: git clone failed after 3 attempts" >&2
             exit 1
           fi
+          # Its output is in /var/log/loki-bootstrap.log, for root only. Not here
+          # too: what user data prints goes to the instance's console output.
           bash /tmp/lowkey/deploy/bootstrap.sh \
             --pack "$PACK_NAME" \
             --profile "$PROFILE_NAME" \
@@ -2475,7 +2477,7 @@ Resources:
             --primary "${Primary}" \
             --daily-driver "${DailyDriver}" \
             --codex-model "${CodexModel}" \
-            --codex-region "${CodexRegion}"
+            --codex-region "${CodexRegion}" >/dev/null
           # Signal CFN success - defense-in-depth: bootstrap.sh also signals,
           # but this catches edge cases where bootstrap.sh signal fails silently.
           # CFN ignores duplicate signals, so double-fire is safe.
