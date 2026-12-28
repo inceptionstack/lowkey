@@ -58,6 +58,16 @@ confirm() {
 
 require_cmd() { command -v "$1" &>/dev/null || fail "$2"; }
 
+# plain_text TEXT — text from a tag, which others in the account can set, as text
+# that cannot change the screen: every character but plain ASCII becomes "?", and
+# so does a backslash, because the lines above use echo -e. No bucket name or key
+# with a "?" is ever used, so a changed value cannot name another deployment's.
+plain_text() {
+  local LC_ALL=C text="$1"
+  text="${text//[^ -~]/?}"
+  printf '%s' "${text//\\/?}"
+}
+
 # ============================================================================
 # AWS helpers
 # ============================================================================
@@ -86,7 +96,7 @@ get_tag() {
     --filters "Name=resource-id,Values=${resource_id}" "Name=key,Values=${tag_key}" \
     --region "$SCAN_REGION" --query 'Tags[0].Value' --output text 2>/dev/null || echo "")
   [[ "$val" == "None" ]] && val=""
-  echo "$val"
+  plain_text "$val"
 }
 
 # List EC2 resources in a VPC. Usage: list_vpc_resources <vpc_id> <resource_type> <jq_query>
@@ -220,15 +230,25 @@ discover_deployments() {
     exit 0
   fi
 
+  # A line break in a tag starts a new line, and what is on it can look like any
+  # VPC. So only ids from a list without tags count, each once.
+  local ids seen=" "
+  ids=$(aws ec2 describe-vpcs --filters "Name=tag:loki:managed,Values=true" \
+    --region "$SCAN_REGION" --query 'Vpcs[].VpcId' --output text 2>/dev/null) \
+    || fail "Could not list the VPCs in ${SCAN_REGION}, so nothing was removed."
+  ids=" ${ids//[[:space:]]/ } "
+
   DEPLOY_COUNT=0
   VPC_IDS=(); WATERMARKS=(); METHODS=(); NAMES=()
   TF_BUCKETS=(); TF_KEYS=()
 
   while IFS=$'\t' read -r vpc_id watermark method name; do
+    [[ "$vpc_id" =~ ^vpc-[0-9a-z]+$ && "$ids" == *" $vpc_id "* && "$seen" != *" $vpc_id "* ]] || continue
+    seen+="$vpc_id "
     VPC_IDS+=("$vpc_id")
-    WATERMARKS+=("${watermark:-unknown}")
-    METHODS+=("${method:-unknown}")
-    NAMES+=("${name:-unnamed}")
+    WATERMARKS+=("$(plain_text "${watermark:-unknown}")")
+    METHODS+=("$(plain_text "${method:-unknown}")")
+    NAMES+=("$(plain_text "${name:-unnamed}")")
 
     # Fetch TF state tags for terraform deploys
     if [[ "${method:-}" == "terraform" ]]; then
@@ -239,6 +259,7 @@ discover_deployments() {
     fi
     DEPLOY_COUNT=$((DEPLOY_COUNT + 1))
   done <<< "$raw"
+  [[ "$DEPLOY_COUNT" -gt 0 ]] || fail "Could not read the list of deployments in ${SCAN_REGION}, so nothing was removed."
 
   print_deployments
 }
