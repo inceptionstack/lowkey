@@ -11,7 +11,7 @@ Without embeddings, Loki can only do keyword-based memory search — which misse
 [embedrock](https://github.com/inceptionstack/embedrock) is a lightweight Go proxy that translates OpenAI embedding API calls to Amazon Bedrock. It's a drop-in replacement — any tool expecting `/v1/embeddings` works without changes.
 
 - **Zero API keys** — uses your AWS credentials (EC2 instance profile)
-- **Zero config for Loki** — the bootstrap script installs it as a systemd daemon
+- **Runs as a systemd daemon** — `embedrock install-daemon` sets it up
 - **Single binary** — no dependencies, no containers, no runtime
 - **Auto-update** — `embedrock update` self-updates from GitHub releases
 
@@ -34,7 +34,7 @@ When Loki runs `memory_search`, OpenClaw sends the query text to embedrock on `l
 
 ## Installation
 
-The `BOOTSTRAP-MEMORY-SEARCH.md` essential bootstrap handles installation automatically. If you need to install manually:
+Lowkey does not install embedrock for you. To install it:
 
 ```bash
 # Download (ARM64 — Graviton EC2)

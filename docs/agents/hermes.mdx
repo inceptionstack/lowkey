@@ -1,10 +1,10 @@
 ---
 title: "Hermes"
-description: "NousResearch's CLI agent on Bedrock via bedrockify."
+description: "NousResearch's CLI agent on Bedrock."
 ---
 
 <Note>
-**Experimental pack.** Hermes is NousResearch's CLI agent. This pack runs it against Bedrock through the bedrockify proxy (OpenAI-compatible API over localhost), so you get Hermes's UX with Claude/Nova/etc. as the backing model.
+**Experimental pack.** Hermes is NousResearch's CLI agent. This pack runs it directly against Bedrock (Converse API, no proxy), so you get Hermes's UX with Claude/Nova/etc. as the backing model.
 </Note>
 
 ## When to use
@@ -15,9 +15,9 @@ description: "NousResearch's CLI agent on Bedrock via bedrockify."
 
 ## What the pack installs
 
-- `bedrockify` dep on port 8090 (OpenAI-compatible Bedrock proxy)
-- Hermes CLI (from NousResearch's installer)
-- Env config pointing Hermes at `http://localhost:8090/v1` with the configured model
+- Hermes CLI (from NousResearch's installer, pinned to a tested version)
+- `~/.hermes/config.yaml` with `provider: bedrock`, the region and the configured model
+- `bedrockify` on port 8090 (an OpenAI-compatible Bedrock proxy) also comes with a Lowkey deploy; Hermes does not use it
 
 ## Install — non-interactive
 
@@ -33,10 +33,9 @@ curl -sfL install.lowkey.run | bash -s -- -y \
 |---|---|---|
 | `region` | `us-east-1` | AWS region for Bedrock |
 | `hermes-model` | `us.anthropic.claude-sonnet-4-6` | Bedrock model ID. Generic `--model` is ignored. |
-| `bedrockify-port` | `8090` | Where bedrockify listens |
 
 <Info>
-Hermes uses OpenAI-style model IDs (`anthropic/claude-...`), not Bedrock IDs (`us.anthropic.*`). Bedrockify does the translation.
+Use Bedrock model IDs (inference profiles such as `us.anthropic.*`), not OpenAI-style IDs (`anthropic/claude-...`).
 </Info>
 
 ## Resource requirements
@@ -55,7 +54,7 @@ hermes --version
 hermes
 ```
 
-Bedrock auth is via the instance IAM role; bedrockify handles the proxy transparently.
+Bedrock auth is via the instance IAM role.
 
 ## Tear-down
 

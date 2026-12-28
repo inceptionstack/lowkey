@@ -158,7 +158,6 @@ Available essential bootstraps:
 - **BOOTSTRAP-DIAGRAMS** — Enables architecture diagram generation
 - **BOOTSTRAP-DISK-SPACE-STRAT** — Sets up disk space management strategy
 - **BOOTSTRAP-MCPORTER** — Configures MCPorter for MCP tool management
-- **BOOTSTRAP-MEMORY-SEARCH** — Enables persistent memory search functionality
 - **BOOTSTRAP-PLAYWRIGHT** — Sets up Playwright browser automation
 - **BOOTSTRAP-SECRETS-AWS** — Configures AWS secrets and credential management
 - **BOOTSTRAP-SECURITY** — Establishes security protocols and guidelines
@@ -192,7 +191,7 @@ Remove one or all Lowkey deployments from your account:
 curl -sfL uninstall.lowkey.run | bash
 ```
 
-Finds deployments by tag, lets you pick which to remove, deletes CloudFormation stacks (legacy Terraform deploys are still torn down via a pinned legacy ref), and optionally removes state buckets/lock tables.
+Finds deployments by tag, lets you pick which to remove, deletes CloudFormation stacks (legacy Terraform deploys are still torn down via a pinned legacy ref), and offers to delete leftover S3 buckets (Terraform state, CloudFormation template), but only a bucket that nothing except Lowkey used.
 
 The script does not remove these: a separate data volume (only installs made before December 2026 have one), the account-wide security services (the AWS Config recorder included), Lambda log groups, and, with WebUI sign-in, the `<name>-edge-stack` stack in us-east-1, its bucket and the `/lowkey/<name>/` secrets. It lists them when it ends.
 
@@ -206,10 +205,10 @@ Lowkey uses a **pack-based architecture** for deploying different AI agent runti
 
 | Pack | Type | Description |
 |------|------|-------------|
-| `bedrockify` | Base (auto-installed) | OpenAI-compatible proxy for Amazon Bedrock. Runs as a systemd daemon on port 8090. `openclaw`, `hermes` and `troika` depend on this. |
+| `bedrockify` | Base (auto-installed) | OpenAI-compatible proxy for Amazon Bedrock. Runs as a systemd daemon on port 8090. Installed with `openclaw`, `hermes` and `troika`; Hermes itself calls Bedrock directly. |
 | `openclaw` | Agent | Full stateful AI agent with 24/7 gateway, persistent memory, multi-channel support (Telegram, Discord, Slack). |
 | `claude-code` | Agent | Anthropic's Claude Code CLI. Native Bedrock support (no bedrockify needed), pinned version (override on the box: `packs/claude-code/install.sh --version latest`), AWS plugins + MCP proxy, full tool permissions. |
-| `hermes` | Agent *(experimental)* | NousResearch Hermes CLI agent. Self-improving skills, learning loop, lightweight. Uses bedrockify for model access. |
+| `hermes` | Agent *(experimental)* | NousResearch Hermes CLI agent. Self-improving skills, learning loop, lightweight. Calls Bedrock directly with the instance's IAM role. |
 | `kiro-cli` | Agent *(experimental)* | [Kiro CLI](https://kiro.dev/docs/cli) — AWS agentic IDE terminal client with MCP server support. Uses its own cloud inference (no Bedrock/bedrockify). Pre-installs AWS MCP servers (terraform, ecs, eks, core, docs). **Requires interactive SSO login after deploy:** `kiro-cli login --use-device-flow`. |
 | `codex-cli` | Agent *(experimental)* | [Codex CLI](https://github.com/openai/codex) — OpenAI's coding agent. Connects directly to OpenAI's API (no Bedrock/bedrockify). Configured as builder agent (danger-full-access, never prompts). **Post-install step**: SSM into the instance and run `codex login` (interactive) — auth is intentionally deferred until after deploy. |
 | `troika` | Agent *(experimental)* | Three-harness coding machine: OpenClaw/Hermes + Claude Code + Codex CLI on one instance, all via Bedrock. Pick a **daily driver** that auto-launches on SSM login; switch anytime with `agents driver <name>`. Builder-only. Requires Anthropic model access + Bedrock Mantle access (`openai.gpt-5.5`). |
@@ -234,18 +233,17 @@ Each pack reads only what it needs from the JSON config file. The bootstrap disp
 Packs can also be run individually (e.g., on an existing EC2 instance):
 
 ```bash
-# Install bedrockify + hermes manually
+# Get the packs
 git clone https://github.com/inceptionstack/lowkey.git
 cd lowkey
 
-# Install bedrockify first (dependency)
+# For OpenClaw: install bedrockify first (dependency)
 bash packs/bedrockify/install.sh --region us-east-1 --port 8090
 
-# Then install your agent pack
-bash packs/hermes/install.sh --region us-east-1 --hermes-model anthropic/claude-opus-4.6
-
-# Or for OpenClaw
 bash packs/openclaw/install.sh --region us-east-1 --model us.anthropic.claude-opus-4-6-v1 --port 3001
+
+# Or for Hermes (no bedrockify needed, takes a Bedrock model ID)
+bash packs/hermes/install.sh --region us-east-1 --hermes-model us.anthropic.claude-sonnet-4-6
 
 # Or for Kiro CLI (no bedrockify needed, requires interactive login after install)
 bash packs/kiro-cli/install.sh --region us-east-1

@@ -13,7 +13,7 @@ Lowkey ships **eight agent packs**. Each one installs a different AI coding agen
 | [claude-code](/agents/claude-code) | stable | Bedrock | IAM role | Anthropic's coding CLI |
 | [codex-cli](/agents/codex-cli) | experimental | **OpenAI** (not Bedrock) | `codex login` post-install | OpenAI's coding CLI |
 | [kiro-cli](/agents/kiro-cli) | experimental | **Kiro cloud** (not Bedrock) | SSO or API key | AWS agentic IDE client |
-| [hermes](/agents/hermes) | experimental | Bedrock (via bedrockify) | IAM role | NousResearch CLI |
+| [hermes](/agents/hermes) | experimental | Bedrock | IAM role | NousResearch CLI |
 | roundhouse | stable | Bedrock | IAM role | Coding agent with a Telegram channel (`builder` only) |
 | [troika](/agents/troika) | experimental | Bedrock | IAM role | OpenClaw/Hermes + Claude Code + Codex CLI on one machine (`builder` only) |
 | kirocrew | stable | Kiro cloud, or Bedrock with the Claude Code / Codex harness | Kiro login or API key; IAM role on Bedrock | Multi-agent gateway with a dashboard |
@@ -40,7 +40,7 @@ Lowkey ships **eight agent packs**. Each one installs a different AI coding agen
     OpenClaw (also inside Troika by default) installs a systemd gateway on port 3001, KiroCrew one on port 5476, and Roundhouse a systemd service for its Telegram bot; other packs are pure CLI binaries invoked directly. This affects what "using the agent" means — those packs have a long-running service; the others run per-invocation.
   </Accordion>
   <Accordion title="bedrockify dependency">
-    openclaw, hermes, and troika list **bedrockify** as a dep — a local OpenAI-compatible proxy that translates OpenAI-style API calls into Bedrock `InvokeModel`. It is installed with those packs automatically.
+    openclaw, hermes, and troika list **bedrockify** as a dep — a local OpenAI-compatible proxy that translates OpenAI-style API calls into Bedrock `InvokeModel`. It is installed with those packs automatically. Hermes itself does not use it: it calls Bedrock directly.
   </Accordion>
   <Accordion title="Data volume size">
     No pack gets a separate data volume. The root volume (500 GB for `builder`, 256 GB for `account_assistant`, 80 GB for `personal_assistant`) holds everything, OpenClaw's `~/.openclaw` included.

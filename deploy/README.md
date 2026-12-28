@@ -19,7 +19,7 @@ Deploy a fully configured [Loki](https://github.com/inceptionstack/lowkey) (powe
 The stack creates the following architecture:
 
 - **VPC** — isolated VPC with public subnet, internet gateway, route table
-- **EC2 Instance** — ARM64 Graviton (AL2023), root + data EBS volumes (gp3, encrypted)
+- **EC2 Instance** — ARM64 Graviton (AL2023), one encrypted root EBS volume (gp3), no separate data volume by default
 - **IAM** — instance role (AdministratorAccess + SSM)
 - **Security Services** — SecurityHub, GuardDuty, Inspector, Access Analyzer, Config (individually toggleable via parameters, all enabled by default)
 - **Bedrock** — use case form auto-submitted, optional quota increase requests
@@ -76,7 +76,7 @@ Once Loki is running and you've connected via SSM, point your agent at the boots
 Tell your Loki agent:
 > "Read the files in the `essential/` folder one by one and execute each bootstrap."
 
-These set up security baselines, coding guidelines, MCP tools, memory search, and more. Each bootstrap is idempotent — safe to re-run.
+These set up security baselines, coding guidelines, MCP tools, and more. Each bootstrap is idempotent — safe to re-run.
 
 | Bootstrap | What It Does |
 |-----------|-------------|

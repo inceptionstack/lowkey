@@ -122,7 +122,7 @@ aws ssm get-parameter --name /loki/setup-step --query Parameter.Value
 aws ssm get-parameter --name /loki/setup-status --query Parameter.Value
 ```
 
-Bootstrap publishes `/loki/setup-status` = `IN_PROGRESS|COMPLETE|FAILED` and `/loki/setup-step` = human-readable current step. The end of its log is in `/loki/setup-log`; when setup fails, `install.sh` shows the lines of it that name a failure, at most 5, with known secrets and links removed.
+Bootstrap publishes `/loki/setup-status` = `IN_PROGRESS|COMPLETE|FAILED` and `/loki/setup-step` = human-readable current step. The end of its log, with known kinds of secrets masked on the machine, is in `/loki/setup-log`; when setup fails, `install.sh` shows the lines of it that name a failure, at most 10, with known secrets and links removed.
 
 ## Growing a disk in place
 
@@ -152,7 +152,7 @@ The stack still stores the old `RootVolumeSize`. Leave it as it is: CloudFormati
 aws cloudformation delete-stack --stack-name lowkey-myagent
 ```
 
-The stack owns the VPC, EC2, IAM — everything vanishes together. Security service subscriptions may linger briefly (AWS detaches them async).
+The stack owns the VPC, EC2, IAM — these vanish together. The account-wide security services are **not** turned off: if the install turned them on, they stay on and keep billing. See [Security services](/reference/security-services).
 
 <Info>
 If you reused an existing VPC via `ExistingVpcId`, the VPC is **not** deleted (you brought it, you keep it).
