@@ -176,6 +176,7 @@ header "second run: config.toml merge"
 # one a first run leaves: Codex wrote its marketplace table above our END line.
 CT="$(mktemp -d)"
 sed -n "/<<'PYEOF'/,/^PYEOF/p" "${INSTALL}" | sed '1d;$d' > "${CT}/merge.py"
+export PYTHONPATH="${PACK_DIR}/resources"   # as install.sh does
 cat > "${CT}/config.toml" <<'TOML'
 # >>> managed by lowkey codex-cli pack >>>
 # Keys below are managed by packs/codex-cli/install.sh (builder agent).
@@ -266,6 +267,126 @@ if python3 "${BEDROCK_PY}" "${CT}/config.toml" --remove --owner kirocrew >/dev/n
   pass "Bedrock: --remove takes the whole block out, with or without its END line"
 else
   fail "Bedrock: --remove left lines behind: $(tr '\n' ';' < "${CT}/config.toml")"
+fi
+
+# ── Any order of pack runs gives a file Codex can read ───────────────────────
+header "config.toml after any order of pack runs"
+# codex_run: the codex-cli pack. Its last step runs `codex plugin marketplace
+# add`, which drops the comments above the table it writes again.
+codex_run() {
+  PACK_MODEL=gpt-5.4 python3 "${CT}/merge.py" "$1" >/dev/null
+  python3 - "$1" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+if "[marketplaces.t]" in s:
+    s = re.sub(r"(?:#[^\n]*\n|\n)+(\[marketplaces)", r"\n\1", s)
+else:
+    s = s.replace("\n[", '\n[marketplaces.t]\nsource = "x"\n\n[', 1)
+    s = re.sub(r"(?:#[^\n]*\n|\n)+(\[marketplaces)", r"\n\1", s)
+open(sys.argv[1], "w").write(s)
+PY
+}
+bedrock_run() { python3 "${BEDROCK_PY}" "$1" openai.gpt-5.5 --owner "$2" --region us-east-2 >/dev/null; }
+# Codex saves a new top-level setting after the last one, inside our block.
+save_setting() {
+  python3 - "$1" "$2" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+top = lines[: next(i for i, l in enumerate(lines) if l.startswith("["))]
+at = max(i for i, l in enumerate(top) if " = " in l and not l.startswith("#"))
+lines.insert(at + 1, sys.argv[2])
+open(sys.argv[1], "w").write("\n".join(lines))
+PY
+}
+# reads FILE any|bedrock MODEL [LINE...]: each top-level key and each table is
+# there once, with that provider and model, and each LINE is still there.
+reads() {
+  local f="$1" kind="$2" model="$3" line dup; shift 3
+  dup="$(awk '/^\[/{t=1; print} !t && /^[A-Za-z_."-]+ *=/{sub(/ *=.*/, ""); print}' "$f" | sort | uniq -d)"
+  [[ -z "${dup}" ]] || return 1
+  grep -qxF "model = \"${model}\"" "$f" || return 1
+  if [[ "${kind}" == bedrock ]]; then grep -qxF 'model_provider = "amazon-bedrock"' "$f" || return 1; fi
+  for line in "$@"; do [[ "$(grep -cxF -- "${line}" "$f")" == 1 ]] || return 1; done
+  python3 - "$f" <<'PY'
+import sys
+try:
+    import tomllib
+except ImportError:
+    sys.exit(0)   # Python < 3.11: the checks above still ran
+tomllib.load(open(sys.argv[1], "rb"))
+PY
+}
+OWN='model_reasoning_effort = "high"'
+OWN_TABLE='command = "mine"'
+order() {   # NAME RUNS — c: codex-cli, t: troika, k: kirocrew, s: the owner saves a setting in Codex
+  local f="${CT}/order.toml" i kind=any model=gpt-5.4 want=("${OWN_TABLE}")
+  printf '[mcp_servers.mine]\n%s\n' "${OWN_TABLE}" > "$f"
+  for (( i = 0; i < ${#2}; i++ )); do
+    case "${2:i:1}" in
+      c) codex_run "$f"; kind=any; model=gpt-5.4 ;;
+      t) bedrock_run "$f" troika; kind=bedrock; model=openai.gpt-5.5 ;;
+      k) bedrock_run "$f" kirocrew; kind=bedrock; model=openai.gpt-5.5 ;;
+      s) save_setting "$f" "${OWN}"; want+=("${OWN}") ;;
+    esac
+  done
+  if reads "$f" "${kind}" "${model}" "${want[@]}"; then pass "$1"; else fail "$1: $(tr '\n' ';' < "$f")"; fi
+}
+order "codex-cli, troika"                                          ct
+order "codex-cli twice, then troika"                               cct
+order "codex-cli four times, troika three times"                   ccccttt
+order "codex-cli twice, KiroCrew twice"                            cckk
+order "troika and KiroCrew on one box"                             cctckct
+order "a setting saved in Codex stays, codex-cli again"            cscc
+order "a setting saved in Codex stays, troika and codex-cli again" csctcct
+order "a setting saved while codex-cli ran last on a troika box"   ctcstt
+
+# A file the older packs broke: two model lines, and Codex refuses it.
+broken() {
+  cat <<'TOML'
+# >>> managed by lowkey troika pack (bedrock) >>>
+# Bedrock provider — managed by packs/troika/install.sh.
+# Edits inside this block will be overwritten on pack re-run.
+# Region written by this pack: us-east-2
+model_provider = "amazon-bedrock"
+model = "openai.gpt-5.5"
+model_providers.amazon-bedrock.aws.region = "us-east-2"
+# <<< managed by lowkey troika pack (bedrock) <<<
+
+# >>> managed by lowkey codex-cli pack >>>
+# Keys below are managed by packs/codex-cli/install.sh (builder agent).
+# Edits inside this block will be overwritten on pack re-run.
+model = "gpt-5.4"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+model_reasoning_effort = "high"
+
+[marketplaces.t]
+source = "x"
+
+[mcp_servers.mine]
+command = "mine"
+TOML
+}
+broken > "${CT}/b.toml"
+if reads "${CT}/b.toml" bedrock openai.gpt-5.5; then fail "the check does not see a broken file"; fi
+for owner in troika kirocrew; do
+  broken > "${CT}/b.toml"; bedrock_run "${CT}/b.toml" "${owner}"
+  if reads "${CT}/b.toml" bedrock openai.gpt-5.5 "${OWN}" "${OWN_TABLE}" 'approval_policy = "never"'; then
+    pass "a file that is already broken is repaired by the ${owner} pack alone"
+  else
+    fail "broken file, ${owner}: $(tr '\n' ';' < "${CT}/b.toml")"
+  fi
+done
+
+# The owner's text and arrays are not taken for keys or tables.
+printf '%s\n' 'developer_instructions = """' '[not a table]' 'model = "in a text"' '"""' \
+  'notify = [' '  ["a", "]"],' ']' "'model' = 'mine'" 'model_provider="mine" # own' '' '[profiles.p]' 'model = "in a table"' > "${CT}/t.toml"
+codex_run "${CT}/t.toml"; codex_run "${CT}/t.toml"; bedrock_run "${CT}/t.toml" troika
+if [[ "$(for text in 'in a text' 'not a table' '  ["a", "]"],' 'in a table' mine; do grep -cF -- "${text}" "${CT}/t.toml" || true; done | tr '\n' ' ')" == "1 1 1 1 0 " \
+      && "$(grep -c '^model_provider = ' "${CT}/t.toml")" == 1 ]]; then
+  pass "multi-line text, nested arrays and a profile's model stay; the owner's own top-level model does not double"
+else
+  fail "text and arrays: $(tr '\n' ';' < "${CT}/t.toml")"
 fi
 
 # ── The region Codex calls its model in ──────────────────────────────────────

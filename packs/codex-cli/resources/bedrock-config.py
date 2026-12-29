@@ -11,9 +11,9 @@ chain, so on EC2 the instance role is enough: no key is written anywhere.
 
 Merge rules (never replace the whole file):
   1. Drop this owner's previous block (idempotent re-run).
-  2. Drop `model = "..."` from the codex-cli pack's own managed block, so the
-     file never holds two top-level `model` keys (a TOML error).
-     approval_policy and sandbox_mode in that block are kept.
+  2. Drop every other top-level `model` and `model_provider`, so the file never
+     holds one twice (a TOML error). They come from the codex-cli pack's block,
+     whose END line Codex can drop, or from the owner. Every other key is kept.
   3. Put the new block at the TOP, so its bare keys stay top-level and are not
      swallowed by a user's [table].
 
@@ -34,8 +34,7 @@ import os
 import re
 import sys
 
-CC_START = "# >>> managed by lowkey codex-cli pack >>>"
-CC_END = "# <<< managed by lowkey codex-cli pack <<<"
+from toml_top import drop_top_level
 
 
 def toml_escape(s):
@@ -58,17 +57,6 @@ def toml_escape(s):
         else:
             out.append(ch)
     return "".join(out)
-
-
-def strip_model_from_cc_block(text):
-    cc_re = re.compile(re.escape(CC_START) + r"(.*?)" + re.escape(CC_END), re.DOTALL)
-
-    def _replace(m):
-        # Remove model = "..." lines (handles escaped quotes in the value)
-        content = re.sub(r'\nmodel\s*=\s*"(?:[^"\\]|\\.)*"[ \t]*', "", m.group(1))
-        return CC_START + content + CC_END
-
-    return cc_re.sub(_replace, text, count=1)
 
 
 PROVIDER = "model_providers.amazon-bedrock"
@@ -184,7 +172,9 @@ def main():
     )
 
     def drop_own(text):
-        return orphan_re.sub("", own_re.sub("", text))
+        # What Codex wrote inside the block, above our END line, is the owner's.
+        text = own_re.sub(lambda m: orphan_re.sub("", m.group(0)[: m.group(0).rfind(end)]), text)
+        return orphan_re.sub("", text)
 
     if args.show_region:
         rest = drop_own(existing)
@@ -202,7 +192,7 @@ def main():
                 f.write(drop_own(existing).lstrip("\n"))
             print(f"[ok] Bedrock config removed: {args.path}")
         return 0
-    text = strip_model_from_cc_block(drop_own(existing))
+    text = drop_top_level(drop_own(existing), ("model", "model_provider"))
     if args.region:
         region, text = user_region(text, args.region)
         if region is None:
