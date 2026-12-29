@@ -32,6 +32,10 @@ def drop_top_level(text, keys, comments=()):
             elif t == "\n" and depth <= 0:
                 end = token.end()
                 break
+        else:
+            # A bracket or quote that never closes: take one line, not the rest.
+            if depth > 0 and "\n" in text[pos:]:
+                end = text.index("\n", pos) + 1
         statement = text[pos:end]
         if not key_re.match(statement) and not statement.lstrip().startswith(tuple(comments)):
             kept.append(statement)

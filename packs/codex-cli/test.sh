@@ -339,6 +339,17 @@ order "troika and KiroCrew on one box"                             cctckct
 order "a setting saved in Codex stays, codex-cli again"            cscc
 order "a setting saved in Codex stays, troika and codex-cli again" csctcct
 order "a setting saved while codex-cli ran last on a troika box"   ctcstt
+# No table below the block: its END line stays, and Codex saves a setting above it.
+for merge in codex-cli troika; do
+  rm -f "${CT}/n.toml"
+  again() { if [[ "${merge}" == troika ]]; then bedrock_run "${CT}/n.toml" troika; else PACK_MODEL=gpt-5.4 python3 "${CT}/merge.py" "${CT}/n.toml" >/dev/null; fi; }
+  again; sed '/^# <<< managed/i '"${OWN//\"/\\\"}" "${CT}/n.toml" > "${CT}/n2.toml"; mv "${CT}/n2.toml" "${CT}/n.toml"; again; again
+  if [[ "$(grep -cxF "${OWN}" "${CT}/n.toml") $(grep -c '^model = ' "${CT}/n.toml") $(grep -c '^# <<< managed' "${CT}/n.toml")" == "1 1 1" ]]; then
+    pass "a setting Codex saved above the END line stays (${merge})"
+  else
+    fail "setting above the END line, ${merge}: $(tr '\n' ';' < "${CT}/n.toml")"
+  fi
+done
 
 # A file the older packs broke: two model lines, and Codex refuses it.
 broken() {
@@ -387,6 +398,13 @@ if [[ "$(for text in 'in a text' 'not a table' '  ["a", "]"],' 'in a table' mine
   pass "multi-line text, nested arrays and a profile's model stay; the owner's own top-level model does not double"
 else
   fail "text and arrays: $(tr '\n' ';' < "${CT}/t.toml")"
+fi
+printf '%s\n' "text = '''" 'model = "it is [ text"' "'''" "# it's [ a comment" 'model = "old"' 'model = "gpt[5' 'personality = "friendly"' '' '[mcp_servers.mine]' "${OWN_TABLE}" > "${CT}/t.toml"
+codex_run "${CT}/t.toml"
+if [[ "$(grep -cxF -e 'model = "it is [ text"' -e "# it's [ a comment" -e 'personality = "friendly"' -e "${OWN_TABLE}" "${CT}/t.toml") $(grep -c '^model = ' "${CT}/t.toml")" == "4 2" ]]; then
+  pass "a literal text, a comment with a bracket, and a line whose quote never closes: the rest of the file stays"
+else
+  fail "literal text, comment, open quote: $(tr '\n' ';' < "${CT}/t.toml")"
 fi
 
 # ── The region Codex calls its model in ──────────────────────────────────────
