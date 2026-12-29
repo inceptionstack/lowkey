@@ -22,6 +22,7 @@ description: "OpenAI Codex — builder agent on AWS, authenticated post-install.
   approval_policy = "never"
   sandbox_mode = "danger-full-access"
   ```
+- AWS plugin `aws-core` from AWS's marketplace `aws/agent-toolkit-for-aws`, at a fixed commit — it bundles the AWS MCP server, started with `uvx`
 - No systemd service — pure CLI pack
 
 The managed block is sentinel-isolated: any user edits *outside* the markers are preserved on re-install.

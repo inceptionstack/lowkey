@@ -2413,8 +2413,8 @@ if [[ "$(ran user)" == "$(id -un)" ]] && ! sed -n '/^install_aws_toolkit_skills(
 else
   fail "npx ran as $(ran user), or the step uses sudo"
 fi
-if [[ "$(ran args)" =~ ^--yes\ skills(@[0-9.]+)?\ add\ aws/agent-toolkit-for-aws/skills\ --yes$ ]] && [[ ! -e "${ST}/git.ran" ]]; then
-  pass "same source as before (aws/agent-toolkit-for-aws/skills); no git clone when npx works"
+if [[ "$(ran args)" =~ ^--yes\ skills(@[0-9.]+)?\ add\ aws/agent-toolkit-for-aws/skills#[0-9a-f]{40}\ --yes$ ]] && [[ ! -e "${ST}/git.ran" ]]; then
+  pass "the skills come from aws/agent-toolkit-for-aws at a fixed commit; no git clone when npx works"
 else
   fail "npx arguments changed, or git ran as well: $(skills_out)"
 fi
@@ -2460,8 +2460,9 @@ if [[ "$(cat "${T2}/alpha/SKILL.md" 2>/dev/null)" == "alpha from git" && -f "${T
 else
   fail "fallback layout is wrong: $(ls -R "${T2}" 2>/dev/null | head -12 | tr '\n' ' ')"
 fi
-if skills_unit none ok "${ST}/home3/skills" HOME="${ST}/home3" && [[ -f "${ST}/home3/skills/gamma/SKILL.md" ]]; then
-  pass "no npx on the box: git clone fallback, exit 0"
+if skills_unit none ok "${ST}/home3/skills" HOME="${ST}/home3" && [[ -f "${ST}/home3/skills/gamma/SKILL.md" ]] \
+   && grep -qE '^git -C [^ ]+ checkout --quiet [0-9a-f]{40}$' "${ST}/git.ran"; then
+  pass "no npx on the box: git clone fallback at the fixed commit, exit 0"
 else
   fail "missing npx broke the step: $(skills_out)"
 fi

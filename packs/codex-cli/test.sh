@@ -116,6 +116,60 @@ else
   fail "install.sh --help does not exit 0"
 fi
 
+# ── AWS toolkit plugin ───────────────────────────────────────────────────────
+header "AWS toolkit plugin at a fixed commit"
+TOOLKIT="$(sed -n '/^step "Installing AWS Agent Toolkit plugin/,/^fi$/p' "${INSTALL}")"
+# toolkit <case> — what codex was asked, and the messages.
+#   none: a new box        other: there at another commit, and on
+#   off: as other, but the owner turned aws-core off
+#   offline                half: as other, and the second download fails
+#   badplugin              nouv: uv does not install
+toolkit() {
+  local d; d="$(mktemp -d)"
+  case "$1" in other|off|half) touch "${d}/there" ;; esac
+  AWS_TOOLKIT_COMMIT=c0ffee D="${d}" bash -c 'set -euo pipefail
+    step() { :; }; log() { echo "log" >> "$D/calls"; }; ok() { echo "ok" >> "$D/calls"; }; warn() { echo "warn $*" >> "$D/calls"; }
+    kind="$2"; install_uv() { echo "uv" >> "$D/calls"; [[ "$kind" != nouv ]]; }
+    codex() {
+      if [[ "$*" == "plugin list --marketplace agent-toolkit-for-aws" ]]; then
+        case "$kind" in off) state="installed, disabled" ;; other) state="installed, enabled" ;; *) state="not installed" ;; esac
+        printf "%s\n" "mine@x                          installed, disabled  1.0" "aws-core@agent-toolkit-for-aws  $state  1.5.0"; return 0
+      fi
+      echo "$*" >> "$D/calls"
+      case "$2 $3" in
+        "marketplace add")
+          [[ "$kind" != offline ]] || { echo "Error: git clone failed"; return 1; }
+          [[ ! -e "$D/there" ]] || { echo "Error: already added from a different source"; return 1; }
+          [[ "$kind" != half ]] || { echo "Error: git clone failed"; return 1; } ;;
+        "marketplace remove") rm "$D/there"; [[ "$kind" != half ]] ;;
+        "add "*) [[ "$kind" != badplugin ]] || { echo "Error: bad plugin"; return 1; } ;;
+      esac
+    }
+    eval "$1"; echo FINISHED >> "$D/calls"' _ "${TOOLKIT}" "$1" >/dev/null 2>&1 || true
+  tr '\n' ';' < "${d}/calls"; rm -rf "${d}"
+}
+ADD="plugin marketplace add aws/agent-toolkit-for-aws --ref c0ffee;"
+AGAIN="${ADD}log;plugin marketplace remove agent-toolkit-for-aws;${ADD}"
+PLUG="plugin add aws-core@agent-toolkit-for-aws;"
+# toolkit_is <case> <pattern of what must come out> <what that proves>
+toolkit_is() {
+  local got; got="$(toolkit "$1")"
+  # shellcheck disable=SC2053  # a pattern
+  if [[ "${got}" == $2 ]]; then pass "$3"; else fail "toolkit, $1: ${got}"; fi
+}
+toolkit_is none "${ADD}${PLUG}ok;uv;FINISHED;" "new box: the marketplace at the fixed commit, the plugin, uv"
+toolkit_is other "${AGAIN}${PLUG}ok;uv;FINISHED;" "a marketplace at another commit is replaced, and the plugin installed from it"
+toolkit_is off "${AGAIN}log;uv;FINISHED;" "a plugin the owner turned off is not turned on"
+toolkit_is offline "${ADD}warn *git clone failed;uv;FINISHED;" "offline: nothing is removed, a warning, and the pack goes on"
+toolkit_is half "${AGAIN}warn *git clone failed;uv;FINISHED;" "the second download fails: a warning, and the pack goes on"
+toolkit_is badplugin "${ADD}${PLUG}warn *bad plugin;uv;FINISHED;" "a plugin that does not install is a warning, and the pack goes on"
+toolkit_is nouv "${ADD}${PLUG}ok;uv;warn *;FINISHED;" "uv does not install: a warning, and the pack goes on"
+if grep -qE '^AWS_TOOLKIT_COMMIT="[0-9a-f]{40}"' "${PACK_DIR}/../common.sh"; then
+  pass "common.sh names the commit in full"
+else
+  fail "common.sh names no 40-character AWS_TOOLKIT_COMMIT"
+fi
+
 # ── shell-profile.sh ─────────────────────────────────────────────────────────
 header "second run: config.toml merge"
 # The merge script inside install.sh, run for real on a file shaped like the

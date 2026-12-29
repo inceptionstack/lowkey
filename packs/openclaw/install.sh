@@ -346,15 +346,14 @@ fi
 # claude-plugins-official marketplace, and they are not on npm or ClawHub.
 # --accept-capabilities: both bring skills; aws-core also brings the AWS MCP
 # server (started with uvx, see below).
+# Always "install --force", also when it is there: "update" stays at the commit of
+# the first install, or takes the newest one when that install named none.
 step "Installing AWS Agent Toolkit plugins"
 gateway_service() { XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user "$1" openclaw-gateway.service 2>/dev/null || true; }
 trap 'gateway_service start' EXIT   # a run that ends before the start below leaves the box as it was
 gateway_service stop
 for plugin in aws-core aws-agents; do
-  if [[ -d "${HOME}/.openclaw/extensions/${plugin}" ]] \
-     && openclaw plugins update "${plugin}" --accept-capabilities; then
-    ok "Plugin ready: ${plugin}"
-  elif openclaw plugins install "${plugin}" --marketplace aws/agent-toolkit-for-aws --force --accept-capabilities; then
+  if openclaw plugins install "${plugin}" --marketplace "aws/agent-toolkit-for-aws#${AWS_TOOLKIT_COMMIT}" --force --accept-capabilities; then
     ok "Plugin installed: ${plugin}"
   else
     warn "${plugin} plugin install failed (non-fatal)"

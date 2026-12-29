@@ -313,12 +313,30 @@ NOTICE
 # ── Install AWS Agent Toolkit plugin ─────────────────────────────────────────
 step "Installing AWS Agent Toolkit plugin for Codex"
 if command -v codex &>/dev/null; then
-  codex plugin marketplace add aws/agent-toolkit-for-aws 2>/dev/null \
-    && ok "AWS toolkit marketplace added" \
-    || warn "Marketplace add skipped (may already exist or offline)"
-  codex plugin install aws-core 2>/dev/null \
-    && ok "Plugin installed: aws-core" \
-    || warn "aws-core plugin install skipped (non-fatal)"
+  # Neither step needs a Codex sign-in.
+  toolkit_marketplace() { codex plugin marketplace add aws/agent-toolkit-for-aws --ref "${AWS_TOOLKIT_COMMIT}" 2>&1; }
+  # An older run may have added it at another commit, or at none. Codex does not
+  # change that, so it is removed first. Codex says "different source" only after a
+  # download that worked: offline, the old one stays.
+  toolkit_rc=0
+  toolkit_out="$(toolkit_marketplace)" || toolkit_rc=$?
+  if [[ "${toolkit_rc}" -ne 0 && "${toolkit_out}" == *"different source"* ]]; then
+    log "Replacing the Codex marketplace agent-toolkit-for-aws, which is at another source or commit"
+    codex plugin marketplace remove agent-toolkit-for-aws &>/dev/null || true
+    toolkit_rc=0
+    toolkit_out="$(toolkit_marketplace)" || toolkit_rc=$?
+  fi
+  # "plugin add" takes what the marketplace holds, so not when that is another commit.
+  # It also turns the plugin on, so not when the owner has turned it off.
+  if [[ "$(codex plugin list --marketplace agent-toolkit-for-aws 2>/dev/null || true)" =~ aws-core@agent-toolkit-for-aws\ +installed,\ disabled ]]; then
+    log "aws-core is turned off in Codex: left as it is"
+  elif [[ "${toolkit_rc}" -eq 0 ]] && toolkit_out="$(codex plugin add aws-core@agent-toolkit-for-aws 2>&1)"; then
+    ok "Plugin installed: aws-core"
+  else
+    warn "aws-core plugin install failed (non-fatal): $(tail -1 <<< "${toolkit_out}" | cut -c1-200)"
+  fi
+  # aws-core starts its AWS MCP server with uvx.
+  install_uv || warn "uv install failed: the AWS MCP server will not start (non-fatal)"
 else
   warn "codex CLI not on PATH — skipping plugin install (non-fatal)"
 fi

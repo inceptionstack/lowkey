@@ -429,6 +429,12 @@ install_uv() {
 # directory beside the target, and each skill is then copied to
 # <target_dir>/<skill-name>/SKILL.md, the one layout every agent reads.
 SKILLS_CLI_VERSION="1.12.2"
+# The one commit of aws/agent-toolkit-for-aws that the packs take its skills and
+# plugins from. To move it, take one of its main branch that is 72 hours old, and
+# read what changed: it runs on users' machines.
+# Not held by it: the plugin starts mcp-proxy-for-aws-cli at its latest version,
+# and Claude Code's plugins come at the commits Anthropic's marketplace names.
+AWS_TOOLKIT_COMMIT="554ab0a7d67c5f12181c09873c1cf19afa3b270a"   # 2026-12-24
 install_aws_toolkit_skills() {
   local target_dir="$1"
   local toolkit_repo="aws/agent-toolkit-for-aws"
@@ -449,7 +455,7 @@ install_aws_toolkit_skills() {
   if command -v npx &>/dev/null; then
     log "Installing AWS Agent Toolkit skills via npx → ${target_dir}"
     local rc=0
-    (cd "${stage}" && HOME="${home}" npx --yes "skills@${SKILLS_CLI_VERSION}" add "${toolkit_repo}/${toolkit_skills_path}" --yes) \
+    (cd "${stage}" && HOME="${home}" npx --yes "skills@${SKILLS_CLI_VERSION}" add "${toolkit_repo}/${toolkit_skills_path}#${AWS_TOOLKIT_COMMIT}" --yes) \
       > "${stage}/npx.log" 2>&1 || rc=$?
     if [[ "${rc}" -eq 0 ]] && _toolkit_skills_copy "${stage}/.agents/skills" "${target_dir}"; then
       installed=1
@@ -464,9 +470,10 @@ install_aws_toolkit_skills() {
 
   # Fallback: sparse git clone of skills subtree
   if [[ "${installed}" -eq 0 ]]; then
-    if HOME="${home}" git clone --depth=1 --filter=blob:none --sparse \
+    if HOME="${home}" git clone --filter=blob:none --no-checkout \
         "https://github.com/${toolkit_repo}.git" "${stage}/clone" 2>/dev/null \
-       && HOME="${home}" git -C "${stage}/clone" sparse-checkout set "${toolkit_skills_path}" 2>/dev/null; then
+       && HOME="${home}" git -C "${stage}/clone" sparse-checkout set "${toolkit_skills_path}" 2>/dev/null \
+       && HOME="${home}" git -C "${stage}/clone" checkout --quiet "${AWS_TOOLKIT_COMMIT}" 2>/dev/null; then
       if _toolkit_skills_copy "${stage}/clone/${toolkit_skills_path}" "${target_dir}"; then
         installed=1
         ok "AWS Agent Toolkit skills installed (git clone fallback) → ${target_dir}"

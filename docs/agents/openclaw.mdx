@@ -25,7 +25,7 @@ For one-shot "run this prompt and exit" workflows, a CLI pack ([claude-code](/ag
 - `openclaw-gateway` systemd user service on port 3001
 - `~/.openclaw/` state directory on the root volume (an install made before December 2026 has it on an 80 GB data volume, `/mnt/ebs-data`)
 - `loki` and `openclaw` commands on `ec2-user`'s PATH
-- AWS plugins (`aws-core`, `aws-agents`) from AWS's marketplace `aws/agent-toolkit-for-aws` — `aws-core` bundles the AWS MCP server
+- AWS plugins (`aws-core`, `aws-agents`) from AWS's marketplace `aws/agent-toolkit-for-aws`, at a fixed commit — `aws-core` bundles the AWS MCP server
 
 ## Install — non-interactive
 
