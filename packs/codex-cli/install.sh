@@ -315,11 +315,17 @@ step "Installing AWS Agent Toolkit plugin for Codex"
 if command -v codex &>/dev/null; then
   # Neither step needs a Codex sign-in.
   toolkit_marketplace() { codex plugin marketplace add aws/agent-toolkit-for-aws --ref "${AWS_TOOLKIT_COMMIT}" 2>&1; }
+  codex_table() { sed -n "/^\[$1\]/,/^\[/p" "${CODEX_CONFIG}"; }
+  toolkit_plugin='plugins."aws-core@agent-toolkit-for-aws"'
+  toolkit_before="$(codex_table "${toolkit_plugin}")"
   # An older run may have added it at another commit, or at none. Codex does not
-  # change that, so it is removed first, but only then: offline, the old one stays.
+  # change that, so it is removed first. Codex says "different source" only after a
+  # download that worked: offline, the old one stays. So does a marketplace of the
+  # owner's own that has the same name.
   toolkit_rc=0
   toolkit_out="$(toolkit_marketplace)" || toolkit_rc=$?
-  if [[ "${toolkit_rc}" -ne 0 && "${toolkit_out}" == *"different source"* ]]; then
+  if [[ "${toolkit_rc}" -ne 0 && "${toolkit_out}" == *"different source"* \
+     && "$(codex_table marketplaces.agent-toolkit-for-aws)" == *"github.com/aws/agent-toolkit-for-aws"* ]]; then
     codex plugin marketplace remove agent-toolkit-for-aws &>/dev/null || true
     toolkit_rc=0
     toolkit_out="$(toolkit_marketplace)" || toolkit_rc=$?
@@ -329,6 +335,10 @@ if command -v codex &>/dev/null; then
     ok "Plugin installed: aws-core"
   else
     warn "aws-core plugin install failed (non-fatal): $(tail -1 <<< "${toolkit_out}" | cut -c1-200)"
+  fi
+  # "plugin add" also turns it on. When the owner had turned it off, it stays off.
+  if [[ "${toolkit_before}" == *"enabled = false"* ]]; then
+    sed -i "/^\[${toolkit_plugin}\]/,/^\[/ s/^enabled = true/enabled = false/" "${CODEX_CONFIG}"
   fi
   # aws-core starts its AWS MCP server with uvx.
   install_uv || warn "uv install failed: the AWS MCP server will not start (non-fatal)"
