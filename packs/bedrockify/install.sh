@@ -64,6 +64,11 @@ done
 REGION="$(pack_region bedrockify "${PACK_ARG_REGION}")"
 PORT="${PACK_ARG_PORT:-8090}"
 MODEL="${PACK_ARG_MODEL:-us.anthropic.claude-sonnet-4-6}"
+# Bedrock refuses a "us." model outside the US. The same model as "global." works there.
+if [[ "${REGION}" != us-* && "${MODEL}" == us.anthropic.* ]]; then
+  log "${MODEL} is not served in ${REGION}: using global.${MODEL#us.}"
+  MODEL="global.${MODEL#us.}"
+fi
 EMBED_MODEL="${PACK_ARG_EMBED_MODEL:-amazon.titan-embed-text-v2:0}"
 
 pack_banner "bedrockify"

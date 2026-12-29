@@ -157,6 +157,12 @@ new_box; ETC=us-west-2; rh_file 'TELEGRAM_BOT_TOKEN="12:abc_D-e"' 'ALLOWED_USERS
 is "old box: token and user from .env, and the region the box was set up with" "$(box roundhouse "PACK_ARG_TELEGRAM_BOT_TOKEN PACK_ARG_TELEGRAM_USER REGION")" "12:abc_D-e me,you us-west-2"
 ( set -euo pipefail; REGION=us-west-2; RH_ENV="${HOME}/.roundhouse/.env"; eval "${RH_WRITE}" )
 is "... which is written to .env, the rest kept" "$(tr '\n' ' ' < "${HOME}/.roundhouse/.env")" 'TELEGRAM_BOT_TOKEN="12:abc_D-e" ALLOWED_USERS="me,you" MINE="x y" AWS_DEFAULT_REGION="us-west-2" AWS_REGION="us-west-2" '
+RH_USERS_PART="$(sed -n '/^SETUP_ARGS=(/,/^for user in/p' "${REPO_ROOT}/packs/roundhouse/install.sh")"
+rh_file 'ALLOWED_USERS="old"' "ALLOWED_USERS=\"me, @you,jane.doe,,bob\"  " 'AWS_REGION=eu-west-1 '
+is "every user stays whole, and the last line counts" \
+  "$(PACK_ARG_TELEGRAM_USER="$(box roundhouse PACK_ARG_TELEGRAM_USER)"; PACK_ARG_MODEL=m; eval "${RH_USERS_PART}"; echo "${SETUP_ARGS[*]:7}")" \
+  "--user me --user @you --user jane.doe --user bob"
+is "an unquoted region with a space after it" "$(box roundhouse REGION)" "eu-west-1"
 is "a region changed there by hand stays" "$(rh_file 'AWS_REGION="eu-west-1"'; box roundhouse REGION)" "eu-west-1"
 is "... also in single quotes, or named only as the default region" "$(rh_file "AWS_REGION='eu-west-1'"; box roundhouse REGION) $(rh_file 'AWS_DEFAULT_REGION="eu-west-2"'; box roundhouse REGION)" "eu-west-1 eu-west-2"
 is "--region wins" "$(box roundhouse REGION --region us-east-2)" "us-east-2"
@@ -170,6 +176,10 @@ DAEMON="$(sed -n '/^sudo bedrockify/,/[^\\]$/p' "${REPO_ROOT}/packs/bedrockify/i
 is "all options stand before install-daemon" \
   "$(sudo() { echo "$*"; }; REGION=r MODEL=m EMBED_MODEL=e PORT=1; eval "${DAEMON}")" \
   "bedrockify --region r --model m --embed-model e --port 1 install-daemon"
+new_box; config '{"region":"eu-west-1","model":"us.anthropic.claude-sonnet-4-6"}'
+is "outside the US the default model is the global one" "$(box bedrockify "REGION MODEL")" "eu-west-1 global.anthropic.claude-sonnet-4-6"
+new_box; config '{"region":"us-west-2","model":"us.anthropic.claude-sonnet-4-6"}'
+is "in the US it stays" "$(box bedrockify "REGION MODEL")" "us-west-2 us.anthropic.claude-sonnet-4-6"
 
 header "No pack takes us-east-1 on its own"
 if grep -nE 'pack_(config|option)_get .*region.*us-east-1' "${REPO_ROOT}"/packs/*/install.sh; then

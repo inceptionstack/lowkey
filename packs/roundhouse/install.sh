@@ -87,7 +87,11 @@ done
 # token's secret is remembered by its name, the token itself never.
 RH_ENV="${HOME}/.roundhouse/.env"
 [[ ! -e "${RH_ENV}" || -r "${RH_ENV}" ]] || fail "Cannot read ${RH_ENV}: run this pack as the user who owns it"
-rh_env() { sed -n "s/^$1=[\"']\{0,1\}\([A-Za-z0-9_:, -]*\).*/\1/p" "${RH_ENV}" 2>/dev/null | head -1 || true; }
+# rh_env KEY — its whole value, without the outer quotes. The last line counts, as in Roundhouse.
+rh_env() {
+  sed -n "s/^$1=//p" "${RH_ENV}" 2>/dev/null | tail -1 \
+    | sed -E "s/^[[:space:]]+//; s/[[:space:]]+\$//; s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/" || true
+}
 if [[ -z "${PACK_ARG_TELEGRAM_BOT_TOKEN}${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" ]]; then
   PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET="$(pack_option_remembered roundhouse from-secret)"
   [[ -n "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" ]] || PACK_ARG_TELEGRAM_BOT_TOKEN="$(rh_env TELEGRAM_BOT_TOKEN)"
@@ -169,7 +173,7 @@ SETUP_ARGS=(
   --provider amazon-bedrock
 )
 IFS=, read -ra RH_USERS <<< "${PACK_ARG_TELEGRAM_USER// /}"
-for user in "${RH_USERS[@]}"; do SETUP_ARGS+=(--user "${user}"); done
+for user in "${RH_USERS[@]}"; do [[ -z "${user}" ]] || SETUP_ARGS+=(--user "${user}"); done
 
 # Roundhouse writes us-east-1 into .env unless a region is in it already.
 ( umask 077

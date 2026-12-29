@@ -116,7 +116,7 @@ case "${MODEL_MODE}" in
   api-key)
     # Only a key for Anthropic itself: this pack writes no other server for it.
     case "$(oc_config .models.providers.anthropic.baseUrl)" in
-      ""|https://api.anthropic.com*) PROVIDER_KEY="${PROVIDER_KEY:-$(oc_config .models.providers.anthropic.apiKey)}" ;;
+      ""|https://api.anthropic.com|https://api.anthropic.com/*) PROVIDER_KEY="${PROVIDER_KEY:-$(oc_config .models.providers.anthropic.apiKey)}" ;;
     esac
     [[ -n "${PROVIDER_KEY}" ]] \
       || warn "api-key mode needs --provider-key, and this run has not got it: OpenClaw will use Amazon Bedrock" ;;
