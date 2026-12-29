@@ -283,6 +283,21 @@ pack_region() {
   printf '%s\n' "${region}"
 }
 
+# pack_model_in_region MODEL REGION — the Bedrock model id that REGION takes. A
+# "us." Claude model can be called from US and Canadian regions only. Elsewhere
+# it is the same model as "global.", said on stderr.
+pack_model_in_region() {
+  local model="$1"
+  case "$2" in
+    us-*|ca-*) ;;
+    *) if [[ "${model}" == us.anthropic.* ]]; then
+         log "${model} is not served in $2: using global.${model#us.}" >&2
+         model="global.${model#us.}"
+       fi ;;
+  esac
+  printf '%s\n' "${model}"
+}
+
 # pack_options_save PACK KEY VALUE [KEY VALUE]... — replace PACK's remembered
 # options with the pairs given. Empty values are left out. Never fails the
 # install: a box that cannot save them behaves as it did before.

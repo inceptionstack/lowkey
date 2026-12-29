@@ -89,7 +89,7 @@ RH_ENV="${HOME}/.roundhouse/.env"
 [[ ! -e "${RH_ENV}" || -r "${RH_ENV}" ]] || fail "Cannot read ${RH_ENV}: run this pack as the user who owns it"
 # rh_env KEY — its whole value, without the outer quotes. The last line counts, as in Roundhouse.
 rh_env() {
-  sed -n "s/^$1=//p" "${RH_ENV}" 2>/dev/null | tail -1 \
+  sed -n "s/^[[:space:]]*$1=//p" "${RH_ENV}" 2>/dev/null | tail -1 \
     | sed -E "s/^[[:space:]]+//; s/[[:space:]]+\$//; s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/" || true
 }
 if [[ -z "${PACK_ARG_TELEGRAM_BOT_TOKEN}${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" ]]; then
@@ -169,7 +169,7 @@ SETUP_ARGS=(
   --telegram
   --headless
   --force
-  --model "${PACK_ARG_MODEL}"
+  --model "$(pack_model_in_region "${PACK_ARG_MODEL}" "${REGION}")"
   --provider amazon-bedrock
 )
 IFS=, read -ra RH_USERS <<< "${PACK_ARG_TELEGRAM_USER// /}"
@@ -178,7 +178,7 @@ for user in "${RH_USERS[@]}"; do [[ -z "${user}" ]] || SETUP_ARGS+=(--user "${us
 # Roundhouse writes us-east-1 into .env unless a region is in it already.
 ( umask 077
   mkdir -p "${RH_ENV%/*}"
-  { grep -vE '^AWS_(DEFAULT_)?REGION=' "${RH_ENV}" 2>/dev/null || true
+  { grep -vE '^[[:space:]]*AWS_(DEFAULT_)?REGION=' "${RH_ENV}" 2>/dev/null || true
     printf 'AWS_DEFAULT_REGION="%s"\nAWS_REGION="%s"\n' "${REGION}" "${REGION}"; } > "${RH_ENV}.new"
   mv -f "${RH_ENV}.new" "${RH_ENV}" )
 

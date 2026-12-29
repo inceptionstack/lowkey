@@ -131,7 +131,9 @@ new_box; openclaw_config us-west-2 3001 TOKEN1 api-key "" "" x PKEY
 is "old API key box, nothing remembered: as in OpenClaw's config" "$(box openclaw "MODEL_MODE PROVIDER_KEY")" "api-key PKEY"
 sed -i.bak 's/"apiKey": "PKEY"/"baseUrl": "https:\/\/proxy", &/' "${HOME}/.openclaw/openclaw.json"
 is "a key for another Anthropic server is not used" "$(box openclaw PROVIDER_KEY)" "-"
-sed -i.bak 's/https:\/\/proxy/https:\/\/api.anthropic.com/' "${HOME}/.openclaw/openclaw.json"
+sed -i.bak 's/https:\/\/proxy/https:\/\/api.anthropic.com.proxy/' "${HOME}/.openclaw/openclaw.json"
+is "... also when its name begins like Anthropic's" "$(box openclaw PROVIDER_KEY)" "-"
+sed -i.bak 's/com.proxy/com/' "${HOME}/.openclaw/openclaw.json"
 is "... a key for Anthropic's own address is" "$(box openclaw PROVIDER_KEY)" "PKEY"
 new_box; openclaw_config us-west-2 3001 TOKEN1 bedrock "" "" x ""
 is "old Bedrock box" "$(box openclaw "MODEL_MODE GW_PORT GW_TOKEN LITELLM_KEY PROVIDER_KEY")" "bedrock 3001 TOKEN1 - -"
@@ -153,15 +155,16 @@ is "a new secret wins" "$(box roundhouse "${RH}" --telegram-bot-token-secret oth
 # Its region: Roundhouse itself writes us-east-1 when .env names none.
 RH_WRITE="$(sed -n '/^( umask 077$/,/)$/p' "${REPO_ROOT}/packs/roundhouse/install.sh")"
 rh_file() { mkdir -p "${HOME}/.roundhouse"; printf '%s\n' "$@" > "${HOME}/.roundhouse/.env"; }
-new_box; ETC=us-west-2; rh_file 'TELEGRAM_BOT_TOKEN="12:abc_D-e"' 'ALLOWED_USERS="me,you"' 'AWS_REGION="us-east-1"' 'AWS_DEFAULT_REGION="us-east-1"' 'MINE="x y"'
+new_box; ETC=us-west-2; rh_file 'TELEGRAM_BOT_TOKEN="12:abc_D-e"' 'ALLOWED_USERS="me,you"' '  AWS_REGION="us-east-1"' 'AWS_DEFAULT_REGION="us-east-1"' 'MINE="x y"'
 is "old box: token and user from .env, and the region the box was set up with" "$(box roundhouse "PACK_ARG_TELEGRAM_BOT_TOKEN PACK_ARG_TELEGRAM_USER REGION")" "12:abc_D-e me,you us-west-2"
 ( set -euo pipefail; REGION=us-west-2; RH_ENV="${HOME}/.roundhouse/.env"; eval "${RH_WRITE}" )
 is "... which is written to .env, the rest kept" "$(tr '\n' ' ' < "${HOME}/.roundhouse/.env")" 'TELEGRAM_BOT_TOKEN="12:abc_D-e" ALLOWED_USERS="me,you" MINE="x y" AWS_DEFAULT_REGION="us-west-2" AWS_REGION="us-west-2" '
 RH_USERS_PART="$(sed -n '/^SETUP_ARGS=(/,/^for user in/p' "${REPO_ROOT}/packs/roundhouse/install.sh")"
-rh_file 'ALLOWED_USERS="old"' "ALLOWED_USERS=\"me, @you,jane.doe,,bob\"  " 'AWS_REGION=eu-west-1 '
-is "every user stays whole, and the last line counts" \
-  "$(PACK_ARG_TELEGRAM_USER="$(box roundhouse PACK_ARG_TELEGRAM_USER)"; PACK_ARG_MODEL=m; eval "${RH_USERS_PART}"; echo "${SETUP_ARGS[*]:7}")" \
-  "--user me --user @you --user jane.doe --user bob"
+rh_file 'ALLOWED_USERS="old"' "  ALLOWED_USERS=\"me, @you,jane.doe,,bob\"  " 'AWS_REGION=eu-west-1 '
+is "every user stays whole, the last line counts, and the model fits the region" \
+  "$(PACK_ARG_TELEGRAM_USER="$(box roundhouse PACK_ARG_TELEGRAM_USER)"; source "${REPO_ROOT}/packs/common.sh"; PACK_ARG_MODEL=us.anthropic.x; REGION=eu-west-1
+     eval "${RH_USERS_PART}" 2>/dev/null; echo "${SETUP_ARGS[*]:3}")" \
+  "--model global.anthropic.x --provider amazon-bedrock --user me --user @you --user jane.doe --user bob"
 is "an unquoted region with a space after it" "$(box roundhouse REGION)" "eu-west-1"
 is "a region changed there by hand stays" "$(rh_file 'AWS_REGION="eu-west-1"'; box roundhouse REGION)" "eu-west-1"
 is "... also in single quotes, or named only as the default region" "$(rh_file "AWS_REGION='eu-west-1'"; box roundhouse REGION) $(rh_file 'AWS_DEFAULT_REGION="eu-west-2"'; box roundhouse REGION)" "eu-west-1 eu-west-2"
@@ -174,12 +177,16 @@ header "bedrockify gets its options"
 # service with its own defaults, us-east-1 among them.
 DAEMON="$(sed -n '/^sudo bedrockify/,/[^\\]$/p' "${REPO_ROOT}/packs/bedrockify/install.sh")"
 is "all options stand before install-daemon" \
-  "$(sudo() { echo "$*"; }; REGION=r MODEL=m EMBED_MODEL=e PORT=1; eval "${DAEMON}")" \
-  "bedrockify --region r --model m --embed-model e --port 1 install-daemon"
-new_box; config '{"region":"eu-west-1","model":"us.anthropic.claude-sonnet-4-6"}'
-is "outside the US the default model is the global one" "$(box bedrockify "REGION MODEL")" "eu-west-1 global.anthropic.claude-sonnet-4-6"
-new_box; config '{"region":"us-west-2","model":"us.anthropic.claude-sonnet-4-6"}'
-is "in the US it stays" "$(box bedrockify "REGION MODEL")" "us-west-2 us.anthropic.claude-sonnet-4-6"
+  "$(source "${REPO_ROOT}/packs/common.sh"; sudo() { echo "$*"; }; REGION=eu-west-1 MODEL=us.anthropic.x EMBED_MODEL=e PORT=1; eval "${DAEMON}" 2>/dev/null)" \
+  "bedrockify --region eu-west-1 --model global.anthropic.x --embed-model e --port 1 install-daemon"
+served() { (source "${REPO_ROOT}/packs/common.sh"; pack_model_in_region "$@" 2>/dev/null); }
+is "a us. model stays in the US and Canada; elsewhere it is the global one; others stay" \
+  "$(for r in us-west-2 us-gov-west-1 ca-central-1 eu-west-1 ap-south-1; do served us.anthropic.x "$r"; done | tr '\n' ' ')$(served eu.anthropic.x eu-west-1) $(served amazon.x eu-west-1)" \
+  "us.anthropic.x us.anthropic.x us.anthropic.x global.anthropic.x global.anthropic.x eu.anthropic.x amazon.x"
+for pack in bedrockify roundhouse; do
+  new_box; config '{"region":"eu-west-1","model":"us.anthropic.x"}'; box "${pack}" REGION >/dev/null
+  is "${pack}: the model is remembered as it was given" "$(jq -r .model "${HOME}/.lowkey/packs/${pack}/install-options.json")" "us.anthropic.x"
+done
 
 header "No pack takes us-east-1 on its own"
 if grep -nE 'pack_(config|option)_get .*region.*us-east-1' "${REPO_ROOT}"/packs/*/install.sh; then
