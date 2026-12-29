@@ -131,7 +131,7 @@ toolkit() {
     step() { :; }; log() { echo "log" >> "$D/calls"; }; ok() { echo "ok" >> "$D/calls"; }; warn() { echo "warn $*" >> "$D/calls"; }
     kind="$2"; install_uv() { echo "uv" >> "$D/calls"; [[ "$kind" != nouv ]]; }
     codex() {
-      if [[ "$2" == list ]]; then
+      if [[ "$*" == "plugin list --marketplace agent-toolkit-for-aws" ]]; then
         case "$kind" in off) state="installed, disabled" ;; other) state="installed, enabled" ;; *) state="not installed" ;; esac
         printf "%s\n" "mine@x                          installed, disabled  1.0" "aws-core@agent-toolkit-for-aws  $state  1.5.0"; return 0
       fi
@@ -141,7 +141,7 @@ toolkit() {
           [[ "$kind" != offline ]] || { echo "Error: git clone failed"; return 1; }
           [[ ! -e "$D/there" ]] || { echo "Error: already added from a different source"; return 1; }
           [[ "$kind" != half ]] || { echo "Error: git clone failed"; return 1; } ;;
-        "marketplace remove") rm "$D/there" ;;
+        "marketplace remove") rm "$D/there"; [[ "$kind" != half ]] ;;
         "add "*) [[ "$kind" != badplugin ]] || { echo "Error: bad plugin"; return 1; } ;;
       esac
     }

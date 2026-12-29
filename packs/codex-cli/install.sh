@@ -328,7 +328,7 @@ if command -v codex &>/dev/null; then
   fi
   # "plugin add" takes what the marketplace holds, so not when that is another commit.
   # It also turns the plugin on, so not when the owner has turned it off.
-  if [[ "$(codex plugin list 2>/dev/null || true)" =~ aws-core@agent-toolkit-for-aws\ +installed,\ disabled ]]; then
+  if [[ "$(codex plugin list --marketplace agent-toolkit-for-aws 2>/dev/null || true)" =~ aws-core@agent-toolkit-for-aws\ +installed,\ disabled ]]; then
     log "aws-core is turned off in Codex: left as it is"
   elif [[ "${toolkit_rc}" -eq 0 ]] && toolkit_out="$(codex plugin add aws-core@agent-toolkit-for-aws 2>&1)"; then
     ok "Plugin installed: aws-core"
