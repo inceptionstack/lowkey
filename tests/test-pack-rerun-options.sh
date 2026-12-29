@@ -183,10 +183,31 @@ served() { (source "${REPO_ROOT}/packs/common.sh"; pack_model_in_region "$@" 2>/
 is "a us. model stays in the US and Canada; elsewhere it is the global one; others stay" \
   "$(for r in us-west-2 us-gov-west-1 ca-central-1 eu-west-1 ap-south-1; do served us.anthropic.x "$r"; done | tr '\n' ' ')$(served eu.anthropic.x eu-west-1) $(served amazon.x eu-west-1)" \
   "us.anthropic.x us.anthropic.x us.anthropic.x global.anthropic.x global.anthropic.x eu.anthropic.x amazon.x"
-for pack in bedrockify roundhouse; do
-  new_box; config '{"region":"eu-west-1","model":"us.anthropic.x"}'; box "${pack}" REGION >/dev/null
-  is "${pack}: the model is remembered as it was given" "$(jq -r .model "${HOME}/.lowkey/packs/${pack}/install-options.json")" "us.anthropic.x"
+for pack in bedrockify roundhouse claude-code hermes; do
+  new_box; config '{"region":"eu-west-1","model":"us.anthropic.x","hermes_model":"us.anthropic.x"}'; box "${pack}" REGION >/dev/null
+  is "${pack}: the model is remembered as it was given" "$(jq -r '.hermes_model // .model' "${HOME}/.lowkey/packs/${pack}/install-options.json")" "us.anthropic.x"
 done
+
+header "The default model answers in the box's region"
+S=anthropic.claude-sonnet-4-6; H=anthropic.claude-haiku-4-5-20251001-v1:0
+while read -r pack vars; do
+  for region in us-west-2 ca-central-1 eu-west-1 ap-northeast-1; do
+    geo=global; [[ "${region}" != us-* && "${region}" != ca-* ]] || geo=us
+    want="${geo}.${S}"; [[ "${pack}" != claude-code ]] || want+=" ${geo}.${H}"
+    new_box; config "{\"region\":\"${region}\"}"
+    is "${pack}: new box in ${region}" "$(box "${pack}" "${vars}")" "${want}"
+    [[ "${geo}" == us ]] || { said "not served in ${region}" && pass "${pack}: ... and says so" || fail "${pack}: changed the model silently"; }
+    reboot
+    is "${pack}: ... run again with no options" "$(box "${pack}" "${vars}")" "${want}"
+  done
+  is "${pack}: moved to a US region, the us. model is back" "$(box "${pack}" MODEL --region us-east-1)" "us.${S}"
+done <<'PACKS'
+hermes MODEL
+claude-code MODEL HAIKU_MODEL
+PACKS
+new_box; config '{"region":"eu-west-1"}'
+is "claude-code, own model that Bedrock takes there: stays" "$(box claude-code MODEL --model eu.anthropic.x)" "eu.anthropic.x"
+is "claude-code with --access login: no Bedrock, no change" "$(box claude-code MODEL --model us.anthropic.x --access login)" "us.anthropic.x"
 
 header "No pack takes us-east-1 on its own"
 if grep -nE 'pack_(config|option)_get .*region.*us-east-1' "${REPO_ROOT}"/packs/*/install.sh; then

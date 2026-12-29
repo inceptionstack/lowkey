@@ -58,6 +58,8 @@ No systemd service — this is a pure CLI pack. You invoke `claude` directly whe
 | `model` | `--model` | `us.anthropic.claude-sonnet-4-6` | Main Bedrock model (`ANTHROPIC_MODEL`) |
 | `haiku-model` | *(pack-only)* | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | Fast-path model (`ANTHROPIC_DEFAULT_HAIKU_MODEL`) |
 
+Outside the US and Canada Bedrock refuses `us.` models. There the pack uses the same model with `global.` in front.
+
 The `--model` flag is threaded end-to-end through CFN → bootstrap.sh → pack. The haiku override is set in the manifest and can be changed by editing the pack and running manually.
 
 ## Resource requirements

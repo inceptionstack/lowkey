@@ -93,6 +93,8 @@ Each pack has its own default model. The installer threads the right default per
 | troika | `us.anthropic.claude-sonnet-4-6` (OpenClaw/Hermes, Claude Code) + `openai.gpt-5.5` (Codex CLI) |
 | kirocrew | — on Kiro (Kiro cloud picks its own); on Bedrock `us.anthropic.claude-sonnet-5-5` (Claude Code) or `openai.gpt-6.2-sol` (Codex) |
 
+Amazon Bedrock takes a `us.` model only in US and Canadian regions. When the box calls Bedrock in another region, the pack uses the same model with `global.` in front, and says so. With `global.`, Bedrock can answer from any AWS region.
+
 ## Environment naming
 
 Simple mode auto-generates an environment name: `<pack>-<sequence>-<4 random hex digits>`. The suffix is random, so two installs started at the same moment get different names, and a name whose stack already exists is never picked.
