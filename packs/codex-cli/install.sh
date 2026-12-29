@@ -156,8 +156,9 @@ mkdir -p "${CODEX_HOME}"
 # Preserves user edits outside the managed block. Putting the managed block at
 # the TOP of the file keeps our bare keys at the top-level TOML scope so they
 # aren't accidentally nested into a user-defined [table] section.
-PACK_MODEL="${MODEL}" python3 - "${CODEX_CONFIG}" <<'PYEOF'
-import os, sys, re
+PACK_MODEL="${MODEL}" PYTHONPATH="${SCRIPT_DIR}/resources" python3 - "${CODEX_CONFIG}" <<'PYEOF'
+import os, sys
+from toml_top import drop_top_level
 path = sys.argv[1]
 model = os.environ.get("PACK_MODEL", "gpt-5.4")
 
@@ -207,49 +208,17 @@ if os.path.exists(path):
     with open(path) as f:
         existing = f.read()
 
-# Strip any previous managed block. The inner pattern `(?:(?!START).)*?`
-# refuses to cross a second START sentinel, so a stray sentinel in user
-# content can't collapse a large region, and we only remove the FIRST
-# well-formed block.
-managed_re = re.compile(
-    re.escape(START) + r"(?:(?!" + re.escape(START) + r").)*?" + re.escape(END) + r"\n*",
-    re.DOTALL,
-)
-# Codex drops the comment line above a [table] it re-adds. When that was our
-# END line the old block has no end: drop its header lines here (its keys are
-# dropped below), or each run leaves one more headless block behind.
-orphan_re = re.compile(
-    re.escape(START) + r"\n(?:# Keys below are managed[^\n]*\n|# Edits inside this block[^\n]*\n)*"
-)
-# Codex itself adds tables at the end of the file, which is above our END
-# line when our block is last (e.g. [marketplaces.x] from `codex plugin
-# marketplace add`). They are not ours: keep them, or a second run drops them.
-kept = ""
-old_block = managed_re.search(existing)
-if old_block:
-    body = old_block.group(0)[: old_block.group(0).rfind(END)]
-    first_table = re.search(r"^\s*\[", body, re.MULTILINE)
-    if first_table:
-        kept = body[first_table.start():].strip("\n") + "\n"
-without_managed = orphan_re.sub("", managed_re.sub("", existing, count=1))
-if kept:
-    without_managed = without_managed.rstrip("\n") + "\n\n" + kept
-
-# Strip top-level assignments of managed keys from user content (before first [table]).
-lines = without_managed.splitlines()
-in_table = False
-cleaned = []
-for line in lines:
-    stripped = line.lstrip()
-    if stripped.startswith("["):
-        in_table = True
-    if not in_table:
-        m = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", line)
-        if m and m.group(1) in MANAGED_KEYS:
-            continue  # skip
-    cleaned.append(line)
-
-cleaned_text = "\n".join(cleaned).lstrip("\n")
+# Take out the lines of an earlier block one by one, and the managed keys
+# wherever they stand at the top level. The block is not cut out from START to
+# END: Codex writes the settings and tables the owner adds above our END line,
+# and it drops that line when it rewrites the [table] below it. The END line
+# can stand below a table, so it is taken out everywhere.
+existing = (existing.rstrip("\n") + "\n").replace(END + "\n", "")
+cleaned_text = drop_top_level(existing, MANAGED_KEYS, (
+    START,
+    "# Keys below are managed by packs/codex-cli/install.sh",
+    "# Edits inside this block will be overwritten",
+)).lstrip("\n")
 
 # Put managed block at TOP (before any [tables] so our bare keys stay top-level)
 if cleaned_text:

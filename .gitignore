@@ -1,2 +1,3 @@
 loki-agent/
 .codex
+__pycache__/
