@@ -85,7 +85,7 @@ s/\n[^\n]*$//
 
 # Note in the hold space, on a line of its own, that this line may have a login:
 # the rules below can hide the "@" of user:password@host. Used by the last rule.
-/:[^[:space:]"\x27\/]*@/{
+/:[^[:space:]"\x27\x2f]*@/{
   x
   s/$/\n@/
   x
@@ -182,9 +182,9 @@ s/((\x02[A-Za-z0-9_\x02-]*|(^|[^A-Za-z])key)([[:space:]]+(is|was))?[[:space:]]+[
 s/((^|[^A-Za-z])key["\x27]?[[:space:]]*[:=][[:space:]]*["\x27]?)[A-Za-z0-9_+\/=-]{16,}/\1***/Ig
 
 # user:password@host with no scheme. After the names: in "Error:password=a@b" the
-# password is not "password=a".
+# password is not "password=a". \x2f is "/": in [] a "\/" would shut out "\" as well.
 s/(Exception|Error|Providers|ClientTokenId)\x01:/\1:/g
-s/(^|[[:space:]"\x27(=])[^[:space:]"\x27(=:\/@\x01]+:[^[:space:]"\x27\/@]+@([A-Za-z]|([0-9]+\.){3}[0-9])/\1***@\2/g
+s/(^|[[:space:]"\x27(=])[^[:space:]"\x27(=:\x2f@\x01]+:[^[:space:]"\x27\x2f@]+@([A-Za-z]|([0-9]+\.){3}[0-9])/\1***@\2/g
 
 s/[\x01\x02]//g
 
@@ -194,7 +194,7 @@ x
 /\n@$/{
   s/\n@$//
   x
-  s/((^|[[:space:]"\x27(=])([^[:space:]"\x27(=:\/@]+:|\*\*\*@))[^[:space:]"\x27\/]*\*\*\*/\1***/g
+  s/((^|[[:space:]"\x27(=])([^[:space:]"\x27(=:\x2f@]+:|\*\*\*@))[^[:space:]"\x27\x2f]*\*\*\*/\1***/g
   x
 }
 x

@@ -104,6 +104,9 @@ hide	u:p=x@db,password:\nLEAKaaaa0
 hide	login admin:LEAKaaaa-bearer=x9@db.internal
 hide	dsn="admin:LEAKaaaa.token=x9@db.internal" failed
 hide	dial admin:p@LEAKaaaa-token=x9@db.internal
+hide	dial admin:LEAKaa\.LEAKbb-token=x9@db.internal
+hide	dial admin:LEAKaaaa-token=x\.9@db.internal
+hide	dial admin:LEAKaa\.LEAKbb@db.internal
 hide	dial admin:LEAKaaaa-token=x9@db.internal password: |\n  LEAKtwo\n  LEAKthree
 hide	dial admin:LEAKaaaa-token=x9@db.internal token:\nLEAKtwo
 hide	dial admin:LEAKaaaa-token=x9@db.internal tokens: [\n  LEAKtwo,\n  LEAKthree
