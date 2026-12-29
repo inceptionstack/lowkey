@@ -399,7 +399,7 @@ if [[ "$(for text in 'in a text' 'not a table' '  ["a", "]"],' 'in a table' mine
 else
   fail "text and arrays: $(tr '\n' ';' < "${CT}/t.toml")"
 fi
-printf '%s\n' "text = '''" 'model = "it is [ text"' "'''" "# it's [ a comment" 'model = "old"' 'model = "gpt[5' 'personality = "friendly"' '' '[mcp_servers.mine]' "${OWN_TABLE}" > "${CT}/t.toml"
+printf '%s\n' "text = '''" 'model = "it is [ text"' "'''" "# it's [ a comment" 'model = "old"' '# ]' 'model = "gpt[5' 'personality = "friendly"' '' '[mcp_servers.mine]' "${OWN_TABLE}" > "${CT}/t.toml"
 codex_run "${CT}/t.toml"
 if [[ "$(grep -cxF -e 'model = "it is [ text"' -e "# it's [ a comment" -e 'personality = "friendly"' -e "${OWN_TABLE}" "${CT}/t.toml") $(grep -c '^model = ' "${CT}/t.toml")" == "4 2" ]]; then
   pass "a literal text, a comment with a bracket, and a line whose quote never closes: the rest of the file stays"
