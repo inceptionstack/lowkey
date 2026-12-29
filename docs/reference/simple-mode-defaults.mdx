@@ -103,7 +103,7 @@ The sequence number counts existing `loki:managed=true` VPCs in the region so yo
 
 ## Loki watermark tag
 
-The stack tags the VPC, the EC2 instance, every IAM role and most other resources that can have tags with `loki:managed=true` + `loki:watermark=<env-name>`. The Lambda functions and the instance profile do not have these tags. Stacks made before version 0.5.313 tag only the instance's role, and the role of the edge stack (WebUI sign-in) has no tags.
+The stack tags the VPC, the EC2 instance, every IAM role and most other resources that can have tags with `loki:managed=true` + `loki:watermark=<env-name>`. The Lambda functions and the instance profile do not have these tags. Of the IAM roles, stacks made before version 0.5.313 tag only the instance's role; the role of the edge stack (WebUI sign-in) has no tags.
 
 This finds the tagged resources in the region, but not the IAM roles, which this command cannot list. For the CloudFront distribution of KiroCrew, run it with `--region us-east-1`:
 
