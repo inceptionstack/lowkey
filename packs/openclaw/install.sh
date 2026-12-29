@@ -100,8 +100,15 @@ ok "node found: ${NODE_VERSION}"
 # ── Install OpenClaw ──────────────────────────────────────────────────────────
 step "Installing OpenClaw"
 
+# Stop a gateway from an earlier run before its files change. OpenClaw 2026.12.21
+# installs plugins through a running gateway, and one whose files were replaced
+# refuses: "can no longer load part of its OpenClaw installation".
+gateway_service() { XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user "$1" openclaw-gateway.service 2>/dev/null || true; }
+trap 'gateway_service start' EXIT   # a run that ends before the start below does not leave the gateway stopped
+gateway_service stop
+
 # Pin to tested version for stability — update deliberately
-OPENCLAW_VERSION="2026.12.18"
+OPENCLAW_VERSION="2026.12.21"
 npm install -g "openclaw@${OPENCLAW_VERSION}"
 
 # Reshim if mise is available
@@ -135,8 +142,7 @@ CONFIG_COPIES_BEFORE="$(config_copies)"
 # every command stops ("OpenClaw config is invalid"). Doctor rewrites those.
 if [[ -f "${HOME}/.openclaw/openclaw.json" ]] && ! openclaw config validate &>/dev/null; then
   log "Existing OpenClaw config is from another version — running openclaw doctor --fix"
-  # Doctor needs the state directory for itself; the gateway is started again below.
-  XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user stop openclaw-gateway.service 2>/dev/null || true
+  # Doctor needs the state directory for itself: the gateway is stopped above.
   timeout 600 openclaw doctor --fix --non-interactive </dev/null \
     || warn "openclaw doctor --fix did not finish cleanly"
   log "OpenClaw keeps its own rollback copy of the old config, keys included, in ~/.openclaw.update-captures (only you can read it). Delete it when you no longer need it"
@@ -349,9 +355,7 @@ fi
 # Always "install --force", also when it is there: "update" stays at the commit of
 # the first install, or takes the newest one when that install named none.
 step "Installing AWS Agent Toolkit plugins"
-gateway_service() { XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user "$1" openclaw-gateway.service 2>/dev/null || true; }
-trap 'gateway_service start' EXIT   # a run that ends before the start below leaves the box as it was
-gateway_service stop
+gateway_service stop   # stopped above; doctor can have started it again
 for plugin in aws-core aws-agents; do
   if openclaw plugins install "${plugin}" --marketplace "aws/agent-toolkit-for-aws#${AWS_TOOLKIT_COMMIT}" --force --accept-capabilities; then
     ok "Plugin installed: ${plugin}"

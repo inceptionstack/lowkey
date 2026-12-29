@@ -512,7 +512,9 @@ out="$(copies 1)"
 # ── Test: AWS Agent Toolkit plugins ───────────────────────────────────────────
 header "Test: AWS Agent Toolkit plugins"
 
-PLUGINS="$(block '# ── Install AWS Agent Toolkit plugins' '# ── Install systemd user service')"
+GATEWAY="$(grep -E "^gateway_service\(\)|^trap 'gateway_service start' EXIT" "${INSTALL}")"
+PLUGINS="${GATEWAY}
+$(block '# ── Install AWS Agent Toolkit plugins' '# ── Install systemd user service')"
 COMMIT="$(sed -n 's/^AWS_TOOLKIT_COMMIT="\([0-9a-f]\{40\}\)".*/\1/p' "${PACK_DIR}/../common.sh")"
 # plugins <command that fails, or ""> <installed plugin or ""> — what was called, and the messages.
 plugins() {
@@ -532,6 +534,27 @@ WANT="stop gateway;plugins install aws-core $M;ok;plugins install aws-agents $M;
 [[ "$(plugins '*' "")" == *";warn;"*"FINISHED;" ]] \
   && [[ "$(plugins die "")" == *"FINISHED;start gateway;" ]] \
   && pass "a plugin that fails is a warning; a run that ends early starts the gateway again" || fail "plugins, failing: $(plugins '*' "")"
+
+# ── Test: upgrade with a running gateway ──────────────────────────────────────
+header "Test: upgrade with a running gateway"
+
+# upgrade <npm exit code>: the part that installs OpenClaw and the Bedrock plugin,
+# on a box whose old config is refused. Prints what was called, in order.
+UPGRADE="$(block '# ── Install OpenClaw ──' '# ── Workspace and state dir')"
+upgrade() {
+  local h; h="$(mktemp -d)"; mkdir "$h/.openclaw"; echo '{}' > "$h/.openclaw/openclaw.json"
+  HOME="$h" bash -c 'set -euo pipefail
+    step() { :; }; ok() { :; }; log() { :; }; warn() { echo "warn"; }; mise() { :; }
+    systemctl() { echo "$2 gateway"; }; timeout() { shift; "$@"; }; rc="$2"
+    npm() { [[ "$1" != install ]] || { echo "npm install"; return "$rc"; }; }
+    openclaw() { [[ "$1" != config ]] || return 1; echo "$1"; }
+    eval "$1"; echo FINISHED; trap - EXIT' _ "${UPGRADE}" "$1" 2>&1 | tr '\n' ';'
+  rm -rf "$h"
+}
+[[ "$(upgrade 0)" == "stop gateway;npm install;doctor;plugins;FINISHED;" ]] \
+  && pass "the gateway stops before its files change, and before doctor and the Bedrock plugin" || fail "upgrade: $(upgrade 0)"
+[[ "$(upgrade 1)" == "stop gateway;npm install;start gateway;" ]] \
+  && pass "npm fails: the gateway is started again" || fail "upgrade, npm fails: $(upgrade 1)"
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 header "Summary"
