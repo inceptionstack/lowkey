@@ -513,23 +513,22 @@ out="$(copies 1)"
 header "Test: AWS Agent Toolkit plugins"
 
 PLUGINS="$(block '# ── Install AWS Agent Toolkit plugins' '# ── Install systemd user service')"
+COMMIT="$(sed -n 's/^AWS_TOOLKIT_COMMIT="\([0-9a-f]\{40\}\)".*/\1/p' "${PACK_DIR}/../common.sh")"
 # plugins <command that fails, or ""> <installed plugin or ""> — what was called, and the messages.
 plugins() {
   local h; h="$(mktemp -d)"; [[ -z "$2" ]] || mkdir -p "$h/.openclaw/extensions/$2"
-  HOME="$h" bash -c 'set -euo pipefail
+  HOME="$h" AWS_TOOLKIT_COMMIT="$COMMIT" bash -c 'set -euo pipefail
     step() { :; }; ok() { echo "ok"; }; warn() { echo "warn"; }; systemctl() { echo "$2 gateway"; }
     bad="$2"; openclaw() { echo "$*"; [[ -z "$bad" || "$2" != $bad ]]; }
     eval "$1"; echo FINISHED; [[ "$bad" == die ]] || trap - EXIT' _ "${PLUGINS}" "$1" 2>&1 | tr '\n' ';'
   rm -rf "$h"
 }
-M="--marketplace aws/agent-toolkit-for-aws --force --accept-capabilities"
-A="plugins install aws-agents $M;ok;FINISHED;"
-[[ "$(plugins "" "")" == "stop gateway;plugins install aws-core $M;ok;$A" ]] \
-  && pass "new box: both plugins come from AWS's marketplace, before the gateway starts" || fail "plugins, new box: $(plugins "" "")"
-[[ "$(plugins "" aws-core)" == "stop gateway;plugins update aws-core --accept-capabilities;ok;$A" ]] \
-  && pass "a plugin that is there is updated, with the gateway stopped" || fail "plugins, re-run: $(plugins "" aws-core)"
-[[ "$(plugins update aws-core)" == *"plugins update aws-core --accept-capabilities;plugins install aws-core $M;ok;$A" ]] \
-  && pass "a half-installed plugin is installed again" || fail "plugins, half-installed: $(plugins update aws-core)"
+M="--marketplace aws/agent-toolkit-for-aws#${COMMIT} --force --accept-capabilities"
+WANT="stop gateway;plugins install aws-core $M;ok;plugins install aws-agents $M;ok;FINISHED;"
+[[ -n "$COMMIT" && "$(plugins "" "")" == "$WANT" ]] \
+  && pass "new box: both plugins come from AWS's marketplace at the fixed commit, before the gateway starts" || fail "plugins, new box: $(plugins "" "")"
+[[ -n "$COMMIT" && "$(plugins "" aws-core)" == "$WANT" ]] \
+  && pass "a plugin that is there is put at the fixed commit too, with the gateway stopped" || fail "plugins, re-run: $(plugins "" aws-core)"
 [[ "$(plugins '*' "")" == *";warn;"*"FINISHED;" ]] \
   && [[ "$(plugins die "")" == *"FINISHED;start gateway;" ]] \
   && pass "a plugin that fails is a warning; a run that ends early starts the gateway again" || fail "plugins, failing: $(plugins '*' "")"

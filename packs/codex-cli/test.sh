@@ -116,6 +116,50 @@ else
   fail "install.sh --help does not exit 0"
 fi
 
+# ── AWS toolkit plugin ───────────────────────────────────────────────────────
+header "AWS toolkit plugin at a fixed commit"
+TOOLKIT="$(sed -n '/^step "Installing AWS Agent Toolkit plugin/,/^fi$/p' "${INSTALL}")"
+# toolkit <what is there: none | other | offline | badplugin> — what codex was asked, and the messages.
+toolkit() {
+  local d; d="$(mktemp -d)"
+  AWS_TOOLKIT_COMMIT=c0ffee CALLS="${d}/calls" bash -c 'set -euo pipefail
+    step() { :; }; ok() { echo "ok" >> "$CALLS"; }; warn() { echo "warn $*" >> "$CALLS"; }; install_uv() { :; }
+    echo "$2" > "$CALLS.there"
+    codex() {
+      echo "$*" >> "$CALLS"
+      case "$(cat "$CALLS.there"):$2 $3" in
+        offline:*) echo "Error: git clone failed"; return 1 ;;
+        "other:marketplace add") echo "Error: already added from a different source; remove it"; return 1 ;;
+        "other:marketplace remove") echo none > "$CALLS.there" ;;
+        "badplugin:add "*) echo "Error: bad plugin"; return 1 ;;
+      esac
+    }
+    eval "$1"; echo FINISHED >> "$CALLS"' _ "${TOOLKIT}" "$1" >/dev/null 2>&1 || true
+  tr '\n' ';' < "${d}/calls"; rm -rf "${d}"
+}
+ADD="plugin marketplace add aws/agent-toolkit-for-aws --ref c0ffee;"
+PLUG="plugin add aws-core@agent-toolkit-for-aws;"
+if [[ "$(toolkit none)" == "${ADD}${PLUG}ok;FINISHED;" ]]; then
+  pass "the marketplace is added at the fixed commit, then the plugin"
+else
+  fail "toolkit, new box: $(toolkit none)"
+fi
+if [[ "$(toolkit other)" == "${ADD}plugin marketplace remove agent-toolkit-for-aws;${ADD}${PLUG}ok;FINISHED;" ]]; then
+  pass "a marketplace that is there at another commit is replaced"
+else
+  fail "toolkit, other commit: $(toolkit other)"
+fi
+if [[ "$(toolkit offline)" == "${ADD}warn "*"git clone failed;FINISHED;" ]]; then
+  pass "offline: nothing is removed, a warning, and the pack goes on"
+else
+  fail "toolkit, offline: $(toolkit offline)"
+fi
+if [[ "$(toolkit badplugin)" == "${ADD}${PLUG}warn "*"bad plugin;FINISHED;" ]]; then
+  pass "a plugin that does not install is a warning, and the pack goes on"
+else
+  fail "toolkit, bad plugin: $(toolkit badplugin)"
+fi
+
 # ── shell-profile.sh ─────────────────────────────────────────────────────────
 header "second run: config.toml merge"
 # The merge script inside install.sh, run for real on a file shaped like the
