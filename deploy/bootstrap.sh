@@ -648,7 +648,7 @@ info() { echo "[INFO]  $(date -u '+%H:%M:%S') $1"; }
 step "mise install"
 # Pin to tested versions — update deliberately. mise.run checks the sha256 of
 # the mise download, mise checks the one of Node.js.
-export MISE_VERSION=v2026.12.16
+export MISE_VERSION=v2026.12.19
 NODE_VERSION=26.15.1
 for _attempt in 1 2 3; do
   if curl --retry 3 --retry-delay 2 -fsSL https://mise.run | sh; then
