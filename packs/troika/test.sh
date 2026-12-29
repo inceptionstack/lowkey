@@ -21,6 +21,14 @@ INSTALL="${PACK_DIR}/install.sh"
 MANIFEST="${PACK_DIR}/manifest.yaml"
 PROFILE="${PACK_DIR}/resources/shell-profile.sh"
 
+# install.sh reports each step with `aws ssm put-parameter`, also on the runs
+# below that must fail. Never let that reach a real account.
+STUBS="$(mktemp -d)"
+trap 'rm -rf "${STUBS}"' EXIT
+printf '#!/bin/sh\necho "$*" >> "%s/calls"\n' "${STUBS}" > "${STUBS}/aws"
+chmod +x "${STUBS}/aws"
+export PATH="${STUBS}:${PATH}"
+
 # ── Test harness ──────────────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[0;33m'
 CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
