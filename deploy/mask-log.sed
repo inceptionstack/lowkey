@@ -91,13 +91,11 @@ s/(:\/\/[^\/[:space:]"\x27@:]+:[0-9]{1,5})\//\1\x01\//g
 s/\bnpm:/npm\x01:/g
 s/(:(\\?\/){2})[^\/[:space:]"\x27@]*:[^[:space:]"\x27\x01]*@/\1***@/g
 s/(:(\\?\/){2})[^\/[:space:]"\x27]*@/\1***@/g
-# user:password@host with no scheme, and "=" or ":" in the password: all of it. The
-# name rules below would hide only the end. In "Error:password=a@b" no user is named.
-s/(Exception|Error):/\1\x01:/g
-s/(^|[[:space:]"\x27(=]|\x01:)[^[:space:]"\x27(=:\/@\x01]+:[^[:space:]"\x27\/@]*([=:]|%3D)[^[:space:]"\x27\/@]*@[^[:space:]"\x27]+/\1***/Ig
 s/(:(\\?\/){2}[^[:space:]"\x27<>?#]*\?)[^[:space:]"\x27<>]+/\1***/g
 s/(:(\\?\/){2}[^[:space:]"\x27<>#]*#)[^[:space:]"\x27<>]*(=|%3D)[^[:space:]"\x27<>]*/\1***/Ig
 s/((hooks\.slack\.com\/services|discord(app)?\.com\/api\/webhooks)\/)[^[:space:]"\x27]+/\1***/g
+# In user:password@host with no scheme, first the part of the password before "sig=".
+s/((^|[[:space:]"\x27(=]|\x01:)[^[:space:]"\x27(=:\/@\x01]+:)[^[:space:]"\x27\/@]*([^A-Za-z]sig(nature)?(=|%3D)[^[:space:]"\x27\/@]*@)/\1***\3/Ig
 s/((^|[^A-Za-z])sig(nature)?(=|%3D))[^[:space:]"&]+/\1***/Ig
 
 # Secrets by shape.
@@ -123,6 +121,10 @@ s/(unexpected token)\x02/\1/Ig
 s/(secret)\x02([[:space:]]+[A-Za-z0-9_.\/-]+ (was |is )?(not found|does not exist))/\1\2/Ig
 s/(Exception|Error|Providers|ClientTokenId):/\1\x01:/g
 s/\x02([A-Za-z0-9_-]*:[[:space:]]+([a-z]+(exception|error|failure)|(access|permission) ?denied|no (such|space|valid)|(command )?not (found|authorized)|connect(ion)?|timed? ?out|unable|cannot|could not|failed|invalid|expected|must|missing|required|unauthorized|forbidden|curl|killed|authentication token\x02? manipulation|read-only|is a directory)\b)/\1/Ig
+
+# user:password@host with no scheme, and such a name in the password: the part before
+# the name is hidden here, the part behind it by the rules below.
+/(authorization|cookie)\x02/I!s/((^|[[:space:]"\x27(=]|\x01:)[^[:space:]"\x27(=:\/@\x01]+:)[^[:space:]"\x27\/@\x02]*(\x02[^[:space:]"\x27\/@]*@)/\1***\3/g
 
 # A name at the end of a line: remember what is open for the next one.
 /\x02[A-Za-z0-9_\x02-]*[\\"\x27]*[[:space:]]*[:=][[:space:]]*[[(][[:space:]]*$/{

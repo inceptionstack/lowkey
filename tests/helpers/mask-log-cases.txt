@@ -94,3 +94,10 @@ hide	db.OperationalError:admin:LEAKaaaa-secret%3Dx9@db.internal
 hide	login admin:LEAKaaaa-sig=x9@db.internal
 keep	docker.io/library/node:22@sha256:abc not found
 keep	copy to ec2-user@10.0.0.5:/opt/a=b failed
+hide	"DB_PASSWORD:pa:ss@word LEAKaaaa two"
+hide	curl -H "X-Auth-Token:ab=c@d LEAKaaaa two"
+hide	Authorization:user=a@b.com, response LEAKaaaa
+hide	log:Authorization:user=a@b.com, response LEAKaaaa
+hide	Server=tcp:srv,1433;UID=sa@srv;Password="LEAKaaaa pass"
+hide	u:p=x@db_password: LEAKaaaa
+hide	u:p=x@db,password:\nLEAKaaaa0
