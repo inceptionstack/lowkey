@@ -35,7 +35,7 @@ curl -sfL install.lowkey.run | bash -s -- -y \
 | `hermes-model` | `us.anthropic.claude-sonnet-4-6` | Bedrock model ID. Generic `--model` is ignored. |
 
 <Info>
-Use Bedrock model IDs (inference profiles such as `us.anthropic.*`), not OpenAI-style IDs (`anthropic/claude-...`).
+Use Bedrock model IDs (inference profiles such as `us.anthropic.*`), not OpenAI-style IDs (`anthropic/claude-...`). Outside the US and Canada Bedrock refuses `us.` models. There the pack uses the same model with `global.` in front.
 </Info>
 
 ## Resource requirements

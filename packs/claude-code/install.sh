@@ -103,6 +103,10 @@ done
 REGION="$(pack_region claude-code "${PACK_ARG_REGION}")"
 MODEL="${PACK_ARG_MODEL}"
 HAIKU_MODEL="${PACK_ARG_HAIKU_MODEL}"
+if [[ "${ACCESS}" == "bedrock" ]]; then
+  MODEL="$(pack_model_in_region "${MODEL}" "${REGION}")"
+  HAIKU_MODEL="$(pack_model_in_region "${HAIKU_MODEL}" "${REGION}")"
+fi
 CC_VERSION="${PACK_ARG_VERSION}"
 
 pack_banner "claude-code"
@@ -403,7 +407,7 @@ else
 fi
 
 # ── Done ─────────────────────────────────────────────────────────────────────
-pack_options_save claude-code region "${REGION}" model "${MODEL}" haiku-model "${HAIKU_MODEL}" \
+pack_options_save claude-code region "${REGION}" model "${PACK_ARG_MODEL}" haiku-model "${PACK_ARG_HAIKU_MODEL}" \
   access "${ACCESS}" tool-approvals "${TOOL_APPROVALS}"
 write_done_marker "claude-code"
 if [[ "${ACCESS}" == "login" ]]; then

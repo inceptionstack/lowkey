@@ -241,6 +241,8 @@ if [[ "${HARNESS}" != "kiro-cli" ]]; then
   # A box kept on "auto" (Kiro Crew's own setting) gets no default model.
   [[ "${KIROCREW_MODEL_AUTO}" == "true" ]] \
     || HARNESS_MODEL="${HARNESS_MODEL:-$(kirocrew_harness_default_model "${HARNESS}" "${HARNESS_ACCESS}")}"
+  [[ "${HARNESS_ACCESS}" != "bedrock" ]] \
+    || HARNESS_MODEL="$(pack_model_in_region "${HARNESS_MODEL}" "${REGION}")"
 fi
 # Remembered on every harness: a box can leave Codex and come back.
 CODEX_REGION_CHOSEN="$(pack_option_remembered kirocrew codex-region)"

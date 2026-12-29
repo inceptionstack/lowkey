@@ -1298,6 +1298,22 @@ else
   fail "bare re-run on a Kiro CLI box did something: $(box_dump)"
 fi
 
+# Bedrock refuses a "us." Claude model outside the US and Canada.
+box_new
+box_run 'PACK_ARG_HARNESS=claude-code; PACK_ARG_REGION=eu-west-1'
+if box_has "install claude-code bedrock global.anthropic.claude-sonnet-5-5 eu-west-1" \
+   && box_has "kirocrew config set agent.model global.anthropic.claude-sonnet-5-5"; then
+  pass "Claude Code on Bedrock in eu-west-1: the default model is the global one, for Claude Code and Kiro Crew"
+else
+  fail "Claude Code on Bedrock in eu-west-1: $(box_dump)"
+fi
+box_run ''
+if box_has "install claude-code bedrock global.anthropic.claude-sonnet-5-5 eu-west-1"; then
+  pass "... and a bare re-run keeps it"
+else
+  fail "bare re-run in eu-west-1: $(box_dump)"
+fi
+
 # An option given on the re-run wins.
 box_new
 box_run 'PACK_ARG_HARNESS=claude-code; PACK_ARG_HARNESS_MODEL=us.anthropic.claude-opus-5-5; PACK_ARG_REGION=us-west-2'
