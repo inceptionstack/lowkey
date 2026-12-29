@@ -101,7 +101,7 @@ ok "node found: ${NODE_VERSION}"
 step "Installing OpenClaw"
 
 # Pin to tested version for stability — update deliberately
-OPENCLAW_VERSION="2026.12.18"
+OPENCLAW_VERSION="2026.12.21"
 npm install -g "openclaw@${OPENCLAW_VERSION}"
 
 # Reshim if mise is available
