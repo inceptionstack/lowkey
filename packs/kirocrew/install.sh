@@ -75,7 +75,7 @@ account). A kiro-cli sign-in does not count.
 Also installs the GitHub CLI (gh). It is not signed in: run 'gh auth login'.
 
 Options:
-  --region             AWS region (informational only)              [default: us-east-1]
+  --region             AWS region (informational only)              [default: this box's region]
   --from-secret        Secrets Manager id/arn for Kiro API key      [default: ""]
   --channel            KiroCrew release channel                     [default: stable]
                        (stable | nightly | insider)

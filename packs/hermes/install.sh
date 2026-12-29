@@ -18,8 +18,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../common.sh"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
-PACK_ARG_REGION="$(pack_config_get region "us-east-1")"
-PACK_ARG_MODEL="$(pack_config_get hermes_model "us.anthropic.claude-sonnet-4-6")"
+# pack_option_get: not given on this run → as on the last run (common.sh). On a
+# box from before options were remembered: the model in Hermes' own config.
+PACK_ARG_REGION="$(pack_config_get region "")"   # empty → pack_region
+PACK_ARG_MODEL="$(pack_option_get hermes hermes_model "$(sed -n 's/^  default: *"\{0,1\}\([^" ]*\).*/\1/p' "${HOME}/.hermes/config.yaml" 2>/dev/null | head -1 || true)")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -29,7 +31,7 @@ Usage: $(basename "$0") [OPTIONS]
 Install Hermes Agent with native Amazon Bedrock support (Converse API).
 
 Options:
-  --region           AWS region for Bedrock         (default: us-east-1)
+  --region           AWS region for Bedrock         (default: this box's region)
   --hermes-model     Bedrock inference profile ID   (default: us.anthropic.claude-sonnet-4-6)
   --help             Show this help message
 
@@ -50,8 +52,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-REGION="${PACK_ARG_REGION}"
-MODEL="${PACK_ARG_MODEL}"
+REGION="$(pack_region hermes "${PACK_ARG_REGION}")"
+MODEL="${PACK_ARG_MODEL:-us.anthropic.claude-sonnet-4-6}"
 
 pack_banner "hermes"
 log "region=${REGION} model=${MODEL}"
@@ -149,6 +151,7 @@ fi
 install_aws_toolkit_skills "${PACK_SKILLS_DIR}"
 
 # ── Done ──────────────────────────────────────────────────────────────────────
+pack_options_save hermes region "${REGION}" hermes_model "${MODEL}"
 write_done_marker "hermes"
 printf "\n[PACK:hermes] INSTALLED — hermes CLI ready (model: %s, provider: bedrock, region: %s)\n" \
   "${MODEL}" "${REGION}"

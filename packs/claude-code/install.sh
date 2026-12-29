@@ -26,7 +26,7 @@ source "${SCRIPT_DIR}/../common.sh"
 CLAUDE_CODE_VERSION_DEFAULT="2.1.352"
 PACK_ARG_VERSION="$(pack_config_get version "${CLAUDE_CODE_VERSION_DEFAULT}")"
 # pack_option_get: not given on this run → as on the last run (common.sh).
-PACK_ARG_REGION="$(pack_option_get claude-code region "us-east-1")"
+PACK_ARG_REGION="$(pack_config_get region "")"   # empty → pack_region
 PACK_ARG_MODEL="$(pack_option_get claude-code model "us.anthropic.claude-sonnet-4-6")"
 PACK_ARG_HAIKU_MODEL="$(pack_option_get claude-code "haiku-model" "us.anthropic.claude-haiku-4-5-20251001-v1:0")"
 SKIP_SMOKE_TEST=0
@@ -47,7 +47,7 @@ Usage: $(basename "$0") [OPTIONS]
 Install Claude Code and configure it to use AWS Bedrock natively.
 
 Options:
-  --region          AWS region for Bedrock                         (default: us-east-1)
+  --region          AWS region for Bedrock                         (default: this box's region)
   --model           Bedrock model ID (ANTHROPIC_MODEL)             (default: us.anthropic.claude-sonnet-4-6)
                     Note: also pins the 'sonnet' alias (ANTHROPIC_DEFAULT_SONNET_MODEL) —
                     pass a Sonnet-family ID here; use --haiku-model for the fast path.
@@ -100,7 +100,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-REGION="${PACK_ARG_REGION}"
+REGION="$(pack_region claude-code "${PACK_ARG_REGION}")"
 MODEL="${PACK_ARG_MODEL}"
 HAIKU_MODEL="${PACK_ARG_HAIKU_MODEL}"
 CC_VERSION="${PACK_ARG_VERSION}"

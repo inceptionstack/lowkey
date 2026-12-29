@@ -127,9 +127,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../common.sh"
 
 # ── Read config from bootstrap dispatcher ─────────────────────────────────────
-REGION="$(pack_config_get region "us-east-1")"
-MODEL="$(pack_config_get model "us.anthropic.claude-sonnet-4-6-v1")"
-BEDROCKIFY_PORT="$(pack_config_get bedrockify_port "8090")"
+# not given on this run → as on the last run, which pack_options_save (below) remembers
+REGION="$(pack_config_get region "")"
+REGION="$(pack_region my-agent "$REGION")"
+MODEL="$(pack_option_get my-agent model "us.anthropic.claude-sonnet-4-6-v1")"
+BEDROCKIFY_PORT="$(pack_option_get my-agent bedrockify_port "8090")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -164,6 +166,7 @@ check_bedrockify_health "$BEDROCKIFY_PORT"
 require_cmd my-agent
 
 # ── Done ──────────────────────────────────────────────────────────────────────
+pack_options_save my-agent region "$REGION" model "$MODEL" bedrockify_port "$BEDROCKIFY_PORT"
 write_done_marker "my-agent"
 ```
 
@@ -171,7 +174,7 @@ write_done_marker "my-agent"
 - [ ] `#!/usr/bin/env bash` shebang (first line)
 - [ ] `set -euo pipefail` (fail fast on errors)
 - [ ] Sources `../common.sh` for shared helpers
-- [ ] Reads config via `pack_config_get` (not hardcoded values)
+- [ ] Reads config via `pack_option_get` and saves it with `pack_options_save`, so a second run with no options keeps it (no secrets)
 - [ ] Supports `--help` flag (prints usage, exits 0)
 - [ ] Calls `write_done_marker "<pack-name>"` on success
 - [ ] Is executable (`chmod +x`)
@@ -187,6 +190,9 @@ write_done_marker "my-agent"
 | `require_cmd cmd [cmd...]` | Fail if commands not found |
 | `write_done_marker "name"` | Write `/tmp/pack-name-done` marker |
 | `pack_config_get "key" "default"` | Read from bootstrap config JSON |
+| `pack_option_get PACK "key" "default"` | The same, else the value of the last run |
+| `pack_options_save PACK key value ...` | Remember this run's options (mode 600, no secrets) |
+| `pack_region PACK "$given"` | The region: given, else of the last run, else of this box |
 | `check_bedrockify_health PORT` | Verify bedrockify is running |
 
 ---

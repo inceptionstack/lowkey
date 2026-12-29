@@ -28,7 +28,7 @@ CODEX_CLI_VERSION="${CODEX_CLI_VERSION:-0.180.0}"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 # pack_option_get: not given on this run → as on the last run (common.sh).
-PACK_ARG_REGION="$(pack_option_get codex-cli region "us-east-1")"
+PACK_ARG_REGION="$(pack_config_get region "")"   # empty → pack_region
 PACK_ARG_MODEL="$(pack_option_get codex-cli model "gpt-5.4")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
@@ -43,7 +43,7 @@ Install OpenAI Codex CLI — configured as a builder agent on AWS EC2.
    https://platform.openai.com/api-keys
 
 Options:
-  --region      AWS region (informational only)          (default: us-east-1)
+  --region      AWS region (informational only)          (default: this box's region)
   --model       Default model for Codex CLI              (default: gpt-5.4)
   --help        Show this help message
 
@@ -76,7 +76,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-REGION="${PACK_ARG_REGION}"
+REGION="$(pack_region codex-cli "${PACK_ARG_REGION}")"
 MODEL="${PACK_ARG_MODEL}"
 
 # ── Guard against Bedrock model IDs leaking in via CFN's DefaultModel ────────────────────────────────────

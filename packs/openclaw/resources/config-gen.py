@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate OpenClaw config. Args: bedrock_region model gw_port gw_token model_mode litellm_url litellm_key litellm_model provider_key
-Sensitive values (gw_token, litellm_key, provider_key) can also be passed via env vars:
-  GW_TOKEN_ENV, LITELLM_KEY_ENV, PROVIDER_KEY_ENV (env takes precedence over argv)"""
+Sensitive values (gw_token, litellm_url, litellm_key, provider_key) can also be passed via env vars:
+  GW_TOKEN_ENV, LITELLM_URL_ENV, LITELLM_KEY_ENV, PROVIDER_KEY_ENV (env takes precedence over argv)"""
 import json, sys, os
 
 if len(sys.argv) < 5:
@@ -13,7 +13,7 @@ model = sys.argv[2]
 gw_port = sys.argv[3]
 gw_token = os.environ.get("GW_TOKEN_ENV") or sys.argv[4]
 model_mode = sys.argv[5] if len(sys.argv) > 5 else "bedrock"
-litellm_url = sys.argv[6] if len(sys.argv) > 6 else ""
+litellm_url = os.environ.get("LITELLM_URL_ENV") or (sys.argv[6] if len(sys.argv) > 6 else "")
 litellm_key = os.environ.get("LITELLM_KEY_ENV") or (sys.argv[7] if len(sys.argv) > 7 else "")
 litellm_model = sys.argv[8] if len(sys.argv) > 8 else "claude-sonnet-4-6"
 provider_key = os.environ.get("PROVIDER_KEY_ENV") or (sys.argv[9] if len(sys.argv) > 9 else "")

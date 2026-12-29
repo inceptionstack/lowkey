@@ -24,11 +24,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../common.sh"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
+# pack_option_get: not given on this run → as on the last run (common.sh).
+PACK_ARG_REGION="$(pack_config_get region "")"   # empty → .env, then pack_region (below)
 PACK_ARG_TELEGRAM_BOT_TOKEN="$(pack_config_get telegram_bot_token "")"
 PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET="$(pack_config_get telegram_bot_token_secret "")"
 PACK_ARG_TELEGRAM_USER="$(pack_config_get telegram_user "")"
-PACK_ARG_MODEL="$(pack_config_get model "us.anthropic.claude-sonnet-4-6")"
-PACK_ARG_SKIP_TELEMETRON="$(pack_config_get "skip-telemetron" "false")"
+PACK_ARG_MODEL="$(pack_option_get roundhouse model "us.anthropic.claude-sonnet-4-6")"
+PACK_ARG_SKIP_TELEMETRON="$(pack_option_get roundhouse "skip-telemetron" "false")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -42,6 +44,7 @@ Options:
   --telegram-bot-token-secret  AWS Secrets Manager secret id containing the token
   --telegram-user              Telegram username for pairing (without @)
   --model                      AI model ID (default: us.anthropic.claude-sonnet-4-6)
+  --region                     AWS region for Bedrock (default: this box's region)
   --skip-telemetron            Skip the telemetron metrics sidecar
   --help                       Show this help message
 
@@ -67,14 +70,44 @@ while [[ $# -gt 0 ]]; do
     --telegram-user)
       [[ $# -gt 1 ]] || { echo "ERROR: --telegram-user requires a value" >&2; exit 1; }
       PACK_ARG_TELEGRAM_USER="$2"; shift 2 ;;
+    --region)
+      [[ $# -gt 1 ]] || { echo "ERROR: --region requires a value" >&2; exit 1; }
+      PACK_ARG_REGION="$2"; shift 2 ;;
     --model)
       [[ $# -gt 1 ]] || { echo "ERROR: --model requires a value" >&2; exit 1; }
       PACK_ARG_MODEL="$2"; shift 2 ;;
-    --skip-telemetron)
-      PACK_ARG_SKIP_TELEMETRON="true"; shift ;;
+    --skip-telemetron)   # the value is optional: "false" undoes a remembered choice
+      PACK_ARG_SKIP_TELEMETRON="true"; shift
+      case "${1:-}" in true|false) PACK_ARG_SKIP_TELEMETRON="$1"; shift ;; esac ;;
     *) [[ $# -gt 1 ]] && [[ "$2" != --* ]] && shift 2 || shift ;;
   esac
 done
+
+# Not given on this run and not remembered: as in Roundhouse's own .env. The
+# token's secret is remembered by its name, the token itself never.
+RH_ENV="${HOME}/.roundhouse/.env"
+[[ ! -e "${RH_ENV}" || -r "${RH_ENV}" ]] || fail "Cannot read ${RH_ENV}: run this pack as the user who owns it"
+# rh_env KEY — its whole value, without the outer quotes. The last line counts, as in Roundhouse.
+rh_env() {
+  sed -n "s/^[[:space:]]*$1=//p" "${RH_ENV}" 2>/dev/null | tail -1 \
+    | sed -E "s/^[[:space:]]+//; s/[[:space:]]+\$//; s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/" || true
+}
+if [[ -z "${PACK_ARG_TELEGRAM_BOT_TOKEN}${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" ]]; then
+  PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET="$(pack_option_remembered roundhouse from-secret)"
+  [[ -n "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" ]] || PACK_ARG_TELEGRAM_BOT_TOKEN="$(rh_env TELEGRAM_BOT_TOKEN)"
+fi
+# All users in .env, also one added since the install.
+PACK_ARG_TELEGRAM_USER="${PACK_ARG_TELEGRAM_USER:-$(rh_env ALLOWED_USERS)}"
+PACK_ARG_TELEGRAM_USER="${PACK_ARG_TELEGRAM_USER:-$(pack_option_remembered roundhouse telegram_user)}"
+# A region changed there by hand stays. us-east-1 on a box that remembers no
+# region is not a choice: Roundhouse wrote it, whatever the box's region was.
+if [[ -z "${PACK_ARG_REGION}" ]]; then
+  rh_region="$(rh_env AWS_REGION)"; rh_region="${rh_region:-$(rh_env AWS_DEFAULT_REGION)}"
+  if [[ "${rh_region}" != "us-east-1" || -n "$(pack_option_remembered roundhouse region)" ]]; then
+    PACK_ARG_REGION="${rh_region}"
+  fi
+fi
+REGION="$(pack_region roundhouse "${PACK_ARG_REGION}")"
 
 # ── Resolve Telegram bot token ────────────────────────────────────────────────
 step "Resolving Telegram bot token"
@@ -136,10 +169,18 @@ SETUP_ARGS=(
   --telegram
   --headless
   --force
-  --user "${PACK_ARG_TELEGRAM_USER}"
-  --model "${PACK_ARG_MODEL}"
+  --model "$(pack_model_in_region "${PACK_ARG_MODEL}" "${REGION}")"
   --provider amazon-bedrock
 )
+IFS=, read -ra RH_USERS <<< "${PACK_ARG_TELEGRAM_USER// /}"
+for user in "${RH_USERS[@]}"; do [[ -z "${user}" ]] || SETUP_ARGS+=(--user "${user}"); done
+
+# Roundhouse writes us-east-1 into .env unless a region is in it already.
+( umask 077
+  mkdir -p "${RH_ENV%/*}"
+  { grep -vE '^[[:space:]]*AWS_(DEFAULT_)?REGION=' "${RH_ENV}" 2>/dev/null || true
+    printf 'AWS_DEFAULT_REGION="%s"\nAWS_REGION="%s"\n' "${REGION}" "${REGION}"; } > "${RH_ENV}.new"
+  mv -f "${RH_ENV}.new" "${RH_ENV}" )
 
 TELEGRAM_BOT_TOKEN="${TELEGRAM_TOKEN}" roundhouse setup "${SETUP_ARGS[@]}"
 
@@ -166,6 +207,8 @@ else
 fi
 install_aws_toolkit_skills "${PACK_SKILLS_DIR}"
 
+pack_options_save roundhouse region "${REGION}" telegram_user "${PACK_ARG_TELEGRAM_USER}" model "${PACK_ARG_MODEL}" \
+  from-secret "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" skip-telemetron "${PACK_ARG_SKIP_TELEMETRON}"
 write_done_marker "roundhouse"
 printf "\n[PACK:roundhouse] INSTALLED — Telegram bot connected (systemd: roundhouse)\n"
 

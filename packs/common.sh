@@ -123,10 +123,12 @@ step() {
   printf "\n${_CLR_BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${_CLR_NC}\n"
   printf "${_CLR_BOLD}  [%s/%s] %s${_CLR_NC}\n" "$n" "$total" "$1"
   printf "${_CLR_BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${_CLR_NC}\n\n"
-  # Publish to SSM for installer progress display
-  aws ssm put-parameter --name "/loki/setup-step" \
+  # Publish to SSM for installer progress display. A pack run by hand may have no
+  # AWS_DEFAULT_REGION: then in the pack's own region, and with none, nowhere.
+  local region="${AWS_DEFAULT_REGION:-${REGION:-}}"
+  [[ -z "${region}" ]] || aws ssm put-parameter --name "/loki/setup-step" \
     --value "${n}/${total} $1" \
-    --type String --overwrite --region "${AWS_DEFAULT_REGION:-us-east-1}" >/dev/null 2>&1 || true
+    --type String --overwrite --region "${region}" >/dev/null 2>&1 || true
 }
 
 # require_cmd CMD [CMD...]  — fail if any command is not found
@@ -206,9 +208,10 @@ _pack_steps_begin() {
 # passes only names, ids and choices, and a key that looks like a secret is
 # refused here as well.
 
-# pack_options_file PACK — path of PACK's remembered options.
+# pack_options_file PACK — path of PACK's remembered options. cloud-init can
+# start a pack with HOME unset.
 pack_options_file() {
-  printf '%s\n' "${HOME}/.lowkey/packs/$1/install-options.json"
+  printf '%s\n' "${HOME:-$(getent passwd "$(id -u)" | cut -d: -f6)}/.lowkey/packs/$1/install-options.json"
 }
 
 # pack_option_remembered PACK KEY — the remembered value, or nothing.
@@ -224,6 +227,75 @@ pack_option_get() {
   local val; val="$(pack_config_get "$2" "")"
   [[ -n "${val}" ]] || val="$(pack_option_remembered "$1" "$2")"
   printf '%s\n' "${val:-${3:-}}"
+}
+
+# pack_region_in_effect [FILE...] — the region this box was set up with: the one
+# deploy/bootstrap.sh wrote for login shells (or, as AWS_REGION=, in another
+# FILE). Prints nothing when it is in none of them.
+pack_region_in_effect() {
+  local -a files=("$@")
+  [[ ${#files[@]} -gt 0 ]] || files=(/etc/profile.d/loki-aws.sh)
+  local file region
+  for file in "${files[@]}"; do
+    [[ -r "${file}" ]] || continue
+    region="$(grep -oE '(AWS_DEFAULT_REGION:-|AWS_REGION=)[a-z]{2}(-[a-z]+)+-[0-9]+' "${file}" 2>/dev/null \
+      | head -1 | sed -E 's/^.*(:-|=)//' || true)"
+    if [[ -n "${region}" ]]; then printf '%s\n' "${region}"; return 0; fi
+  done
+  return 0
+}
+
+# pack_machine_region — the region this machine runs in, or nothing. A pack's
+# own region option is the Bedrock region, which can be in another area.
+pack_machine_region() {
+  local token region="" get=(curl -sf --connect-timeout 2 --max-time 5 --retry 3 --retry-connrefused)
+  token="$("${get[@]}" -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 30' \
+    http://169.254.169.254/latest/api/token 2>/dev/null || true)"
+  [[ -z "${token}" ]] || region="$("${get[@]}" -H "X-aws-ec2-metadata-token: ${token}" \
+    http://169.254.169.254/latest/meta-data/placement/region 2>/dev/null || true)"
+  if [[ "${region}" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; then echo "${region}"; fi
+}
+
+# pack_region PACK GIVEN — the region for this run: GIVEN (from the command line
+# or PACK_CONFIG), else the remembered one, else (a box from before options were
+# remembered) the one the box was set up with, else the machine's own. us-east-1
+# is never taken silently: what was not given or remembered is said on stderr.
+pack_region() {
+  local region="$2" from box
+  if [[ -n "${region}" ]]; then printf '%s\n' "${region}"; return 0; fi
+  region="$(pack_option_remembered "$1" region)"
+  if [[ -n "${region}" ]]; then
+    # An older pack took us-east-1 by itself and then remembered it.
+    box="$(pack_region_in_effect)"
+    [[ "${region}" != "us-east-1" || "${box:-us-east-1}" == "us-east-1" ]] \
+      || warn "Keeping us-east-1 from the last run, but this box was set up with ${box}. If you did not choose us-east-1: --region ${box}" >&2
+    printf '%s\n' "${region}"; return 0
+  fi
+  region="${AWS_DEFAULT_REGION:-}"; from="AWS_DEFAULT_REGION"
+  [[ -n "${region}" ]] || { region="$(pack_region_in_effect)"; from="the region this box was set up with"; }
+  [[ -n "${region}" ]] || { region="$(pack_machine_region)"; from="the region this machine is in"; }
+  if [[ -n "${region}" ]]; then
+    log "No region given and none remembered: using ${region} (${from}). Another one: --region" >&2
+  else
+    region="us-east-1"
+    warn "No region given, none remembered, and this machine's region cannot be read: using us-east-1. Another one: --region" >&2
+  fi
+  printf '%s\n' "${region}"
+}
+
+# pack_model_in_region MODEL REGION — the Bedrock model id that REGION takes. A
+# "us." Claude model can be called from US and Canadian regions only. Elsewhere
+# it is the same model as "global.", said on stderr.
+pack_model_in_region() {
+  local model="$1"
+  case "$2" in
+    us-*|ca-*) ;;
+    *) if [[ "${model}" == us.anthropic.* ]]; then
+         log "${model} is not served in $2: using global.${model#us.}" >&2
+         model="global.${model#us.}"
+       fi ;;
+  esac
+  printf '%s\n' "${model}"
 }
 
 # pack_options_save PACK KEY VALUE [KEY VALUE]... — replace PACK's remembered
