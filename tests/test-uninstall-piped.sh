@@ -208,7 +208,7 @@ new_state refused
 printf 'vpc-one\ttarget\tterraform\ttarget-vpc\n' > "$FAKE_STATE/vpcs"
 status=0
 output=$("${BASH_UNDER_TEST:-bash}" "$UNINSTALL" <<< "$ANSWERS" 2>&1) || status=$?
-assert_equals "all refused: exits 0" 0 "$status"
+assert_equals "all refused: exits 1, so that a caller sees it" 1 "$status"
 assert_equals "all refused: it tried to delete the VPC" 1 "$(calls '^ec2 delete-vpc')"
 assert_contains "all refused: the VPC is named" "Left: VPC vpc-one" "$output"
 assert_contains "all refused: a role that cannot be read is named" "Could not check: IAM role target-role" "$output"

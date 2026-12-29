@@ -665,9 +665,29 @@ name_leftovers() {
     fi
     if [[ -n "$STACK_NAME" ]]; then
       left=1; warn "Left: CloudFormation stack ${STACK_NAME}. Delete it again in the console: it still lists what it could not delete."
+      name_costly_leftovers
     fi
   fi
   return "$left"
+}
+
+# Prints the load balancer and the CloudFront site that stack STACK_NAME still
+# has: the manual cleanup does not delete them, and they cost money.
+name_costly_leftovers() {
+  local rows type id
+  if ! rows=$(aws cloudformation describe-stack-resources \
+    --stack-name "$STACK_NAME" --region "$SCAN_REGION" \
+    --query "StackResources[?ResourceStatus!='DELETE_COMPLETE' && (ResourceType=='AWS::ElasticLoadBalancingV2::LoadBalancer' || ResourceType=='AWS::CloudFront::Distribution')].[ResourceType,PhysicalResourceId]" \
+    --output text 2>/dev/null); then
+    warn "Could not check: the load balancer and the CloudFront site of stack ${STACK_NAME}. They cost money while they are there."; return 0
+  fi
+  while IFS=$'\t' read -r type id; do
+    [[ -n "$id" && "$id" != None ]] || continue
+    case "$type" in
+      *::LoadBalancer) warn "Left: load balancer ${id}. It costs money until the stack is deleted." ;;
+      *::Distribution) warn "Left: CloudFront site ${id}. It can cost money until the stack is deleted." ;;
+    esac
+  done <<< "$rows"
 }
 
 # ============================================================================
@@ -822,7 +842,7 @@ manual_vpc_cleanup() {
     'Reservations[].Instances[?State.Name!=`terminated`].InstanceId[]')
   for iid in $instances; do
     info "Terminating instance: ${iid}"
-    aws ec2 modify-instance-attribute --instance-id "$iid" --no-disable-api-termination --region "$SCAN_REGION" 2>/dev/null || true
+    aws ec2 modify-instance-attribute --instance-id "$iid" --no-disable-api-termination --region "$SCAN_REGION" >/dev/null 2>&1 || true
     aws ec2 terminate-instances --instance-ids "$iid" --region "$SCAN_REGION" >/dev/null 2>&1 || true
   done
   if [[ -n "$instances" ]]; then
@@ -844,11 +864,11 @@ manual_vpc_cleanup() {
     attach=$(aws ec2 describe-network-interfaces --network-interface-ids "$eni" --region "$SCAN_REGION" \
       --query 'NetworkInterfaces[0].Attachment.AttachmentId' --output text 2>/dev/null || echo "None")
     if [[ "$attach" != "None" && -n "$attach" ]]; then
-      aws ec2 detach-network-interface --attachment-id "$attach" --force --region "$SCAN_REGION" 2>/dev/null || true
+      aws ec2 detach-network-interface --attachment-id "$attach" --force --region "$SCAN_REGION" >/dev/null 2>&1 || true
       sleep 2
     fi
     info "Deleting ENI: ${eni}"
-    aws ec2 delete-network-interface --network-interface-id "$eni" --region "$SCAN_REGION" 2>/dev/null || true
+    aws ec2 delete-network-interface --network-interface-id "$eni" --region "$SCAN_REGION" >/dev/null 2>&1 || true
   done
 
   # 3. Delete security groups (skip default)
@@ -861,13 +881,13 @@ manual_vpc_cleanup() {
     ingress_rules=$(aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$sg" --region "$SCAN_REGION" \
       --query 'SecurityGroupRules[?!IsEgress].SecurityGroupRuleId' --output text 2>/dev/null || echo "")
     [[ -n "$ingress_rules" ]] && aws ec2 revoke-security-group-ingress --group-id "$sg" --region "$SCAN_REGION" \
-      --security-group-rule-ids $ingress_rules 2>/dev/null || true
+      --security-group-rule-ids $ingress_rules >/dev/null 2>&1 || true
     egress_rules=$(aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$sg" --region "$SCAN_REGION" \
       --query 'SecurityGroupRules[?IsEgress].SecurityGroupRuleId' --output text 2>/dev/null || echo "")
     [[ -n "$egress_rules" ]] && aws ec2 revoke-security-group-egress --group-id "$sg" --region "$SCAN_REGION" \
-      --security-group-rule-ids $egress_rules 2>/dev/null || true
+      --security-group-rule-ids $egress_rules >/dev/null 2>&1 || true
     info "Deleting SG: ${sg}"
-    aws ec2 delete-security-group --group-id "$sg" --region "$SCAN_REGION" 2>/dev/null || warn "Could not delete SG ${sg}"
+    aws ec2 delete-security-group --group-id "$sg" --region "$SCAN_REGION" >/dev/null 2>&1 || warn "Could not delete SG ${sg}"
   done
 
   # 4. Delete subnets
@@ -875,7 +895,7 @@ manual_vpc_cleanup() {
   subnets=$(list_vpc_resources "$vpc_id" describe-subnets 'Subnets[].SubnetId')
   for s in $subnets; do
     info "Deleting subnet: ${s}"
-    aws ec2 delete-subnet --subnet-id "$s" --region "$SCAN_REGION" 2>/dev/null || warn "Could not delete subnet ${s}"
+    aws ec2 delete-subnet --subnet-id "$s" --region "$SCAN_REGION" >/dev/null 2>&1 || warn "Could not delete subnet ${s}"
   done
 
   # 5. Delete non-main route tables
@@ -887,10 +907,10 @@ manual_vpc_cleanup() {
     assocs=$(aws ec2 describe-route-tables --route-table-ids "$rt" --region "$SCAN_REGION" \
       --query 'RouteTables[0].Associations[].RouteTableAssociationId' --output text 2>/dev/null || echo "")
     for a in $assocs; do
-      aws ec2 disassociate-route-table --association-id "$a" --region "$SCAN_REGION" 2>/dev/null || true
+      aws ec2 disassociate-route-table --association-id "$a" --region "$SCAN_REGION" >/dev/null 2>&1 || true
     done
     info "Deleting route table: ${rt}"
-    aws ec2 delete-route-table --route-table-id "$rt" --region "$SCAN_REGION" 2>/dev/null || true
+    aws ec2 delete-route-table --route-table-id "$rt" --region "$SCAN_REGION" >/dev/null 2>&1 || true
   done
 
   # 6. Detach + delete internet gateways
@@ -899,13 +919,13 @@ manual_vpc_cleanup() {
     --region "$SCAN_REGION" --query 'InternetGateways[].InternetGatewayId' --output text 2>/dev/null || echo "")
   for igw in $igws; do
     info "Detaching + deleting IGW: ${igw}"
-    aws ec2 detach-internet-gateway --internet-gateway-id "$igw" --vpc-id "$vpc_id" --region "$SCAN_REGION" 2>/dev/null || true
-    aws ec2 delete-internet-gateway --internet-gateway-id "$igw" --region "$SCAN_REGION" 2>/dev/null || true
+    aws ec2 detach-internet-gateway --internet-gateway-id "$igw" --vpc-id "$vpc_id" --region "$SCAN_REGION" >/dev/null 2>&1 || true
+    aws ec2 delete-internet-gateway --internet-gateway-id "$igw" --region "$SCAN_REGION" >/dev/null 2>&1 || true
   done
 
   # 7. Delete VPC
   info "Deleting VPC: ${vpc_id}"
-  aws ec2 delete-vpc --vpc-id "$vpc_id" --region "$SCAN_REGION" 2>/dev/null \
+  aws ec2 delete-vpc --vpc-id "$vpc_id" --region "$SCAN_REGION" >/dev/null 2>&1 \
     || warn "Could not delete VPC ${vpc_id} — some resources may still depend on it"
 }
 
@@ -1201,6 +1221,8 @@ main() {
 
   offer_state_cleanup
   show_done
+  # A script that calls this one must see that something is left.
+  [[ "$NOT_REMOVED" -eq 0 ]] || exit 1
 }
 
 main "$@"
