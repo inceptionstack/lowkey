@@ -104,7 +104,7 @@ step "Installing OpenClaw"
 # installs plugins through a running gateway, and one whose files were replaced
 # refuses: "can no longer load part of its OpenClaw installation".
 gateway_service() { XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user "$1" openclaw-gateway.service 2>/dev/null || true; }
-trap 'gateway_service start' EXIT   # a run that ends before the start below leaves the box as it was
+trap 'gateway_service start' EXIT   # a run that ends before the start below does not leave the gateway stopped
 gateway_service stop
 
 # Pin to tested version for stability — update deliberately
