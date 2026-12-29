@@ -50,11 +50,16 @@ aws() {
     ec2:describe-instances) if [[ "$all" == *loki:watermark* || "$all" == *IamInstanceProfile* ]]; then cat "$A/instances" 2>/dev/null; else cut -f1 "$A/instances" 2>/dev/null; fi; return 0 ;;
     ec2:terminate-instances) echo "$all" >> "$A/terminated" ;;
     ec2:describe-vpcs) [[ -e "$A/vpc" ]] || { echo "An error occurred (InvalidVpcID.NotFound)" >&2; return 254; } ;;
+    ec2:revoke-*|ec2:delete-security-group|ec2:disassociate-*) echo '{ "Return": true }' ;;
+    ec2:describe-security-groups) echo sg-1 ;;
+    ec2:describe-security-group-rules) echo sgr-1 ;;
+    ec2:describe-route-tables) echo rtb-1 ;;
     ec2:delete-vpc) [[ ! -e "$A/vpc-stays" ]] && rm "$A/vpc" ;;
     ec2:*) ;;
     s3api:head-bucket) return 254 ;;
     cloudformation:describe-stack-resources)
-      if [[ "$all" == *AWS::IAM::Role* ]]; then [[ ! -e "$A/stack-iam-fails" ]] && cat "$A/stack-iam"
+      if [[ "$all" == *LoadBalancer* ]]; then [[ ! -e "$A/costly-fails" ]] && cat "$A/costly" 2>/dev/null || [[ ! -e "$A/costly-fails" ]]
+      elif [[ "$all" == *AWS::IAM::Role* ]]; then [[ ! -e "$A/stack-iam-fails" ]] && cat "$A/stack-iam"
       elif [[ "$all" == *AWS::EC2::Instance* ]]; then echo i-ours
       else echo vpc-1; fi ;;
     cloudformation:delete-stack) if [[ -e "$A/stack-ok" ]]; then rm -rf "$A"/role/box-* "$A"/profile/box-* "$A/vpc"; fi ;;
@@ -175,6 +180,13 @@ stack_account stackfails; run
 check "delete fails, the watermark is not the name: its roles go, another's stays" "$(names_in role)" "lowkey-role "
 has "delete fails: the stack is named" "Left: CloudFormation stack box-stack"; hasnt "delete fails: not removed" "Deployment lowkey removed"
 hasnt "delete fails: another's role is not called left" "lowkey-role"
+hasnt "delete fails: no raw JSON on the screen" '"Return"'
+hasnt "delete fails, no load balancer: none is named" "Left: load balancer"
+stack_account costly; printf 'AWS::ElasticLoadBalancingV2::LoadBalancer\tarn:lb-1\nAWS::CloudFront::Distribution\tE123\nAWS::CloudFront::Distribution\tNone\n' > "$A/costly"; run
+has "delete fails: the load balancer is named" "Left: load balancer arn:lb-1"; has "delete fails: the CloudFront site is named" "Left: CloudFront site E123"
+hasnt "delete fails: one that was never made is not named" "CloudFront site None"
+stack_account costlyfails; touch "$A/costly-fails"; run
+has "delete fails, the stack cannot be read: says so" "Could not check: the load balancer and the CloudFront site of stack box-stack"
 stack_account oldstack; echo $'Name\tx' > "$A/role/box-security-enable-role"; run
 has "a stack from before the tags: its role is named" "Left: IAM role box-security-enable-role"
 for ok in yes no; do
@@ -192,6 +204,14 @@ stack_account sharedvpc; printf 'i-ours\tlowkey\ni-theirs\tlowkey\n' > "$A/insta
 check "another machine in the VPC, same watermark: not terminated" "$(cat "$A/terminated" 2>/dev/null)" ""
 check "another machine in the VPC: the roles stay" "$(names_in role)" "box-role box-security-enable-role lowkey-role "
 has "another machine in the VPC: the roles are named" "Left: IAM role box-role"
+
+echo "The exit code"
+for left in no yes; do
+  account "exit-$left"; one_deployment one one-vpc; [[ "$left" == no ]] || touch "$A/vpc-stays"
+  ( for f in use_terminal_when_piped show_banner preflight discover_deployments select_targets confirm_destruction offer_state_cleanup; do eval "$f() { :; }"; done
+    NOT_REMOVED=0; set -e; main ) > /dev/null 2>&1; code=$?
+  check "something is left (${left}): the exit code" "$code" "$([[ "$left" == yes ]] && echo 1 || echo 0)"
+done
 
 echo "The templates"
 CFN="$REPO_ROOT/deploy/cloudformation"
