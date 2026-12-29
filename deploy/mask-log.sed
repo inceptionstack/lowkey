@@ -83,6 +83,14 @@ G
 }
 s/\n[^\n]*$//
 
+# Note in the hold space, on a line of its own, that this line may have a login:
+# the rules below can hide the "@" of user:password@host. Used by the last rule.
+/:[^[:space:]"\x27\/]*@/{
+  x
+  s/$/\n@/
+  x
+}
+
 s/^[[:space:]]*[A-Za-z0-9+\/]{40,}=*[[:space:]]*$/***/
 
 # Links: user:password@host, then all after "?", then "#name=value".
@@ -94,8 +102,6 @@ s/(:(\\?\/){2})[^\/[:space:]"\x27]*@/\1***@/g
 s/(:(\\?\/){2}[^[:space:]"\x27<>?#]*\?)[^[:space:]"\x27<>]+/\1***/g
 s/(:(\\?\/){2}[^[:space:]"\x27<>#]*#)[^[:space:]"\x27<>]*(=|%3D)[^[:space:]"\x27<>]*/\1***/Ig
 s/((hooks\.slack\.com\/services|discord(app)?\.com\/api\/webhooks)\/)[^[:space:]"\x27]+/\1***/g
-# In user:password@host with no scheme, first the part of the password before "sig=".
-s/((^|[[:space:]"\x27(=]|\x01:)[^[:space:]"\x27(=:\/@\x01]+:)[^[:space:]"\x27\/@]*([^A-Za-z]sig(nature)?(=|%3D)[^[:space:]"\x27\/@]*@)/\1***\3/Ig
 s/((^|[^A-Za-z])sig(nature)?(=|%3D))[^[:space:]"&]+/\1***/Ig
 
 # Secrets by shape.
@@ -122,30 +128,26 @@ s/(secret)\x02([[:space:]]+[A-Za-z0-9_.\/-]+ (was |is )?(not found|does not exis
 s/(Exception|Error|Providers|ClientTokenId):/\1\x01:/g
 s/\x02([A-Za-z0-9_-]*:[[:space:]]+([a-z]+(exception|error|failure)|(access|permission) ?denied|no (such|space|valid)|(command )?not (found|authorized)|connect(ion)?|timed? ?out|unable|cannot|could not|failed|invalid|expected|must|missing|required|unauthorized|forbidden|curl|killed|authentication token\x02? manipulation|read-only|is a directory)\b)/\1/Ig
 
-# user:password@host with no scheme, and such a name in the password: the part before
-# the name is hidden here, the part behind it by the rules below.
-/(authorization|cookie)\x02/I!s/((^|[[:space:]"\x27(=]|\x01:)[^[:space:]"\x27(=:\/@\x01]+:)[^[:space:]"\x27\/@\x02]*(\x02[^[:space:]"\x27\/@]*@)/\1***\3/g
-
 # A name at the end of a line: remember what is open for the next one.
 /\x02[A-Za-z0-9_\x02-]*[\\"\x27]*[[:space:]]*[:=][[:space:]]*[[(][[:space:]]*$/{
   x
-  s/.*/L/
+  s/[^\n]*/L/
   x
 }
 /\x02[A-Za-z0-9_\x02-]*["\x27]?[[:space:]]*:[[:space:]]*[|>][-+0-9]*[[:space:]]*$/{
-  h
   x
-  s/^([[:space:]]*).*/B\1/
+  G
+  s/^[^\n]*(\n@)?\n([[:space:]]*).*/B\2\1/
   x
 }
 /\x02[A-Za-z0-9_\x02-]*["\x27],?[[:space:]]*$|name["\x27]?:[[:space:]]*[^[:space:]]*\x02[A-Za-z0-9_\x02-]*["\x27]?,?[[:space:]]*$/I{
   x
-  s/.*/Q/
+  s/[^\n]*/Q/
   x
 }
 /\x02[A-Za-z0-9_\x02-]*[\\"\x27]*[[:space:]]*:[[:space:]]*["\x27]?[[:space:]]*$|--[A-Za-z0-9\x02-]*\x02[A-Za-z-]*[[:space:]=]+\\$/{
   x
-  s/.*/N/
+  s/[^\n]*/N/
   x
 }
 
@@ -185,4 +187,15 @@ s/(Exception|Error|Providers|ClientTokenId)\x01:/\1:/g
 s/(^|[[:space:]"\x27(=])[^[:space:]"\x27(=:\/@\x01]+:[^[:space:]"\x27\/@]+@([A-Za-z]|([0-9]+\.){3}[0-9])/\1***@\2/g
 
 s/[\x01\x02]//g
+
+# With a word like "token=" in the password, the rules above hid only its end: hide
+# the start too. Last, and it only takes text away, so no other rule can miss a name.
+x
+/\n@$/{
+  s/\n@$//
+  x
+  s/((^|[[:space:]"\x27(=])([^[:space:]"\x27(=:\/@]+:|\*\*\*@))[^[:space:]"\x27\/]*\*\*\*/\1***/g
+  x
+}
+x
 # end of rules

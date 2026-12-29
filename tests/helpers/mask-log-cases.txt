@@ -101,3 +101,11 @@ hide	log:Authorization:user=a@b.com, response LEAKaaaa
 hide	Server=tcp:srv,1433;UID=sa@srv;Password="LEAKaaaa pass"
 hide	u:p=x@db_password: LEAKaaaa
 hide	u:p=x@db,password:\nLEAKaaaa0
+hide	login admin:LEAKaaaa-bearer=x9@db.internal
+hide	dsn="admin:LEAKaaaa.token=x9@db.internal" failed
+hide	dial admin:p@LEAKaaaa-token=x9@db.internal
+hide	dial admin:LEAKaaaa-token=x9@db.internal password: |\n  LEAKtwo\n  LEAKthree
+hide	dial admin:LEAKaaaa-token=x9@db.internal token:\nLEAKtwo
+hide	dial admin:LEAKaaaa-token=x9@db.internal tokens: [\n  LEAKtwo,\n  LEAKthree
+keep	npm error notarget No matching version found for token-cli@1.2.3, wanted by app:token-cli@^1.2.0
+keep	pull docker.io/library/node:22@sha256:abc failed: token service: HTTP 503
