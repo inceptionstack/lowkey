@@ -24,7 +24,7 @@ source "${SCRIPT_DIR}/../common.sh"
 # box from before options were remembered: as in the service unit, but not its
 # region. A re-run could have moved that to us-east-1.
 unit_option() { sed -n "s/^ExecStart=.* --$1 \([^ ]*\).*/\1/p" /etc/systemd/system/bedrockify.service 2>/dev/null || true; }
-PACK_ARG_REGION="$(pack_option_get bedrockify region "")"
+PACK_ARG_REGION="$(pack_config_get region "")"   # empty → pack_region
 PACK_ARG_PORT="$(pack_option_get bedrockify bedrockify_port "$(unit_option port)")"
 PACK_ARG_MODEL="$(pack_option_get bedrockify model "$(unit_option model)")"
 PACK_ARG_EMBED_MODEL="$(pack_option_get bedrockify embed_model "$(unit_option embed-model)")"
@@ -61,7 +61,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-REGION="${PACK_ARG_REGION:-$(pack_region_default)}"
+REGION="$(pack_region bedrockify "${PACK_ARG_REGION}")"
 PORT="${PACK_ARG_PORT:-8090}"
 MODEL="${PACK_ARG_MODEL:-us.anthropic.claude-sonnet-4-6}"
 EMBED_MODEL="${PACK_ARG_EMBED_MODEL:-amazon.titan-embed-text-v2:0}"

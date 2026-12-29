@@ -20,8 +20,8 @@ source "${SCRIPT_DIR}/../common.sh"
 # ── Defaults ──────────────────────────────────────────────────────────────────
 # pack_option_get: not given on this run → as on the last run (common.sh). On a
 # box from before options were remembered: the model in Hermes' own config.
-PACK_ARG_REGION="$(pack_option_get hermes region "")"
-PACK_ARG_MODEL="$(pack_option_get hermes hermes_model "$(sed -n 's/^  default: "\(.*\)"$/\1/p' "${HOME}/.hermes/config.yaml" 2>/dev/null | head -1 || true)")"
+PACK_ARG_REGION="$(pack_config_get region "")"   # empty → pack_region
+PACK_ARG_MODEL="$(pack_option_get hermes hermes_model "$(sed -n 's/^  default: *"\{0,1\}\([^" ]*\).*/\1/p' "${HOME}/.hermes/config.yaml" 2>/dev/null | head -1 || true)")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -52,7 +52,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-REGION="${PACK_ARG_REGION:-$(pack_region_default)}"
+REGION="$(pack_region hermes "${PACK_ARG_REGION}")"
 MODEL="${PACK_ARG_MODEL:-us.anthropic.claude-sonnet-4-6}"
 
 pack_banner "hermes"

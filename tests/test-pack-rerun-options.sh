@@ -35,7 +35,7 @@ box() {
   # In the pack's own directory: install.sh finds common.sh from there.
   { sed -n '1,/^pack_banner\|^step /p' "${dir}/install.sh" | sed '$d'
     echo "pack_options_done"; } > "${dir}/options-part.sh"
-  sed -n '/^pack_options_save /,/[^\\]$/p' "${dir}/install.sh" > "${dir}/save-part.sh"
+  awk '/^pack_options_save /{on=1} on{print} on && !/\\$/{exit}' "${dir}/install.sh" > "${dir}/save-part.sh"
   mkdir -p "${HOME}"
   ( export PACK_CONFIG="${TMP}/config.json" VARS="${vars}" SAVE="${dir}/save-part.sh" ETC="${ETC:-}" MACHINE="${MACHINE:-}"
     pack_options_done() {
@@ -98,6 +98,17 @@ is "AWS_DEFAULT_REGION of the shell goes first" "$(AWS_DEFAULT_REGION=eu-west-2 
 new_box; mkdir -p "${HOME}/.hermes"; MACHINE=us-west-2
 sed 's/${MODEL}/old.model/; s/${REGION}/us-west-2/' "${REPO_ROOT}/packs/hermes/resources/hermes-config.yaml.tpl" > "${HOME}/.hermes/config.yaml"
 is "hermes: the model in its own config" "$(box hermes "REGION MODEL")" "us-west-2 old.model"
+rm -rf "${HOME}/.lowkey"; printf 'model:\n  default: hermes.wrote.this\n' > "${HOME}/.hermes/config.yaml"
+is "hermes: ... also when Hermes wrote it without quotes" "$(box hermes MODEL)" "hermes.wrote.this"
+# An older pack took us-east-1 by itself and remembered it.
+new_box; config '{"region":"us-east-1"}'; box claude-code REGION >/dev/null; reboot; ETC=us-west-2
+is "a remembered us-east-1 stays: it can be a choice" "$(box claude-code REGION)" "us-east-1"
+said "set up with us-west-2" && pass "... with a warning that names the box's region" || fail "a remembered us-east-1 stays silently"
+is "an empty --region counts as not given" "$(box claude-code REGION --region "")" "us-east-1"
+new_box
+if (unset HOME; bash -euo pipefail -c "source '${TMP}/packs/common.sh'; pack_options_file x" | grep -q '^/.*/.lowkey/packs/x/'); then
+  pass "HOME not set: the options file is in the user's home"
+else fail "HOME not set breaks the remembered options"; fi
 
 header "OpenClaw: LiteLLM, API keys and the gateway token"
 OC="MODEL_MODE LITELLM_URL LITELLM_KEY LITELLM_MODEL GW_PORT GW_TOKEN"
@@ -111,12 +122,15 @@ else pass "no key, token or URL password in the remembered options"; fi
 is "the remembered options are private (mode 600)" "$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode)[-3:])' "${HOME}/.lowkey/packs/openclaw/install-options.json")" "600"
 is "another LiteLLM server does not get the old key" "$(box openclaw "LITELLM_URL LITELLM_KEY" --litellm-url http://other:4000)" "http://other:4000 -"
 is "a new key alone goes to the same server" "$(box openclaw "LITELLM_URL LITELLM_KEY" --litellm-key KEY2)" "http://u:pw@proxy:4000 KEY2"
+is "the same server with a slash at the end keeps its key" "$(box openclaw LITELLM_KEY --litellm-url http://u:pw@proxy:4000/)" "KEY1"
 is "--model-mode bedrock wins" "$(box openclaw "MODEL_MODE LITELLM_KEY" --model-mode bedrock)" "bedrock -"
 is "--token wins" "$(box openclaw GW_TOKEN --token TOKEN2)" "TOKEN2"
 new_box; openclaw_config us-west-2 4001 TOKEN1 litellm http://proxy:4000 KEY1 my-model ""
 is "old LiteLLM box, nothing remembered: as in OpenClaw's config" "$(box openclaw "${OC}")" "litellm http://proxy:4000 KEY1 my-model 4001 TOKEN1"
 new_box; openclaw_config us-west-2 3001 TOKEN1 api-key "" "" x PKEY
 is "old API key box, nothing remembered: as in OpenClaw's config" "$(box openclaw "MODEL_MODE PROVIDER_KEY")" "api-key PKEY"
+sed -i.bak 's/"apiKey": "PKEY"/"baseUrl": "https:\/\/proxy", &/' "${HOME}/.openclaw/openclaw.json"
+is "a key for another Anthropic server is not used" "$(box openclaw PROVIDER_KEY)" "-"
 new_box; openclaw_config us-west-2 3001 TOKEN1 bedrock "" "" x ""
 is "old Bedrock box" "$(box openclaw "MODEL_MODE GW_PORT GW_TOKEN LITELLM_KEY PROVIDER_KEY")" "bedrock 3001 TOKEN1 - -"
 new_box; mkdir -p "${HOME}/.openclaw"; echo '{ not json' > "${HOME}/.openclaw/openclaw.json"
@@ -134,12 +148,23 @@ if grep -q 'abc_D' <<< "$(remembered roundhouse)"; then fail "the bot token is i
 mkdir -p "${HOME}/.roundhouse"; printf 'X="1"\nTELEGRAM_BOT_TOKEN="12:abc_D-e"\n' > "${HOME}/.roundhouse/.env"
 is "a token given directly comes from Roundhouse's own file" "$(box roundhouse "${RH}")" "12:abc_D-e - me my.model"
 is "a new secret wins" "$(box roundhouse "${RH}" --telegram-bot-token-secret other/bot)" "- other/bot me my.model"
+# Its region: Roundhouse itself writes us-east-1 when .env names none.
+RH_WRITE="$(sed -n '/^( umask 077$/,/)$/p' "${REPO_ROOT}/packs/roundhouse/install.sh")"
+rh_file() { mkdir -p "${HOME}/.roundhouse"; printf '%s\n' "$@" > "${HOME}/.roundhouse/.env"; }
+new_box; ETC=us-west-2; rh_file 'TELEGRAM_BOT_TOKEN="12:abc_D-e"' 'ALLOWED_USERS="me,you"' 'AWS_REGION="us-east-1"' 'AWS_DEFAULT_REGION="us-east-1"' 'MINE="x y"'
+is "old box: token and user from .env, and the region the box was set up with" "$(box roundhouse "PACK_ARG_TELEGRAM_BOT_TOKEN PACK_ARG_TELEGRAM_USER REGION")" "12:abc_D-e me us-west-2"
+( set -euo pipefail; REGION=us-west-2; RH_ENV="${HOME}/.roundhouse/.env"; eval "${RH_WRITE}" )
+is "... which is written to .env, the rest kept" "$(tr '\n' ' ' < "${HOME}/.roundhouse/.env")" 'TELEGRAM_BOT_TOKEN="12:abc_D-e" ALLOWED_USERS="me,you" MINE="x y" AWS_DEFAULT_REGION="us-west-2" AWS_REGION="us-west-2" '
+is "a region changed there by hand stays" "$(rh_file 'AWS_REGION="eu-west-1"'; box roundhouse REGION)" "eu-west-1"
+is "--region wins" "$(box roundhouse REGION --region us-east-2)" "us-east-2"
+new_box; ( set -euo pipefail; REGION=us-west-2; RH_ENV="${HOME}/.roundhouse/.env"; eval "${RH_WRITE}" )
+is "new box: .env is private" "$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode)[-3:])' "${HOME}/.roundhouse/.env")" "600"
 
 header "No pack takes us-east-1 on its own"
 if grep -nE 'pack_(config|option)_get .*region.*us-east-1' "${REPO_ROOT}"/packs/*/install.sh; then
-  fail "a pack above falls back to us-east-1 without a word: use pack_region_default"
+  fail "a pack above falls back to us-east-1 without a word: use pack_region"
 else
-  pass "every pack's region comes from the run, the last run, or pack_region_default"
+  pass "every pack's region comes from the run, the last run, or pack_region"
 fi
 
 printf "\n  ${GREEN}Passed:${NC} %d  ${RED}Failed:${NC} %d\n\n" "${PASS}" "${FAIL}"

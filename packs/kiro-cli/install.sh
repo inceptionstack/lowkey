@@ -27,7 +27,7 @@ source "${SCRIPT_DIR}/../common.sh"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 # pack_option_get: not given on this run → as on the last run (common.sh).
-PACK_ARG_REGION="$(pack_option_get kiro-cli region "")"
+PACK_ARG_REGION="$(pack_config_get region "")"   # empty → pack_region
 PACK_ARG_FROM_SECRET="$(pack_config_get from-secret "")"
 # Hidden legacy flag: accepted but discouraged (argv-leak risk).
 PACK_ARG_API_KEY="$(pack_config_get kiro-api-key "")"
@@ -108,7 +108,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-REGION="${PACK_ARG_REGION:-$(pack_region_default)}"
+REGION="$(pack_region kiro-cli "${PACK_ARG_REGION}")"
 
 # Mutex: can't use both auth paths — treat as bad-args (exit 2) to match
 # the style of the rest of the parser.

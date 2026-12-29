@@ -1081,7 +1081,7 @@ box_run() {
     PACK_ARG_KIROCREW_HOME=""; PACK_ARG_PROFILE=""; PACK_ARG_TG_BOT_TOKEN=""; PACK_ARG_TG_USER_ID=""
     PACK_ARG_HARNESS=""; PACK_ARG_HARNESS_ACCESS=""; PACK_ARG_HARNESS_MODEL=""; PACK_ARG_CODEX_REGION=""
     pack_machine_region() { echo "${BOX_REGION:-us-east-1}"; }
-    pack_region_default() { echo us-east-1; }
+    pack_region() { echo us-east-1; }
     eval "$1"
     kirocrew_options_resolve
     REGION="${PACK_ARG_REGION}"

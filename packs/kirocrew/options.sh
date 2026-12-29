@@ -112,7 +112,7 @@ kirocrew_options_resolve() {
     PACK_ARG_REGION="$(pack_option_remembered "${pack}" region)"
     PACK_ARG_REGION="${PACK_ARG_REGION:-$(kirocrew_region_in_effect)}"
     [[ -z "${PACK_ARG_REGION}" ]] || KIROCREW_OPTIONS_KEPT+=" region=${PACK_ARG_REGION}"
-    PACK_ARG_REGION="${PACK_ARG_REGION:-$(pack_region_default)}"
+    PACK_ARG_REGION="${PACK_ARG_REGION:-$(pack_region "${pack}" "")}"
   fi
 
   # The profile is remembered and shown, not applied again: the builder

@@ -128,8 +128,8 @@ source "${SCRIPT_DIR}/../common.sh"
 
 # ── Read config from bootstrap dispatcher ─────────────────────────────────────
 # not given on this run → as on the last run, which pack_options_save (below) remembers
-REGION="$(pack_option_get my-agent region "")"
-REGION="${REGION:-$(pack_region_default)}"
+REGION="$(pack_config_get region "")"
+REGION="$(pack_region my-agent "$REGION")"
 MODEL="$(pack_option_get my-agent model "us.anthropic.claude-sonnet-4-6-v1")"
 BEDROCKIFY_PORT="$(pack_option_get my-agent bedrockify_port "8090")"
 
@@ -192,7 +192,7 @@ write_done_marker "my-agent"
 | `pack_config_get "key" "default"` | Read from bootstrap config JSON |
 | `pack_option_get PACK "key" "default"` | The same, else the value of the last run |
 | `pack_options_save PACK key value ...` | Remember this run's options (mode 600, no secrets) |
-| `pack_region_default` | The region when none was given or remembered |
+| `pack_region PACK "$given"` | The region: given, else of the last run, else of this box |
 | `check_bedrockify_health PORT` | Verify bedrockify is running |
 
 ---

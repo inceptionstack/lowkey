@@ -25,6 +25,7 @@ source "${SCRIPT_DIR}/../common.sh"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 # pack_option_get: not given on this run → as on the last run (common.sh).
+PACK_ARG_REGION="$(pack_config_get region "")"   # empty → .env, then pack_region (below)
 PACK_ARG_TELEGRAM_BOT_TOKEN="$(pack_config_get telegram_bot_token "")"
 PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET="$(pack_config_get telegram_bot_token_secret "")"
 PACK_ARG_TELEGRAM_USER="$(pack_option_get roundhouse telegram_user "")"
@@ -43,6 +44,7 @@ Options:
   --telegram-bot-token-secret  AWS Secrets Manager secret id containing the token
   --telegram-user              Telegram username for pairing (without @)
   --model                      AI model ID (default: us.anthropic.claude-sonnet-4-6)
+  --region                     AWS region for Bedrock (default: this box's region)
   --skip-telemetron            Skip the telemetron metrics sidecar
   --help                       Show this help message
 
@@ -68,6 +70,9 @@ while [[ $# -gt 0 ]]; do
     --telegram-user)
       [[ $# -gt 1 ]] || { echo "ERROR: --telegram-user requires a value" >&2; exit 1; }
       PACK_ARG_TELEGRAM_USER="$2"; shift 2 ;;
+    --region)
+      [[ $# -gt 1 ]] || { echo "ERROR: --region requires a value" >&2; exit 1; }
+      PACK_ARG_REGION="$2"; shift 2 ;;
     --model)
       [[ $# -gt 1 ]] || { echo "ERROR: --model requires a value" >&2; exit 1; }
       PACK_ARG_MODEL="$2"; shift 2 ;;
@@ -78,13 +83,24 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# No token and no secret given: the secret of the last run (its name is
-# remembered, never the token), else the token in Roundhouse's own .env.
+# Not given on this run and not remembered: as in Roundhouse's own .env. The
+# token's secret is remembered by its name, the token itself never.
+RH_ENV="${HOME}/.roundhouse/.env"
+rh_env() { sed -n "s/^$1=\"\{0,1\}\([A-Za-z0-9_:-]*\).*/\1/p" "${RH_ENV}" 2>/dev/null | head -1 || true; }
 if [[ -z "${PACK_ARG_TELEGRAM_BOT_TOKEN}${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" ]]; then
   PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET="$(pack_option_remembered roundhouse from-secret)"
-  [[ -n "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" ]] \
-    || PACK_ARG_TELEGRAM_BOT_TOKEN="$(sed -n 's/^TELEGRAM_BOT_TOKEN="\{0,1\}\([0-9]*:[A-Za-z0-9_-]*\)"\{0,1\}$/\1/p' "${HOME}/.roundhouse/.env" 2>/dev/null | head -1 || true)"
+  [[ -n "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" ]] || PACK_ARG_TELEGRAM_BOT_TOKEN="$(rh_env TELEGRAM_BOT_TOKEN)"
 fi
+PACK_ARG_TELEGRAM_USER="${PACK_ARG_TELEGRAM_USER:-$(rh_env ALLOWED_USERS)}"
+# A region changed there by hand stays. us-east-1 on a box that remembers no
+# region is not a choice: Roundhouse wrote it, whatever the box's region was.
+if [[ -z "${PACK_ARG_REGION}" ]]; then
+  rh_region="$(rh_env AWS_REGION)"
+  if [[ "${rh_region}" != "us-east-1" || -n "$(pack_option_remembered roundhouse region)" ]]; then
+    PACK_ARG_REGION="${rh_region}"
+  fi
+fi
+REGION="$(pack_region roundhouse "${PACK_ARG_REGION}")"
 
 # ── Resolve Telegram bot token ────────────────────────────────────────────────
 step "Resolving Telegram bot token"
@@ -96,7 +112,7 @@ if [[ -n "${PACK_ARG_TELEGRAM_BOT_TOKEN}" ]]; then
   ok "Token provided directly"
 elif [[ -n "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" ]]; then
   TELEGRAM_TOKEN=$(aws secretsmanager get-secret-value \
-    --secret-id "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" \
+    --secret-id "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" --region "${REGION}" \
     --query 'SecretString' --output text 2>/tmp/rh-sm-err.$$) || true
   if [[ -z "$TELEGRAM_TOKEN" || "$TELEGRAM_TOKEN" == "None" ]]; then
     sm_err=$(cat /tmp/rh-sm-err.$$ 2>/dev/null)
@@ -151,6 +167,13 @@ SETUP_ARGS=(
   --provider amazon-bedrock
 )
 
+# Roundhouse writes us-east-1 into .env unless a region is in it already.
+( umask 077
+  mkdir -p "${RH_ENV%/*}"
+  { grep -vE '^AWS_(DEFAULT_)?REGION=' "${RH_ENV}" 2>/dev/null || true
+    printf 'AWS_DEFAULT_REGION="%s"\nAWS_REGION="%s"\n' "${REGION}" "${REGION}"; } > "${RH_ENV}.new"
+  mv -f "${RH_ENV}.new" "${RH_ENV}" )
+
 TELEGRAM_BOT_TOKEN="${TELEGRAM_TOKEN}" roundhouse setup "${SETUP_ARGS[@]}"
 
 ok "Roundhouse setup complete"
@@ -176,7 +199,7 @@ else
 fi
 install_aws_toolkit_skills "${PACK_SKILLS_DIR}"
 
-pack_options_save roundhouse telegram_user "${PACK_ARG_TELEGRAM_USER}" model "${PACK_ARG_MODEL}" \
+pack_options_save roundhouse region "${REGION}" telegram_user "${PACK_ARG_TELEGRAM_USER}" model "${PACK_ARG_MODEL}" \
   from-secret "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" skip-telemetron "${PACK_ARG_SKIP_TELEMETRON}"
 write_done_marker "roundhouse"
 printf "\n[PACK:roundhouse] INSTALLED — Telegram bot connected (systemd: roundhouse)\n"

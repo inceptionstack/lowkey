@@ -35,7 +35,7 @@ case "${OC_PRIMARY}" in
   litellm/*)   OC_MODE="litellm"; OC_LITELLM_MODEL="${OC_PRIMARY#litellm/}" ;;
   anthropic/*) OC_MODE="api-key" ;;
 esac
-PACK_ARG_REGION="$(pack_option_get openclaw region "")"
+PACK_ARG_REGION="$(pack_config_get region "")"   # empty → pack_region
 PACK_ARG_MODEL="$(pack_option_get openclaw model "us.anthropic.claude-sonnet-4-6")"
 PACK_ARG_PORT="$(pack_option_get openclaw gw_port "$(oc_config .gateway.port)")"
 PACK_ARG_TOKEN="$(pack_config_get gw_token "")"
@@ -95,7 +95,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-REGION="${PACK_ARG_REGION:-$(pack_region_default)}"
+REGION="$(pack_region openclaw "${PACK_ARG_REGION}")"
 MODEL="${PACK_ARG_MODEL}"
 GW_PORT="${PACK_ARG_PORT:-3001}"
 GW_TOKEN="${PACK_ARG_TOKEN:-$(oc_config .gateway.auth.token)}"
@@ -109,12 +109,14 @@ case "${MODEL_MODE}" in
     oc_litellm_url="$(oc_config .models.providers.litellm.baseUrl)"
     LITELLM_URL="${LITELLM_URL:-${oc_litellm_url}}"
     # The key in the config goes only to the server it was given for.
-    [[ -n "${LITELLM_KEY}" || "${LITELLM_URL}" != "${oc_litellm_url}" ]] \
+    [[ -n "${LITELLM_KEY}" || "${LITELLM_URL%/}" != "${oc_litellm_url%/}" ]] \
       || LITELLM_KEY="$(oc_config .models.providers.litellm.apiKey)"
     [[ -n "${LITELLM_URL}" && -n "${LITELLM_KEY}" ]] \
       || warn "litellm mode needs --litellm-url and --litellm-key, and this run has not got both: OpenClaw will use Amazon Bedrock" ;;
   api-key)
-    PROVIDER_KEY="${PROVIDER_KEY:-$(oc_config .models.providers.anthropic.apiKey)}"
+    # Only a key for Anthropic itself: this pack writes no other server for it.
+    [[ -n "${PROVIDER_KEY}" || -n "$(oc_config .models.providers.anthropic.baseUrl)" ]] \
+      || PROVIDER_KEY="$(oc_config .models.providers.anthropic.apiKey)"
     [[ -n "${PROVIDER_KEY}" ]] \
       || warn "api-key mode needs --provider-key, and this run has not got it: OpenClaw will use Amazon Bedrock" ;;
 esac
@@ -338,14 +340,14 @@ if [[ ! -f "${CONFIG_GEN}" ]]; then
   fail "config-gen.py not found at ${CONFIG_GEN}"
 fi
 
-GW_TOKEN_ENV="${GW_TOKEN}" LITELLM_KEY_ENV="${LITELLM_KEY}" PROVIDER_KEY_ENV="${PROVIDER_KEY}" \
+GW_TOKEN_ENV="${GW_TOKEN}" LITELLM_URL_ENV="${LITELLM_URL}" LITELLM_KEY_ENV="${LITELLM_KEY}" PROVIDER_KEY_ENV="${PROVIDER_KEY}" \
 python3 "${CONFIG_GEN}" \
   "${REGION}"        \
   "${MODEL}"         \
   "${GW_PORT}"       \
   ""                 \
   "${MODEL_MODE}"    \
-  "${LITELLM_URL}"   \
+  ""                 \
   ""                 \
   "${LITELLM_MODEL}" \
   ""

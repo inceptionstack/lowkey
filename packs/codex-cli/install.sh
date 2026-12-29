@@ -28,7 +28,7 @@ CODEX_CLI_VERSION="${CODEX_CLI_VERSION:-0.180.0}"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 # pack_option_get: not given on this run → as on the last run (common.sh).
-PACK_ARG_REGION="$(pack_option_get codex-cli region "")"
+PACK_ARG_REGION="$(pack_config_get region "")"   # empty → pack_region
 PACK_ARG_MODEL="$(pack_option_get codex-cli model "gpt-5.4")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
@@ -76,7 +76,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-REGION="${PACK_ARG_REGION:-$(pack_region_default)}"
+REGION="$(pack_region codex-cli "${PACK_ARG_REGION}")"
 MODEL="${PACK_ARG_MODEL}"
 
 # ── Guard against Bedrock model IDs leaking in via CFN's DefaultModel ────────────────────────────────────

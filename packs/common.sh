@@ -208,9 +208,10 @@ _pack_steps_begin() {
 # passes only names, ids and choices, and a key that looks like a secret is
 # refused here as well.
 
-# pack_options_file PACK — path of PACK's remembered options.
+# pack_options_file PACK — path of PACK's remembered options. cloud-init can
+# start a pack with HOME unset.
 pack_options_file() {
-  printf '%s\n' "${HOME}/.lowkey/packs/$1/install-options.json"
+  printf '%s\n' "${HOME:-$(getent passwd "$(id -u)" | cut -d: -f6)}/.lowkey/packs/$1/install-options.json"
 }
 
 # pack_option_remembered PACK KEY — the remembered value, or nothing.
@@ -255,11 +256,22 @@ pack_machine_region() {
   if [[ "${region}" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; then echo "${region}"; fi
 }
 
-# pack_region_default — the region for a run that was given none and remembers
-# none (a box from before options were remembered). Says on stderr which one it
-# took and why: us-east-1 is never taken silently.
-pack_region_default() {
-  local region="${AWS_DEFAULT_REGION:-}" from="AWS_DEFAULT_REGION"
+# pack_region PACK GIVEN — the region for this run: GIVEN (from the command line
+# or PACK_CONFIG), else the remembered one, else (a box from before options were
+# remembered) the one the box was set up with, else the machine's own. us-east-1
+# is never taken silently: what was not given or remembered is said on stderr.
+pack_region() {
+  local region="$2" from box
+  if [[ -n "${region}" ]]; then printf '%s\n' "${region}"; return 0; fi
+  region="$(pack_option_remembered "$1" region)"
+  if [[ -n "${region}" ]]; then
+    # An older pack took us-east-1 by itself and then remembered it.
+    box="$(pack_region_in_effect)"
+    [[ "${region}" != "us-east-1" || "${box:-us-east-1}" == "us-east-1" ]] \
+      || warn "Keeping us-east-1 from the last run, but this box was set up with ${box}. If you did not choose us-east-1: --region ${box}" >&2
+    printf '%s\n' "${region}"; return 0
+  fi
+  region="${AWS_DEFAULT_REGION:-}"; from="AWS_DEFAULT_REGION"
   [[ -n "${region}" ]] || { region="$(pack_region_in_effect)"; from="the region this box was set up with"; }
   [[ -n "${region}" ]] || { region="$(pack_machine_region)"; from="the region this machine is in"; }
   if [[ -n "${region}" ]]; then
