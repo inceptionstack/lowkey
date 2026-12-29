@@ -62,10 +62,10 @@ require_cmd curl
 
 # ── Install Hermes ─────────────────────────────────────────────────────────────
 # Pin to tested version for reproducibility — update deliberately
-HERMES_VERSION="v1.0.8"
+HERMES_VERSION="v1.1.1"
 # The commit the release tag points at (not the tag object's own id: a raw
 # file URL answers 404 for that).
-HERMES_COMMIT="a6a705983d77be85fa50121eb5f7768f4f6c321d"
+HERMES_COMMIT="4f19896848cf7d09d934ec99c12f1c2e6c7de6ec"
 
 step "Installing Hermes Agent ${HERMES_VERSION}"
 
