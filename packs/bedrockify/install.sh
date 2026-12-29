@@ -116,11 +116,13 @@ if sudo systemctl is-active bedrockify &>/dev/null; then
   sudo systemctl stop bedrockify
 fi
 
-sudo bedrockify install-daemon \
+# The options go before the command: bedrockify reads none that stand after it
+# and then takes its own defaults, us-east-1 among them.
+sudo bedrockify \
   --region   "${REGION}"      \
   --model    "${MODEL}"       \
   --embed-model "${EMBED_MODEL}" \
-  --port     "${PORT}"
+  --port     "${PORT}" install-daemon
 
 ok "Daemon installed"
 

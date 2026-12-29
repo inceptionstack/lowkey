@@ -28,7 +28,7 @@ source "${SCRIPT_DIR}/../common.sh"
 PACK_ARG_REGION="$(pack_config_get region "")"   # empty → .env, then pack_region (below)
 PACK_ARG_TELEGRAM_BOT_TOKEN="$(pack_config_get telegram_bot_token "")"
 PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET="$(pack_config_get telegram_bot_token_secret "")"
-PACK_ARG_TELEGRAM_USER="$(pack_option_get roundhouse telegram_user "")"
+PACK_ARG_TELEGRAM_USER="$(pack_config_get telegram_user "")"
 PACK_ARG_MODEL="$(pack_option_get roundhouse model "us.anthropic.claude-sonnet-4-6")"
 PACK_ARG_SKIP_TELEMETRON="$(pack_option_get roundhouse "skip-telemetron" "false")"
 
@@ -86,16 +86,19 @@ done
 # Not given on this run and not remembered: as in Roundhouse's own .env. The
 # token's secret is remembered by its name, the token itself never.
 RH_ENV="${HOME}/.roundhouse/.env"
-rh_env() { sed -n "s/^$1=\"\{0,1\}\([A-Za-z0-9_:-]*\).*/\1/p" "${RH_ENV}" 2>/dev/null | head -1 || true; }
+[[ ! -e "${RH_ENV}" || -r "${RH_ENV}" ]] || fail "Cannot read ${RH_ENV}: run this pack as the user who owns it"
+rh_env() { sed -n "s/^$1=[\"']\{0,1\}\([A-Za-z0-9_:, -]*\).*/\1/p" "${RH_ENV}" 2>/dev/null | head -1 || true; }
 if [[ -z "${PACK_ARG_TELEGRAM_BOT_TOKEN}${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" ]]; then
   PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET="$(pack_option_remembered roundhouse from-secret)"
   [[ -n "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" ]] || PACK_ARG_TELEGRAM_BOT_TOKEN="$(rh_env TELEGRAM_BOT_TOKEN)"
 fi
+# All users in .env, also one added since the install.
 PACK_ARG_TELEGRAM_USER="${PACK_ARG_TELEGRAM_USER:-$(rh_env ALLOWED_USERS)}"
+PACK_ARG_TELEGRAM_USER="${PACK_ARG_TELEGRAM_USER:-$(pack_option_remembered roundhouse telegram_user)}"
 # A region changed there by hand stays. us-east-1 on a box that remembers no
 # region is not a choice: Roundhouse wrote it, whatever the box's region was.
 if [[ -z "${PACK_ARG_REGION}" ]]; then
-  rh_region="$(rh_env AWS_REGION)"
+  rh_region="$(rh_env AWS_REGION)"; rh_region="${rh_region:-$(rh_env AWS_DEFAULT_REGION)}"
   if [[ "${rh_region}" != "us-east-1" || -n "$(pack_option_remembered roundhouse region)" ]]; then
     PACK_ARG_REGION="${rh_region}"
   fi
@@ -112,7 +115,7 @@ if [[ -n "${PACK_ARG_TELEGRAM_BOT_TOKEN}" ]]; then
   ok "Token provided directly"
 elif [[ -n "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" ]]; then
   TELEGRAM_TOKEN=$(aws secretsmanager get-secret-value \
-    --secret-id "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" --region "${REGION}" \
+    --secret-id "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" \
     --query 'SecretString' --output text 2>/tmp/rh-sm-err.$$) || true
   if [[ -z "$TELEGRAM_TOKEN" || "$TELEGRAM_TOKEN" == "None" ]]; then
     sm_err=$(cat /tmp/rh-sm-err.$$ 2>/dev/null)
@@ -162,10 +165,11 @@ SETUP_ARGS=(
   --telegram
   --headless
   --force
-  --user "${PACK_ARG_TELEGRAM_USER}"
   --model "${PACK_ARG_MODEL}"
   --provider amazon-bedrock
 )
+IFS=, read -ra RH_USERS <<< "${PACK_ARG_TELEGRAM_USER// /}"
+for user in "${RH_USERS[@]}"; do SETUP_ARGS+=(--user "${user}"); done
 
 # Roundhouse writes us-east-1 into .env unless a region is in it already.
 ( umask 077

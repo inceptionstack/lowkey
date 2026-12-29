@@ -131,6 +131,8 @@ new_box; openclaw_config us-west-2 3001 TOKEN1 api-key "" "" x PKEY
 is "old API key box, nothing remembered: as in OpenClaw's config" "$(box openclaw "MODEL_MODE PROVIDER_KEY")" "api-key PKEY"
 sed -i.bak 's/"apiKey": "PKEY"/"baseUrl": "https:\/\/proxy", &/' "${HOME}/.openclaw/openclaw.json"
 is "a key for another Anthropic server is not used" "$(box openclaw PROVIDER_KEY)" "-"
+sed -i.bak 's/https:\/\/proxy/https:\/\/api.anthropic.com/' "${HOME}/.openclaw/openclaw.json"
+is "... a key for Anthropic's own address is" "$(box openclaw PROVIDER_KEY)" "PKEY"
 new_box; openclaw_config us-west-2 3001 TOKEN1 bedrock "" "" x ""
 is "old Bedrock box" "$(box openclaw "MODEL_MODE GW_PORT GW_TOKEN LITELLM_KEY PROVIDER_KEY")" "bedrock 3001 TOKEN1 - -"
 new_box; mkdir -p "${HOME}/.openclaw"; echo '{ not json' > "${HOME}/.openclaw/openclaw.json"
@@ -152,13 +154,22 @@ is "a new secret wins" "$(box roundhouse "${RH}" --telegram-bot-token-secret oth
 RH_WRITE="$(sed -n '/^( umask 077$/,/)$/p' "${REPO_ROOT}/packs/roundhouse/install.sh")"
 rh_file() { mkdir -p "${HOME}/.roundhouse"; printf '%s\n' "$@" > "${HOME}/.roundhouse/.env"; }
 new_box; ETC=us-west-2; rh_file 'TELEGRAM_BOT_TOKEN="12:abc_D-e"' 'ALLOWED_USERS="me,you"' 'AWS_REGION="us-east-1"' 'AWS_DEFAULT_REGION="us-east-1"' 'MINE="x y"'
-is "old box: token and user from .env, and the region the box was set up with" "$(box roundhouse "PACK_ARG_TELEGRAM_BOT_TOKEN PACK_ARG_TELEGRAM_USER REGION")" "12:abc_D-e me us-west-2"
+is "old box: token and user from .env, and the region the box was set up with" "$(box roundhouse "PACK_ARG_TELEGRAM_BOT_TOKEN PACK_ARG_TELEGRAM_USER REGION")" "12:abc_D-e me,you us-west-2"
 ( set -euo pipefail; REGION=us-west-2; RH_ENV="${HOME}/.roundhouse/.env"; eval "${RH_WRITE}" )
 is "... which is written to .env, the rest kept" "$(tr '\n' ' ' < "${HOME}/.roundhouse/.env")" 'TELEGRAM_BOT_TOKEN="12:abc_D-e" ALLOWED_USERS="me,you" MINE="x y" AWS_DEFAULT_REGION="us-west-2" AWS_REGION="us-west-2" '
 is "a region changed there by hand stays" "$(rh_file 'AWS_REGION="eu-west-1"'; box roundhouse REGION)" "eu-west-1"
+is "... also in single quotes, or named only as the default region" "$(rh_file "AWS_REGION='eu-west-1'"; box roundhouse REGION) $(rh_file 'AWS_DEFAULT_REGION="eu-west-2"'; box roundhouse REGION)" "eu-west-1 eu-west-2"
 is "--region wins" "$(box roundhouse REGION --region us-east-2)" "us-east-2"
 new_box; ( set -euo pipefail; REGION=us-west-2; RH_ENV="${HOME}/.roundhouse/.env"; eval "${RH_WRITE}" )
 is "new box: .env is private" "$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode)[-3:])' "${HOME}/.roundhouse/.env")" "600"
+
+header "bedrockify gets its options"
+# bedrockify reads no option that stands after the command: it then installs its
+# service with its own defaults, us-east-1 among them.
+DAEMON="$(sed -n '/^sudo bedrockify/,/[^\\]$/p' "${REPO_ROOT}/packs/bedrockify/install.sh")"
+is "all options stand before install-daemon" \
+  "$(sudo() { echo "$*"; }; REGION=r MODEL=m EMBED_MODEL=e PORT=1; eval "${DAEMON}")" \
+  "bedrockify --region r --model m --embed-model e --port 1 install-daemon"
 
 header "No pack takes us-east-1 on its own"
 if grep -nE 'pack_(config|option)_get .*region.*us-east-1' "${REPO_ROOT}"/packs/*/install.sh; then

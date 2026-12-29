@@ -48,7 +48,7 @@ else
   fail_test "install.sh does not read telegram_bot_token_secret"
 fi
 
-if grep -q "pack_option_get roundhouse telegram_user" "${SCRIPT_DIR}/install.sh"; then
+if grep -q "pack_config_get telegram_user" "${SCRIPT_DIR}/install.sh"; then
   pass "install.sh reads telegram_user from config"
 else
   fail_test "install.sh does not read telegram_user"

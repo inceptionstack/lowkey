@@ -115,8 +115,9 @@ case "${MODEL_MODE}" in
       || warn "litellm mode needs --litellm-url and --litellm-key, and this run has not got both: OpenClaw will use Amazon Bedrock" ;;
   api-key)
     # Only a key for Anthropic itself: this pack writes no other server for it.
-    [[ -n "${PROVIDER_KEY}" || -n "$(oc_config .models.providers.anthropic.baseUrl)" ]] \
-      || PROVIDER_KEY="$(oc_config .models.providers.anthropic.apiKey)"
+    case "$(oc_config .models.providers.anthropic.baseUrl)" in
+      ""|https://api.anthropic.com*) PROVIDER_KEY="${PROVIDER_KEY:-$(oc_config .models.providers.anthropic.apiKey)}" ;;
+    esac
     [[ -n "${PROVIDER_KEY}" ]] \
       || warn "api-key mode needs --provider-key, and this run has not got it: OpenClaw will use Amazon Bedrock" ;;
 esac
