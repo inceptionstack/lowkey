@@ -88,3 +88,27 @@ hide	DB_PASSWORD:Xy1@LEAKaaaabbbb
 hide	db.OperationalError:admin:LEAKaaaabbbb@db.internal
 hide	Error:LEAKaaaabbbb@db.internal
 hide	Exception: admin:LEAKaaaabbbb@db.internal
+hide	dial admin:LEAKaaaa-token=x9@db.internal
+hide	connect root:LEAKaaaa_password:zz@10.0.0.5:5432 failed
+hide	db.OperationalError:admin:LEAKaaaa-secret%3Dx9@db.internal
+hide	login admin:LEAKaaaa-sig=x9@db.internal
+keep	docker.io/library/node:22@sha256:abc not found
+keep	copy to ec2-user@10.0.0.5:/opt/a=b failed
+hide	"DB_PASSWORD:pa:ss@word LEAKaaaa two"
+hide	curl -H "X-Auth-Token:ab=c@d LEAKaaaa two"
+hide	Authorization:user=a@b.com, response LEAKaaaa
+hide	log:Authorization:user=a@b.com, response LEAKaaaa
+hide	Server=tcp:srv,1433;UID=sa@srv;Password="LEAKaaaa pass"
+hide	u:p=x@db_password: LEAKaaaa
+hide	u:p=x@db,password:\nLEAKaaaa0
+hide	login admin:LEAKaaaa-bearer=x9@db.internal
+hide	dsn="admin:LEAKaaaa.token=x9@db.internal" failed
+hide	dial admin:p@LEAKaaaa-token=x9@db.internal
+hide	dial admin:LEAKaa\.LEAKbb-token=x9@db.internal
+hide	dial admin:LEAKaaaa-token=x\.9@db.internal
+hide	dial admin:LEAKaa\.LEAKbb@db.internal
+hide	dial admin:LEAKaaaa-token=x9@db.internal password: |\n  LEAKtwo\n  LEAKthree
+hide	dial admin:LEAKaaaa-token=x9@db.internal token:\nLEAKtwo
+hide	dial admin:LEAKaaaa-token=x9@db.internal tokens: [\n  LEAKtwo,\n  LEAKthree
+keep	npm error notarget No matching version found for token-cli@1.2.3, wanted by app:token-cli@^1.2.0
+keep	pull docker.io/library/node:22@sha256:abc failed: token service: HTTP 503

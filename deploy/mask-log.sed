@@ -83,6 +83,14 @@ G
 }
 s/\n[^\n]*$//
 
+# Note in the hold space, on a line of its own, that this line may have a login:
+# the rules below can hide the "@" of user:password@host. Used by the last rule.
+/:[^[:space:]"\x27\x2f]*@/{
+  x
+  s/$/\n@/
+  x
+}
+
 s/^[[:space:]]*[A-Za-z0-9+\/]{40,}=*[[:space:]]*$/***/
 
 # Links: user:password@host, then all after "?", then "#name=value".
@@ -123,23 +131,23 @@ s/\x02([A-Za-z0-9_-]*:[[:space:]]+([a-z]+(exception|error|failure)|(access|permi
 # A name at the end of a line: remember what is open for the next one.
 /\x02[A-Za-z0-9_\x02-]*[\\"\x27]*[[:space:]]*[:=][[:space:]]*[[(][[:space:]]*$/{
   x
-  s/.*/L/
+  s/[^\n]*/L/
   x
 }
 /\x02[A-Za-z0-9_\x02-]*["\x27]?[[:space:]]*:[[:space:]]*[|>][-+0-9]*[[:space:]]*$/{
-  h
   x
-  s/^([[:space:]]*).*/B\1/
+  G
+  s/^[^\n]*(\n@)?\n([[:space:]]*).*/B\2\1/
   x
 }
 /\x02[A-Za-z0-9_\x02-]*["\x27],?[[:space:]]*$|name["\x27]?:[[:space:]]*[^[:space:]]*\x02[A-Za-z0-9_\x02-]*["\x27]?,?[[:space:]]*$/I{
   x
-  s/.*/Q/
+  s/[^\n]*/Q/
   x
 }
 /\x02[A-Za-z0-9_\x02-]*[\\"\x27]*[[:space:]]*:[[:space:]]*["\x27]?[[:space:]]*$|--[A-Za-z0-9\x02-]*\x02[A-Za-z-]*[[:space:]=]+\\$/{
   x
-  s/.*/N/
+  s/[^\n]*/N/
   x
 }
 
@@ -174,9 +182,20 @@ s/((\x02[A-Za-z0-9_\x02-]*|(^|[^A-Za-z])key)([[:space:]]+(is|was))?[[:space:]]+[
 s/((^|[^A-Za-z])key["\x27]?[[:space:]]*[:=][[:space:]]*["\x27]?)[A-Za-z0-9_+\/=-]{16,}/\1***/Ig
 
 # user:password@host with no scheme. After the names: in "Error:password=a@b" the
-# password is not "password=a".
+# password is not "password=a". \x2f is "/": in [] a "\/" would shut out "\" as well.
 s/(Exception|Error|Providers|ClientTokenId)\x01:/\1:/g
-s/(^|[[:space:]"\x27(=])[^[:space:]"\x27(=:\/@\x01]+:[^[:space:]"\x27\/@]+@([A-Za-z]|([0-9]+\.){3}[0-9])/\1***@\2/g
+s/(^|[[:space:]"\x27(=])[^[:space:]"\x27(=:\x2f@\x01]+:[^[:space:]"\x27\x2f@]+@([A-Za-z]|([0-9]+\.){3}[0-9])/\1***@\2/g
 
 s/[\x01\x02]//g
+
+# With a word like "token=" in the password, the rules above hid only its end: hide
+# the start too. Last, and it only takes text away, so no other rule can miss a name.
+x
+/\n@$/{
+  s/\n@$//
+  x
+  s/((^|[[:space:]"\x27(=])([^[:space:]"\x27(=:\x2f@]+:|\*\*\*@))[^[:space:]"\x27\x2f]*\*\*\*/\1***/g
+  x
+}
+x
 # end of rules
