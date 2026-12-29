@@ -51,7 +51,7 @@ A machine installed before December 2026 keeps what it has: a 40 GB root volume 
 
 Simple mode and every `-y` install create a **new VPC**, also when other LowKey deployments exist in the region. To reuse a VPC, name it with `--vpc-id <vpc-id>`: the installer checks that it is `available`, that the stack that owns it (if any) is not being deleted and has not failed, and that it has public subnet(s) with an internet gateway route, and stops if it is not usable. Advanced mode without `-y` prompts for VPC reuse if a usable VPC tagged `loki:managed=true` exists in the region.
 
-A reused VPC stays owned by the deployment that created it. Uninstall that deployment last: deleting it removes the VPC's routes and subnets.
+A reused VPC stays owned by the deployment that created it. Uninstall that deployment last: deleting it removes the VPC's routes and subnets. The uninstall script does not list a deployment that reuses a VPC: delete that one's CloudFormation stack yourself (for an old Terraform install, run `terraform destroy`).
 
 | Setting | Default |
 |---|---|
@@ -103,7 +103,9 @@ The sequence number counts existing `loki:managed=true` VPCs in the region so yo
 
 ## Loki watermark tag
 
-Every resource created by Lowkey is tagged `loki:managed=true` + `loki:watermark=<env-name>`. This makes it easy to find and clean up everything the installer created.
+The stack tags the VPC, the EC2 instance, every IAM role and most other resources that can have tags with `loki:managed=true` + `loki:watermark=<env-name>`. The Lambda functions and the instance profile do not have these tags. Of the IAM roles, stacks made before version 0.5.313 tag only the instance's role; the role of the edge stack (WebUI sign-in) has no tags.
+
+This finds the tagged resources in the region, but not the IAM roles, which this command cannot list. For the CloudFront distribution of KiroCrew, run it with `--region us-east-1`:
 
 ```bash
 aws resourcegroupstaggingapi get-resources \
