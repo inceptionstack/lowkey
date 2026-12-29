@@ -88,3 +88,9 @@ hide	DB_PASSWORD:Xy1@LEAKaaaabbbb
 hide	db.OperationalError:admin:LEAKaaaabbbb@db.internal
 hide	Error:LEAKaaaabbbb@db.internal
 hide	Exception: admin:LEAKaaaabbbb@db.internal
+hide	dial admin:LEAKaaaa-token=x9@db.internal
+hide	connect root:LEAKaaaa_password:zz@10.0.0.5:5432 failed
+hide	db.OperationalError:admin:LEAKaaaa-secret%3Dx9@db.internal
+hide	login admin:LEAKaaaa-sig=x9@db.internal
+keep	docker.io/library/node:22@sha256:abc not found
+keep	copy to ec2-user@10.0.0.5:/opt/a=b failed

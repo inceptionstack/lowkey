@@ -91,6 +91,10 @@ s/(:\/\/[^\/[:space:]"\x27@:]+:[0-9]{1,5})\//\1\x01\//g
 s/\bnpm:/npm\x01:/g
 s/(:(\\?\/){2})[^\/[:space:]"\x27@]*:[^[:space:]"\x27\x01]*@/\1***@/g
 s/(:(\\?\/){2})[^\/[:space:]"\x27]*@/\1***@/g
+# user:password@host with no scheme, and "=" or ":" in the password: all of it. The
+# name rules below would hide only the end. In "Error:password=a@b" no user is named.
+s/(Exception|Error):/\1\x01:/g
+s/(^|[[:space:]"\x27(=]|\x01:)[^[:space:]"\x27(=:\/@\x01]+:[^[:space:]"\x27\/@]*([=:]|%3D)[^[:space:]"\x27\/@]*@[^[:space:]"\x27]+/\1***/Ig
 s/(:(\\?\/){2}[^[:space:]"\x27<>?#]*\?)[^[:space:]"\x27<>]+/\1***/g
 s/(:(\\?\/){2}[^[:space:]"\x27<>#]*#)[^[:space:]"\x27<>]*(=|%3D)[^[:space:]"\x27<>]*/\1***/Ig
 s/((hooks\.slack\.com\/services|discord(app)?\.com\/api\/webhooks)\/)[^[:space:]"\x27]+/\1***/g
