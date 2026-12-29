@@ -122,7 +122,7 @@ aws ssm get-parameter --name /loki/setup-step --query Parameter.Value
 aws ssm get-parameter --name /loki/setup-status --query Parameter.Value
 ```
 
-Bootstrap publishes `/loki/setup-status` = `IN_PROGRESS|COMPLETE|FAILED` and `/loki/setup-step` = human-readable current step. The end of its log, with known kinds of secrets masked on the machine, is in `/loki/setup-log`; when setup fails, `install.sh` shows the lines of it that name a failure, at most 10, with known secrets and links removed. Bootstrap writes the log to the stack's region, and the status and step to the Bedrock region (`BedrockRegion`). When the two differ, the status and step can be missing on the assistant profiles, whose role may write only in the stack's region. When setup fails, `FAILED` and the step are also written to the stack's region.
+Bootstrap publishes `/loki/setup-status` = `IN_PROGRESS|COMPLETE|FAILED` and `/loki/setup-step` = human-readable current step. The end of its log, with known kinds of secrets masked on the machine, is in `/loki/setup-log`; when setup fails, `install.sh` shows the lines of it that name a failure, at most 10, with known secrets and links removed. The full log is on the machine, in `/var/log/loki-bootstrap.log`, which only root can read. It is not in the instance's console output. Bootstrap writes the log to the stack's region, and the status and step to the Bedrock region (`BedrockRegion`). When the two differ, the status and step can be missing on the assistant profiles, whose role may write only in the stack's region. When setup fails, `FAILED` and the step are also written to the stack's region.
 
 ## Growing a disk in place
 
