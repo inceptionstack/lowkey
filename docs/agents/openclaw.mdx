@@ -57,6 +57,8 @@ For one-shot "run this prompt and exit" workflows, a CLI pack ([claude-code](/ag
 
 Pack params are written to `/tmp/loki-pack-config.json` by `bootstrap.sh`. Simple-mode fills them automatically; advanced mode or manual pack invocation lets you override.
 
+Run the pack again with no options and it keeps what the box was installed with. The LiteLLM or Anthropic key, the LiteLLM URL and the gateway token are taken from `~/.openclaw/openclaw.json`. An option you give wins. `--skip-telemetron false` turns the metrics sidecar on again.
+
 | Param | Flag | Default | Description |
 |---|---|---|---|
 | `region` | `--region` | `us-east-1` | AWS region for Bedrock |

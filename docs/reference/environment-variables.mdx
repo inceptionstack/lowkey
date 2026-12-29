@@ -71,4 +71,4 @@ Once the agent is running, pack-specific env vars are set in shell profiles:
 2. **Env var** (e.g. `AWS_REGION`) wins over
 3. **Pack manifest default** (`packs/<pack>/manifest.yaml`)
 
-For pack-internal values, `pack_config_get <key> <default>` reads from `/tmp/loki-pack-config.json` first, then falls back to the provided default.
+For pack-internal values, `pack_config_get <key> <default>` reads from `/tmp/loki-pack-config.json` first, then falls back to the provided default. `pack_option_get <pack> <key> <default>` also looks in `~/.lowkey/packs/<pack>/install-options.json`, where a pack remembers the options of its last run. That is how a pack run again with no options, also after a reboot, keeps its region, model and port. Keys and tokens are never written there.

@@ -123,10 +123,12 @@ step() {
   printf "\n${_CLR_BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${_CLR_NC}\n"
   printf "${_CLR_BOLD}  [%s/%s] %s${_CLR_NC}\n" "$n" "$total" "$1"
   printf "${_CLR_BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${_CLR_NC}\n\n"
-  # Publish to SSM for installer progress display
-  aws ssm put-parameter --name "/loki/setup-step" \
+  # Publish to SSM for installer progress display. A pack run by hand may have no
+  # AWS_DEFAULT_REGION: then in the pack's own region, and with none, nowhere.
+  local region="${AWS_DEFAULT_REGION:-${REGION:-}}"
+  [[ -z "${region}" ]] || aws ssm put-parameter --name "/loki/setup-step" \
     --value "${n}/${total} $1" \
-    --type String --overwrite --region "${AWS_DEFAULT_REGION:-us-east-1}" >/dev/null 2>&1 || true
+    --type String --overwrite --region "${region}" >/dev/null 2>&1 || true
 }
 
 # require_cmd CMD [CMD...]  — fail if any command is not found
@@ -224,6 +226,49 @@ pack_option_get() {
   local val; val="$(pack_config_get "$2" "")"
   [[ -n "${val}" ]] || val="$(pack_option_remembered "$1" "$2")"
   printf '%s\n' "${val:-${3:-}}"
+}
+
+# pack_region_in_effect [FILE...] — the region this box was set up with: the one
+# deploy/bootstrap.sh wrote for login shells (or, as AWS_REGION=, in another
+# FILE). Prints nothing when it is in none of them.
+pack_region_in_effect() {
+  local -a files=("$@")
+  [[ ${#files[@]} -gt 0 ]] || files=(/etc/profile.d/loki-aws.sh)
+  local file region
+  for file in "${files[@]}"; do
+    [[ -r "${file}" ]] || continue
+    region="$(grep -oE '(AWS_DEFAULT_REGION:-|AWS_REGION=)[a-z]{2}(-[a-z]+)+-[0-9]+' "${file}" 2>/dev/null \
+      | head -1 | sed -E 's/^.*(:-|=)//' || true)"
+    if [[ -n "${region}" ]]; then printf '%s\n' "${region}"; return 0; fi
+  done
+  return 0
+}
+
+# pack_machine_region — the region this machine runs in, or nothing. A pack's
+# own region option is the Bedrock region, which can be in another area.
+pack_machine_region() {
+  local token region="" get=(curl -sf --connect-timeout 2 --max-time 5 --retry 3 --retry-connrefused)
+  token="$("${get[@]}" -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 30' \
+    http://169.254.169.254/latest/api/token 2>/dev/null || true)"
+  [[ -z "${token}" ]] || region="$("${get[@]}" -H "X-aws-ec2-metadata-token: ${token}" \
+    http://169.254.169.254/latest/meta-data/placement/region 2>/dev/null || true)"
+  if [[ "${region}" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; then echo "${region}"; fi
+}
+
+# pack_region_default — the region for a run that was given none and remembers
+# none (a box from before options were remembered). Says on stderr which one it
+# took and why: us-east-1 is never taken silently.
+pack_region_default() {
+  local region="${AWS_DEFAULT_REGION:-}" from="AWS_DEFAULT_REGION"
+  [[ -n "${region}" ]] || { region="$(pack_region_in_effect)"; from="the region this box was set up with"; }
+  [[ -n "${region}" ]] || { region="$(pack_machine_region)"; from="the region this machine is in"; }
+  if [[ -n "${region}" ]]; then
+    log "No region given and none remembered: using ${region} (${from}). Another one: --region" >&2
+  else
+    region="us-east-1"
+    warn "No region given, none remembered, and this machine's region cannot be read: using us-east-1. Another one: --region" >&2
+  fi
+  printf '%s\n' "${region}"
 }
 
 # pack_options_save PACK KEY VALUE [KEY VALUE]... — replace PACK's remembered

@@ -35,14 +35,7 @@ KIROCREW_CHANNEL_DEFAULT="stable"
 kirocrew_region_in_effect() {
   local -a files=("$@")
   [[ ${#files[@]} -gt 0 ]] || files=(/etc/profile.d/loki-aws.sh "${HOME}/.kiro/settings/mcp.json")
-  local file region
-  for file in "${files[@]}"; do
-    [[ -r "${file}" ]] || continue
-    region="$(grep -oE '(AWS_DEFAULT_REGION:-|AWS_REGION=)[a-z]{2}(-[a-z]+)+-[0-9]+' "${file}" 2>/dev/null \
-      | head -1 | sed -E 's/^.*(:-|=)//' || true)"
-    if [[ -n "${region}" ]]; then printf '%s\n' "${region}"; return 0; fi
-  done
-  return 0
+  pack_region_in_effect "${files[@]}"
 }
 
 # kirocrew_harness_in_effect CFG_DIR — the harness this pack moved the box to
@@ -119,7 +112,7 @@ kirocrew_options_resolve() {
     PACK_ARG_REGION="$(pack_option_remembered "${pack}" region)"
     PACK_ARG_REGION="${PACK_ARG_REGION:-$(kirocrew_region_in_effect)}"
     [[ -z "${PACK_ARG_REGION}" ]] || KIROCREW_OPTIONS_KEPT+=" region=${PACK_ARG_REGION}"
-    PACK_ARG_REGION="${PACK_ARG_REGION:-us-east-1}"
+    PACK_ARG_REGION="${PACK_ARG_REGION:-$(pack_region_default)}"
   fi
 
   # The profile is remembered and shown, not applied again: the builder

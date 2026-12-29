@@ -20,10 +20,14 @@ source "${SCRIPT_DIR}/../common.sh"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 # Defaults from config file (written by bootstrap dispatcher), then CLI overrides
-PACK_ARG_REGION="$(pack_config_get region "us-east-1")"
-PACK_ARG_PORT="$(pack_config_get bedrockify_port "8090")"
-PACK_ARG_MODEL="$(pack_config_get model "us.anthropic.claude-sonnet-4-6")"
-PACK_ARG_EMBED_MODEL="$(pack_config_get embed_model "amazon.titan-embed-text-v2:0")"
+# pack_option_get: not given on this run → as on the last run (common.sh). On a
+# box from before options were remembered: as in the service unit, but not its
+# region. A re-run could have moved that to us-east-1.
+unit_option() { sed -n "s/^ExecStart=.* --$1 \([^ ]*\).*/\1/p" /etc/systemd/system/bedrockify.service 2>/dev/null || true; }
+PACK_ARG_REGION="$(pack_option_get bedrockify region "")"
+PACK_ARG_PORT="$(pack_option_get bedrockify bedrockify_port "$(unit_option port)")"
+PACK_ARG_MODEL="$(pack_option_get bedrockify model "$(unit_option model)")"
+PACK_ARG_EMBED_MODEL="$(pack_option_get bedrockify embed_model "$(unit_option embed-model)")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -33,7 +37,7 @@ Usage: $(basename "$0") [OPTIONS]
 Install bedrockify as a systemd daemon (OpenAI-compatible Bedrock proxy).
 
 Options:
-  --region       AWS region for Bedrock           (default: us-east-1)
+  --region       AWS region for Bedrock           (default: this box's region)
   --port         Port to listen on                (default: 8090)
   --model        Default Bedrock chat model       (default: us.anthropic.claude-sonnet-4-6)
   --embed-model  Default Bedrock embedding model  (default: amazon.titan-embed-text-v2:0)
@@ -57,10 +61,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-REGION="$PACK_ARG_REGION"
-PORT="$PACK_ARG_PORT"
-MODEL="$PACK_ARG_MODEL"
-EMBED_MODEL="$PACK_ARG_EMBED_MODEL"
+REGION="${PACK_ARG_REGION:-$(pack_region_default)}"
+PORT="${PACK_ARG_PORT:-8090}"
+MODEL="${PACK_ARG_MODEL:-us.anthropic.claude-sonnet-4-6}"
+EMBED_MODEL="${PACK_ARG_EMBED_MODEL:-amazon.titan-embed-text-v2:0}"
 
 pack_banner "bedrockify"
 log "region=${REGION} port=${PORT} model=${MODEL}"
@@ -147,5 +151,6 @@ else
 fi
 
 # ── Done ──────────────────────────────────────────────────────────────────────
+pack_options_save bedrockify region "${REGION}" bedrockify_port "${PORT}" model "${MODEL}" embed_model "${EMBED_MODEL}"
 write_done_marker "bedrockify"
 printf "\n[PACK:bedrockify] INSTALLED — http://127.0.0.1:%s (systemd: bedrockify)\n" "${PORT}"

@@ -301,7 +301,7 @@ CASES
 # resolve MACHINE MODEL GIVEN CHOSEN → "<rc> <region> <chosen>"; the config is ${CT}/r.toml.
 resolve() {
   ( source "${REGION_SH}"; log() { :; }; warn() { :; }
-    box="$1"; codex_machine_region() { echo "${box}"; }
+    box="$1"; pack_machine_region() { echo "${box}"; }
     rc=0; codex_region_resolve "$2" "$3" "$4" "${CT}/r.toml" kirocrew 2>"${CT}/r.err" || rc=$?
     echo "${rc} ${CODEX_REGION:--} ${CODEX_REGION_CHOSEN:--}" )
 }

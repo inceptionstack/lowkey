@@ -24,11 +24,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../common.sh"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
+# pack_option_get: not given on this run → as on the last run (common.sh).
 PACK_ARG_TELEGRAM_BOT_TOKEN="$(pack_config_get telegram_bot_token "")"
 PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET="$(pack_config_get telegram_bot_token_secret "")"
-PACK_ARG_TELEGRAM_USER="$(pack_config_get telegram_user "")"
-PACK_ARG_MODEL="$(pack_config_get model "us.anthropic.claude-sonnet-4-6")"
-PACK_ARG_SKIP_TELEMETRON="$(pack_config_get "skip-telemetron" "false")"
+PACK_ARG_TELEGRAM_USER="$(pack_option_get roundhouse telegram_user "")"
+PACK_ARG_MODEL="$(pack_option_get roundhouse model "us.anthropic.claude-sonnet-4-6")"
+PACK_ARG_SKIP_TELEMETRON="$(pack_option_get roundhouse "skip-telemetron" "false")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -70,11 +71,20 @@ while [[ $# -gt 0 ]]; do
     --model)
       [[ $# -gt 1 ]] || { echo "ERROR: --model requires a value" >&2; exit 1; }
       PACK_ARG_MODEL="$2"; shift 2 ;;
-    --skip-telemetron)
-      PACK_ARG_SKIP_TELEMETRON="true"; shift ;;
+    --skip-telemetron)   # the value is optional: "false" undoes a remembered choice
+      PACK_ARG_SKIP_TELEMETRON="true"; shift
+      case "${1:-}" in true|false) PACK_ARG_SKIP_TELEMETRON="$1"; shift ;; esac ;;
     *) [[ $# -gt 1 ]] && [[ "$2" != --* ]] && shift 2 || shift ;;
   esac
 done
+
+# No token and no secret given: the secret of the last run (its name is
+# remembered, never the token), else the token in Roundhouse's own .env.
+if [[ -z "${PACK_ARG_TELEGRAM_BOT_TOKEN}${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" ]]; then
+  PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET="$(pack_option_remembered roundhouse from-secret)"
+  [[ -n "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" ]] \
+    || PACK_ARG_TELEGRAM_BOT_TOKEN="$(sed -n 's/^TELEGRAM_BOT_TOKEN="\{0,1\}\([0-9]*:[A-Za-z0-9_-]*\)"\{0,1\}$/\1/p' "${HOME}/.roundhouse/.env" 2>/dev/null | head -1 || true)"
+fi
 
 # ── Resolve Telegram bot token ────────────────────────────────────────────────
 step "Resolving Telegram bot token"
@@ -166,6 +176,8 @@ else
 fi
 install_aws_toolkit_skills "${PACK_SKILLS_DIR}"
 
+pack_options_save roundhouse telegram_user "${PACK_ARG_TELEGRAM_USER}" model "${PACK_ARG_MODEL}" \
+  from-secret "${PACK_ARG_TELEGRAM_BOT_TOKEN_SECRET}" skip-telemetron "${PACK_ARG_SKIP_TELEMETRON}"
 write_done_marker "roundhouse"
 printf "\n[PACK:roundhouse] INSTALLED — Telegram bot connected (systemd: roundhouse)\n"
 

@@ -22,16 +22,29 @@ source "${SCRIPT_DIR}/../common.sh"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 # Defaults from config file (written by bootstrap dispatcher), then CLI overrides
-PACK_ARG_REGION="$(pack_config_get region "us-east-1")"
-PACK_ARG_MODEL="$(pack_config_get model "us.anthropic.claude-sonnet-4-6")"
-PACK_ARG_PORT="$(pack_config_get gw_port "3001")"
+# pack_option_get: not given on this run → as on the last run (common.sh). On a
+# box from before options were remembered: as in OpenClaw's own config.
+#
+# Keys, the gateway token and the LiteLLM URL (it can hold a password) are not
+# remembered in a second file. A later run takes them from that config.
+OC_CONFIG="${HOME}/.openclaw/openclaw.json"
+oc_config() { jq -r "$1 | select(type == \"string\" or type == \"number\")" "${OC_CONFIG}" 2>/dev/null || true; }
+OC_PRIMARY="$(oc_config .agents.defaults.model.primary)"
+OC_MODE="bedrock"; OC_LITELLM_MODEL="claude-sonnet-4-6"
+case "${OC_PRIMARY}" in
+  litellm/*)   OC_MODE="litellm"; OC_LITELLM_MODEL="${OC_PRIMARY#litellm/}" ;;
+  anthropic/*) OC_MODE="api-key" ;;
+esac
+PACK_ARG_REGION="$(pack_option_get openclaw region "")"
+PACK_ARG_MODEL="$(pack_option_get openclaw model "us.anthropic.claude-sonnet-4-6")"
+PACK_ARG_PORT="$(pack_option_get openclaw gw_port "$(oc_config .gateway.port)")"
 PACK_ARG_TOKEN="$(pack_config_get gw_token "")"
-PACK_ARG_MODEL_MODE="$(pack_config_get model_mode "bedrock")"
+PACK_ARG_MODEL_MODE="$(pack_option_get openclaw model_mode "${OC_MODE}")"
 PACK_ARG_LITELLM_URL="$(pack_config_get litellm_url "")"
 PACK_ARG_LITELLM_KEY="$(pack_config_get litellm_key "")"
-PACK_ARG_LITELLM_MODEL="$(pack_config_get litellm_model "claude-sonnet-4-6")"
+PACK_ARG_LITELLM_MODEL="$(pack_option_get openclaw litellm_model "${OC_LITELLM_MODEL}")"
 PACK_ARG_PROVIDER_KEY="$(pack_config_get provider_key "")"
-PACK_ARG_SKIP_TELEMETRON="$(pack_config_get "skip-telemetron" "false")"
+PACK_ARG_SKIP_TELEMETRON="$(pack_option_get openclaw "skip-telemetron" "false")"
 
 # ── Help ──────────────────────────────────────────────────────────────────────
 usage() {
@@ -41,7 +54,7 @@ Usage: $(basename "$0") [OPTIONS]
 Install OpenClaw and configure the gateway service.
 
 Options:
-  --region         AWS region for Bedrock         (default: us-east-1)
+  --region         AWS region for Bedrock         (default: this box's region)
   --model          Default Bedrock model ID        (default: us.anthropic.claude-sonnet-4-6)
   --port           Gateway port                    (default: 3001)
   --token          Gateway auth token              (default: auto-generated)
@@ -49,9 +62,12 @@ Options:
   --litellm-url    LiteLLM base URL (litellm mode)
   --litellm-key    LiteLLM API key  (litellm mode)
   --litellm-model  LiteLLM model ID (litellm mode, default: claude-sonnet-4-6)
-  --provider-key   Anthropic API key (provider-key mode)
+  --provider-key   Anthropic API key (api-key mode)
   --skip-telemetron  Skip the telemetron metrics sidecar (default: false)
   --help           Show this help message
+
+Run again with no options, the pack keeps what the box was installed with. An
+option given on the run wins.
 
 Examples:
   ./install.sh --region us-east-1 --model us.anthropic.claude-sonnet-4-6 --port 3001
@@ -72,20 +88,36 @@ while [[ $# -gt 0 ]]; do
     --litellm-key|--litellm-api-key)     PACK_ARG_LITELLM_KEY="$2";     shift 2 ;;
     --litellm-model)  PACK_ARG_LITELLM_MODEL="$2";   shift 2 ;;
     --provider-key|--provider-api-key)   PACK_ARG_PROVIDER_KEY="$2";    shift 2 ;;
-    --skip-telemetron)                   PACK_ARG_SKIP_TELEMETRON="true"; shift ;;
+    --skip-telemetron)   # the value is optional: "false" undoes a remembered choice
+      PACK_ARG_SKIP_TELEMETRON="true"; shift
+      case "${1:-}" in true|false) PACK_ARG_SKIP_TELEMETRON="$1"; shift ;; esac ;;
     *) [[ $# -gt 1 ]] && [[ "$2" != --* ]] && shift 2 || shift ;;
   esac
 done
 
-REGION="${PACK_ARG_REGION}"
+REGION="${PACK_ARG_REGION:-$(pack_region_default)}"
 MODEL="${PACK_ARG_MODEL}"
-GW_PORT="${PACK_ARG_PORT}"
-GW_TOKEN="${PACK_ARG_TOKEN}"
+GW_PORT="${PACK_ARG_PORT:-3001}"
+GW_TOKEN="${PACK_ARG_TOKEN:-$(oc_config .gateway.auth.token)}"
 MODEL_MODE="${PACK_ARG_MODEL_MODE}"
 LITELLM_URL="${PACK_ARG_LITELLM_URL}"
 LITELLM_KEY="${PACK_ARG_LITELLM_KEY}"
 LITELLM_MODEL="${PACK_ARG_LITELLM_MODEL}"
 PROVIDER_KEY="${PACK_ARG_PROVIDER_KEY}"
+case "${MODEL_MODE}" in
+  litellm)
+    oc_litellm_url="$(oc_config .models.providers.litellm.baseUrl)"
+    LITELLM_URL="${LITELLM_URL:-${oc_litellm_url}}"
+    # The key in the config goes only to the server it was given for.
+    [[ -n "${LITELLM_KEY}" || "${LITELLM_URL}" != "${oc_litellm_url}" ]] \
+      || LITELLM_KEY="$(oc_config .models.providers.litellm.apiKey)"
+    [[ -n "${LITELLM_URL}" && -n "${LITELLM_KEY}" ]] \
+      || warn "litellm mode needs --litellm-url and --litellm-key, and this run has not got both: OpenClaw will use Amazon Bedrock" ;;
+  api-key)
+    PROVIDER_KEY="${PROVIDER_KEY:-$(oc_config .models.providers.anthropic.apiKey)}"
+    [[ -n "${PROVIDER_KEY}" ]] \
+      || warn "api-key mode needs --provider-key, and this run has not got it: OpenClaw will use Amazon Bedrock" ;;
+esac
 
 pack_banner "openclaw"
 log "region=${REGION} model=${MODEL} port=${GW_PORT} mode=${MODEL_MODE}"
@@ -473,6 +505,8 @@ fi
 # Mark the pack done and show the success banner BEFORE optional sidecars.
 # The user should not wait on best-effort work to see that their install
 # succeeded.
+pack_options_save openclaw region "${REGION}" model "${MODEL}" gw_port "${GW_PORT}" \
+  model_mode "${MODEL_MODE}" litellm_model "${LITELLM_MODEL}" skip-telemetron "${PACK_ARG_SKIP_TELEMETRON}"
 write_done_marker "openclaw"
 printf "\n[PACK:openclaw] INSTALLED — gateway on :%s (systemd: openclaw-gateway)\n" "${GW_PORT}"
 
