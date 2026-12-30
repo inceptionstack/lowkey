@@ -193,6 +193,7 @@ write_done_marker "my-agent"
 | `pack_option_get PACK "key" "default"` | The same, else the value of the last run |
 | `pack_options_save PACK key value ...` | Remember this run's options (mode 600, no secrets) |
 | `pack_region PACK "$given"` | The region: given, else of the last run, else of this box |
+| `pack_model_in_region MODEL REGION` | The model ID to call in that region: a `us.anthropic.` model becomes `global.anthropic.` outside the US and Canada |
 | `check_bedrockify_health PORT` | Verify bedrockify is running |
 
 ---
@@ -304,7 +305,7 @@ See `packs/hermes/test.sh` or `packs/codex-cli/test.sh` for examples.
 |---------|-------------|-----------|
 | Missing `PACK_ALIASES` in shell-profile.sh | Bootstrap crashes: "unbound variable" | verify-pack catches this |
 | install.sh not executable | Bootstrap skips install silently | `chmod +x` + verify-pack |
-| Hardcoded region/model in install.sh | Config from installer is ignored | Use `pack_config_get` |
+| Hardcoded region/model in install.sh | Config from installer is ignored | Region: `pack_config_get`, then `pack_region`. Other options: `pack_option_get` |
 | Missing `write_done_marker` | Bootstrap can't verify install succeeded | verify-pack catches this |
 | Pack not in registry.yaml/json | Pack won't appear in installer menu | verify-pack catches this |
 | manifest name ≠ directory name | Bootstrap can't find pack resources | verify-pack catches this |

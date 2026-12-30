@@ -22,10 +22,10 @@ description: "OpenAI Codex — builder agent on AWS, authenticated post-install.
   approval_policy = "never"
   sandbox_mode = "danger-full-access"
   ```
-- AWS plugin `aws-core` from AWS's marketplace `aws/agent-toolkit-for-aws`, at a fixed commit — it bundles the AWS MCP server, started with `uvx`
+- AWS plugin `aws-core` from AWS's marketplace `aws/agent-toolkit-for-aws`, at a fixed commit — it bundles the AWS MCP server, started with `uvx`. If you turned the plugin off in Codex, a re-install leaves it off
 - No systemd service — pure CLI pack
 
-The managed block is sentinel-isolated: any user edits *outside* the markers are preserved on re-install.
+A re-install writes the three keys of the managed block again, and removes a top-level `model`, `approval_policy` or `sandbox_mode` that stands anywhere else in the file. Every other setting stays, also one that Codex saved between the markers. Only a plugin marketplace named `agent-toolkit-for-aws` is set to the source and commit of the pack.
 
 ## Install — non-interactive
 
@@ -58,7 +58,7 @@ The managed block is sentinel-isolated: any user edits *outside* the markers are
 
 | Param | Flag | Default | Description |
 |---|---|---|---|
-| `region` | `--region` | `us-east-1` | AWS region (informational — Codex uses OpenAI's API) |
+| `region` | `--region` *(pack script only)* | *([the box's Bedrock region](/reference/simple-mode-defaults#region))* | AWS region (informational — Codex uses OpenAI's API) |
 | `model` | `--model` | `gpt-5.4` | OpenAI model id (see [platform.openai.com/docs/models](https://platform.openai.com/docs/models)) |
 
 <Warning>
@@ -114,12 +114,12 @@ approval_policy = "never"
 sandbox_mode = "danger-full-access"
 # <<< managed by lowkey codex-cli pack <<<
 
-# anything BELOW here is yours — preserved on re-install
+# your own settings — preserved on re-install
 [projects."/home/ec2-user/work"]
 trust_level = "trusted"
 ```
 
-Re-running the pack regenerates the managed block (byte-identical if nothing changed) but leaves everything else alone.
+Re-running the pack regenerates the managed block (byte-identical if nothing changed) but leaves every other setting alone.
 
 ## Tear-down
 

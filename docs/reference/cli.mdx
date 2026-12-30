@@ -121,11 +121,11 @@ aws ssm start-session --target <instance-id>
 
 SSH is intentionally disabled by default (`SSHAllowedCidr=127.0.0.1/32`). To enable SSH, re-install in advanced mode and set your IP CIDR.
 
-## Environment variables honored
+## Environment variables
 
 | Variable | Effect |
 |---|---|
-| `AWS_REGION` / `AWS_DEFAULT_REGION` | Sets the deploy region. |
+| `AWS_REGION` / `AWS_DEFAULT_REGION` | Does **not** set the deploy region: that is the region in your AWS CLI config, see [Region](/reference/simple-mode-defaults#region). |
 | `AWS_PROFILE` | Uses the named AWS CLI profile. |
 | `DEBUG_IN_REPO=1` | Same as `--debug-in-repo`. |
 

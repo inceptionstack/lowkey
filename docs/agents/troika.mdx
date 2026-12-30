@@ -104,7 +104,7 @@ Troika is **builder-only** — it always deploys with the `builder` IAM profile.
 | `model` | `--model` | `us.anthropic.claude-sonnet-4-6` | Bedrock model for Claude-family agents |
 | `codex-model` | `--codex-model` | `openai.gpt-5.5` | Bedrock Mantle model ID for Codex CLI |
 | `codex-region` | `--codex-region` | *(nearest that serves the model)* | Region Codex calls its model in, see [below](#the-region-codex-calls) |
-| `region` | `--region` | `us-east-1` | AWS region for Bedrock |
+| `region` | `--region` *(pack script only)* | *([the box's Bedrock region](/reference/simple-mode-defaults#region))* | AWS region for Bedrock |
 
 ## Stack requirements
 
