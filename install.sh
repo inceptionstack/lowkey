@@ -2216,11 +2216,12 @@ check_bedrock_access() {
 
   # 2) Can a model actually be invoked? (catches missing model-access grants,
   #    which list-foundation-models does NOT detect)
-  # Cross-region inference profile prefix must match the probe region's geo
+  # Cross-region inference profile prefix must match the probe region's geo.
+  # Asia: this model has no "apac." profile. The packs use "global." there too.
   local geo_prefix
   case "$probe_region" in
     eu-*) geo_prefix="eu" ;;
-    ap-*) geo_prefix="apac" ;;
+    ap-*) geo_prefix="global" ;;
     *)    geo_prefix="us" ;;
   esac
   local probe_model="${geo_prefix}.anthropic.claude-sonnet-4-6"

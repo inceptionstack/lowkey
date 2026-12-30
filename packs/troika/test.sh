@@ -340,6 +340,13 @@ for agent_cmd in openclaw claude codex; do
     || fail "shell-profile.sh: missing '${agent_cmd}'"
 done
 
+# A troika has OpenClaw or Hermes, never both. The banner is the same on both boxes.
+banner="$(source "${PROFILE}"; printf '%s' "${PACK_BANNER_COMMANDS}")"
+[[ "${banner}" == *"openclaw tui "*"if OpenClaw is the primary"*"hermes "*"if Hermes is the primary"* \
+   && "${banner}" != *"default daily driver"* ]] \
+  && pass "shell-profile.sh: the banner says which box has OpenClaw and which has Hermes" \
+  || fail "shell-profile.sh: the banner names OpenClaw on a box with Hermes: ${banner}"
+
 # ── 6. Registry consistency ───────────────────────────────────────────────────
 header "Test: registry consistency"
 

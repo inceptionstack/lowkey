@@ -18,9 +18,10 @@ alias cx="codex"
 PACK_BANNER_NAME="Troika Agent Environment"
 PACK_BANNER_EMOJI="🔱"
 PACK_BANNER_COMMANDS='
-  openclaw tui          → Launch OpenClaw TUI (default daily driver)
+  openclaw tui          → Launch OpenClaw TUI (if OpenClaw is the primary)
+  hermes                → Launch Hermes (if Hermes is the primary)
   claude                → Launch Claude Code
   codex                 → Launch Codex CLI
   agents                → Show all agent status + daily driver
-  agents driver <name>  → Switch daily driver (openclaw|claude-code|codex-cli|none)
+  agents driver <name>  → Switch daily driver (openclaw or hermes|claude-code|codex-cli|none)
 '
