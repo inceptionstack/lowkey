@@ -193,7 +193,7 @@ curl -sfL uninstall.lowkey.run | bash
 
 Finds deployments by tag, lets you pick which to remove, deletes CloudFormation stacks (legacy Terraform deploys are still torn down via a pinned legacy ref), and offers to delete leftover S3 buckets (Terraform state, CloudFormation template), but only a bucket that nothing except Lowkey used.
 
-When the script could not remove all of a deployment, it names each IAM role, user and instance profile that is still there, the VPC and the stack. Five cases to know:
+When the script could not remove all of a deployment, it names each IAM role, user and instance profile that is still there, the VPC and the stack. When the stack is still there, it also names the stack's load balancer and CloudFront site: they can cost money until the stack is deleted. When a deployment is not completely removed, or that could not be checked, the script ends with exit code 1. Five cases to know:
 
 - **Another Lowkey machine in the same VPC:** if the stack delete fails, the script does no manual cleanup of that deployment. It can still offer to delete its S3 bucket.
 - **A deployment in a VPC that already existed** (yours, or another deployment's) is not in the script's list. Delete its CloudFormation stack yourself; for an old Terraform install, run `terraform destroy`. If another deployment owns the VPC, do this before you remove that one.
