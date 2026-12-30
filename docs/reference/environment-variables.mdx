@@ -9,7 +9,7 @@ These influence `install.sh` when you pipe it to bash:
 
 | Variable | Effect |
 |---|---|
-| `AWS_REGION` / `AWS_DEFAULT_REGION` | Sets the deploy region. |
+| `AWS_REGION` / `AWS_DEFAULT_REGION` | Does **not** set the deploy region: that is the region in your AWS CLI config, see [Region](/reference/simple-mode-defaults#region). |
 | `AWS_PROFILE` | Uses the named AWS CLI profile. |
 | `DEBUG_IN_REPO=1` | Run the installer from the current directory (for pack development). |
 
@@ -50,7 +50,7 @@ Once the agent is running, pack-specific env vars are set in shell profiles:
     AWS_DEFAULT_REGION=<from pack config>
     CLAUDE_CODE_USE_BEDROCK=1
     ```
-    When the Bedrock region is outside the US and Canada, a model ID that starts with `us.` gets `global.` in its place.
+    When the Bedrock region is outside the US and Canada, a model ID that starts with `us.anthropic.` gets `global.anthropic.` in its place.
   </Tab>
   <Tab title="codex-cli">
     Codex reads `~/.codex/config.toml` (managed by the pack) and optionally `OPENAI_API_KEY` at runtime. No env vars set by the pack itself.
@@ -69,7 +69,7 @@ Once the agent is running, pack-specific env vars are set in shell profiles:
 ## Precedence
 
 1. **Explicit flag** on `install.sh` (e.g. `--profile builder`) wins over
-2. **Env var** (e.g. `AWS_REGION`) wins over
+2. **Env var** (e.g. `AWS_PROFILE`) wins over
 3. **Pack manifest default** (`packs/<pack>/manifest.yaml`)
 
 For pack-internal values, `pack_config_get <key> <default>` reads from `/tmp/loki-pack-config.json` first, then falls back to the provided default. `pack_option_get <pack> <key> <default>` also looks in `~/.lowkey/packs/<pack>/install-options.json`, where a pack remembers the options of its last run. That is how a pack run again with no options, also after a reboot, keeps its region, model and port. Keys and tokens are never written there.

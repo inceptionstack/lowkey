@@ -31,9 +31,9 @@ See [Security services](/reference/security-services) for what each one does.
 
 ## Region
 
-Default: `us-east-1`. Override with `AWS_REGION` / `AWS_DEFAULT_REGION` env var, or by picking advanced mode.
+The region in your AWS CLI config (`aws configure get region`), else `us-east-1`. To use another one, run `aws configure set region <region>` first, name a profile with `AWS_PROFILE`, or pick advanced mode. The installer does not take it from `AWS_REGION` or `AWS_DEFAULT_REGION`.
 
-The box's **Bedrock region** is the deploy region when that is `us-east-1`, `us-west-2`, `eu-west-1`, `eu-central-1`, `eu-north-1`, `ap-northeast-1` or `ap-southeast-1`, else `us-east-1`. The packs get this region. A pack run again without `--region` keeps the region of its last run.
+The installer sets the box's **Bedrock region** to the deploy region when that is `us-east-1`, `us-west-2`, `eu-west-1`, `eu-central-1`, `eu-north-1`, `ap-northeast-1` or `ap-southeast-1`, else `us-east-1`. In a stack you make by hand it is the `BedrockRegion` parameter. The packs get this region. A pack run again without `--region` keeps the region of its last run.
 
 ## Volumes
 
