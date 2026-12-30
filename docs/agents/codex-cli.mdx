@@ -25,7 +25,7 @@ description: "OpenAI Codex — builder agent on AWS, authenticated post-install.
 - AWS plugin `aws-core` from AWS's marketplace `aws/agent-toolkit-for-aws`, at a fixed commit — it bundles the AWS MCP server, started with `uvx`. If you turned the plugin off in Codex, a re-install leaves it off
 - No systemd service — pure CLI pack
 
-A re-install writes the three keys of the managed block again, and removes a top-level `model`, `approval_policy` or `sandbox_mode` that stands anywhere else in the file. Every other setting stays, also one that Codex saved between the markers.
+A re-install writes the three keys of the managed block again, and removes a top-level `model`, `approval_policy` or `sandbox_mode` that stands anywhere else in the file. Every other setting stays, also one that Codex saved between the markers. Only a plugin marketplace named `agent-toolkit-for-aws` is set to the source and commit of the pack.
 
 ## Install — non-interactive
 
@@ -58,7 +58,7 @@ A re-install writes the three keys of the managed block again, and removes a top
 
 | Param | Flag | Default | Description |
 |---|---|---|---|
-| `region` | `--region` | *(this box's region)* | AWS region (informational — Codex uses OpenAI's API) |
+| `region` | `--region` | *([the box's Bedrock region](/reference/simple-mode-defaults#region))* | AWS region (informational — Codex uses OpenAI's API) |
 | `model` | `--model` | `gpt-5.4` | OpenAI model id (see [platform.openai.com/docs/models](https://platform.openai.com/docs/models)) |
 
 <Warning>

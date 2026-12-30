@@ -305,7 +305,7 @@ See `packs/hermes/test.sh` or `packs/codex-cli/test.sh` for examples.
 |---------|-------------|-----------|
 | Missing `PACK_ALIASES` in shell-profile.sh | Bootstrap crashes: "unbound variable" | verify-pack catches this |
 | install.sh not executable | Bootstrap skips install silently | `chmod +x` + verify-pack |
-| Hardcoded region/model in install.sh | Config from installer is ignored | Use `pack_region` and `pack_option_get` |
+| Hardcoded region/model in install.sh | Config from installer is ignored | Region: `pack_config_get`, then `pack_region`. Other options: `pack_option_get` |
 | Missing `write_done_marker` | Bootstrap can't verify install succeeded | verify-pack catches this |
 | Pack not in registry.yaml/json | Pack won't appear in installer menu | verify-pack catches this |
 | manifest name ≠ directory name | Bootstrap can't find pack resources | verify-pack catches this |

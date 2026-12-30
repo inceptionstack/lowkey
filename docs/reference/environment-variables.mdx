@@ -50,7 +50,7 @@ Once the agent is running, pack-specific env vars are set in shell profiles:
     AWS_DEFAULT_REGION=<from pack config>
     CLAUDE_CODE_USE_BEDROCK=1
     ```
-    When the Bedrock region is outside the US and Canada, both model IDs start with `global.` and not `us.`.
+    When the Bedrock region is outside the US and Canada, a model ID that starts with `us.` gets `global.` in its place.
   </Tab>
   <Tab title="codex-cli">
     Codex reads `~/.codex/config.toml` (managed by the pack) and optionally `OPENAI_API_KEY` at runtime. No env vars set by the pack itself.
