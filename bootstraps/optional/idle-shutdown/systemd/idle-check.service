@@ -6,6 +6,8 @@ Type=oneshot
 User=${INSTALL_USER}
 ExecStart=/bin/bash ${INSTALL_HOME}/.openclaw/workspace/idle-check.sh
 TimeoutSec=30
+# install-idle.sh substitutes ${REGION} with the --region value.
+Environment=IDLE_REGION=${REGION}
 
 # --- Hardening ---
 # install-idle.sh substitutes ${INSTALL_USER} + ${INSTALL_HOME} with values
