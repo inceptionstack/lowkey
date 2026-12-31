@@ -23,7 +23,7 @@ The `agents` helper is the control plane:
 
 ```bash
 agents              # → status: which binaries are installed + current daily driver
-agents driver <x>   # → switch daily driver (openclaw | claude-code | codex-cli | none)
+agents driver <x>   # → switch daily driver (openclaw or hermes | claude-code | codex-cli | none)
 ```
 
 ### The review workflow (stretch goal)
@@ -58,7 +58,7 @@ agents driver claude-code
 # Switch to Codex CLI
 agents driver codex-cli
 
-# Switch back to OpenClaw
+# Switch back to OpenClaw (on a machine with Hermes: agents driver hermes)
 agents driver openclaw
 
 # Disable auto-launch entirely
