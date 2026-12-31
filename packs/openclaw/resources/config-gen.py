@@ -65,7 +65,7 @@ if model_mode == "litellm" and litellm_url and litellm_key:
   cfg["agents"]["defaults"]["model"] = {"primary": f"litellm/{litellm_model}", "fallbacks": ["litellm/claude-sonnet-4-6", PRIMARY_MODEL]}
 elif model_mode == "api-key" and provider_key:
   cfg["models"]["providers"]["anthropic"] = {"apiKey": provider_key, "models": []}
-  cfg["agents"]["defaults"]["model"] = {"primary": "anthropic/claude-sonnet-4-6-20260514", "fallbacks": ["anthropic/claude-opus-4-6-20260514", PRIMARY_MODEL]}
+  cfg["agents"]["defaults"]["model"] = {"primary": "anthropic/claude-sonnet-4-6", "fallbacks": ["anthropic/claude-opus-4-6", PRIMARY_MODEL]}
 
 # The file holds the gateway token and can hold API keys. Make the directory
 # if it is missing, and write the file with mode 600 from the start. os.open
